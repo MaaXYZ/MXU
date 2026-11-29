@@ -537,6 +537,27 @@ export default {
     expand: '상단 패널 펼치기',
     collapse: '상단 패널 접기',
     scrollToLogs: '로그 보기',
+    // 运行历史记录
+    history: {
+      title: '기록',
+      empty: '기록이 없습니다',
+      loadFailed: '기록을 불러오지 못했습니다',
+      back: '뒤로',
+      today: '오늘',
+      yesterday: '어제',
+      stopped: '중지됨',
+      notRun: '실행 안 됨',
+      prelude: '준비',
+      other: '기타',
+      logCount: '{{count}}개',
+      expandAll: '모두 펼치기',
+      collapseAll: '모두 접기',
+      durationHours: '{{h}}시간 {{m}}분',
+      durationMinutes: '{{m}}분 {{s}}초',
+      durationSeconds: '{{s}}초',
+      clear: '기록 지우기',
+      clearConfirm: '이 인스턴스의 모든 기록을 지우시겠습니까? 이 작업은 되돌릴 수 없습니다.',
+    },
     // 로그 메시지
     messages: {
       // 연결 메시지

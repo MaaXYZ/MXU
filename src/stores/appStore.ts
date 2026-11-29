@@ -80,7 +80,7 @@ import {
   isTaskCompatible,
   sanitizeOptionValues,
 } from './helpers';
-import { persistRuntimeLogs } from '@/utils/runtimeLogPersistence';
+import { captureRunLog } from '@/services/runHistoryService';
 import { cacheTaskEnabledForController } from '@/utils/taskControllerCache';
 import { isPresetCompatible } from '@/utils/presetCompatibility';
 import { setLogSecretProvider, redactLogText } from '@/utils/logSecrets';
@@ -290,8 +290,6 @@ export const useAppStore = create<AppState>()(
       set({
         maxLogsPerInstance: Math.max(100, Math.min(10000, Math.floor(value))),
       });
-      const state = get();
-      persistRuntimeLogs(state.instanceLogs, state.maxLogsPerInstance);
     },
     setAutoClearLogsOnLaunch: (enabled) => {
       set({ autoClearLogsOnLaunch: enabled });
@@ -2420,6 +2418,7 @@ export const useAppStore = create<AppState>()(
         };
 
         forwardLogToStdout(log.message);
+        captureRunLog(instanceId, newLog);
 
         pushLogToBackend(instanceId, {
           id: newLog.id,
@@ -2438,7 +2437,6 @@ export const useAppStore = create<AppState>()(
           ...state.instanceLogs,
           [instanceId]: updatedLogs,
         };
-        persistRuntimeLogs(nextLogs, state.maxLogsPerInstance);
         return {
           instanceLogs: nextLogs,
         };
@@ -2451,7 +2449,6 @@ export const useAppStore = create<AppState>()(
           ...state.instanceLogs,
           [instanceId]: [],
         };
-        persistRuntimeLogs(nextLogs, state.maxLogsPerInstance);
         return {
           instanceLogs: nextLogs,
         };

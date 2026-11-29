@@ -81,12 +81,8 @@ import i18n, { getInterfaceLangKey } from '@/i18n';
 import { applyTheme, resolveThemeMode, registerCustomAccent, clearCustomAccents } from '@/themes';
 import { Toaster, toast } from 'sonner';
 import { loadWebUIAppearance, loadWebUILayout } from '@/services/appearanceStorage';
-import {
-  clearPersistedRuntimeLogs,
-  loadPersistedRuntimeLogs,
-  mergeRuntimeLogs,
-  persistRuntimeLogs,
-} from '@/utils/runtimeLogPersistence';
+import { mergeRuntimeLogs, removeLegacyPersistedRuntimeLogs } from '@/utils/runtimeLogMerge';
+import { initRunHistoryRecorder, markRunStopRequested } from '@/services/runHistoryService';
 import { getCurrentLogFileName } from '@/utils/logger';
 import {
   isTauri,
@@ -202,6 +198,11 @@ function AppContent() {
 
   useEffect(() => {
     void startGlobalCallbackListener().catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    initRunHistoryRecorder(useAppStore);
+    removeLegacyPersistedRuntimeLogs();
   }, []);
 
   const {
@@ -908,21 +909,17 @@ function AppContent() {
               // ignore cleanup errors
             }
           }
-          clearPersistedRuntimeLogs();
           log.info('Restored runtime logs: skipped (auto-clear on launch enabled)');
         } else {
-          const restoredPersistentLogs = loadPersistedRuntimeLogs(store.maxLogsPerInstance);
           const mergedLogs = mergeRuntimeLogs(
             store.maxLogsPerInstance,
             store.instanceLogs,
             restoredBackendLogs,
-            restoredPersistentLogs,
           );
           if (Object.keys(mergedLogs).length > 0) {
             useAppStore.setState({
               instanceLogs: mergedLogs,
             });
-            persistRuntimeLogs(mergedLogs, store.maxLogsPerInstance);
             log.info('Restored runtime logs', Object.keys(mergedLogs).length, 'instances');
           }
         }
@@ -1488,6 +1485,7 @@ function AppContent() {
 
     const handleStateChanged = (instanceId: string, kind: string) => {
       if (isTaskKind(kind)) pendingTaskKind = true;
+      if (kind === 'task-stopped') markRunStopRequested(instanceId);
       if (kind === 'tasks-completed') {
         useAppStore.getState().clearAllTaskRunOnce(instanceId);
         useAppStore.getState().clearScheduleExecution(instanceId);

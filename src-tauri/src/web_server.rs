@@ -298,6 +298,11 @@ pub async fn start_web_server(
             "/logs/:id",
             axum::routing::post(handle_push_log).delete(handle_clear_instance_logs),
         )
+        // 运行历史记录（WebUI 只读取和清空，记录由桌面端写入）
+        .route(
+            "/history/:id",
+            get(handle_get_run_history).delete(handle_clear_run_history),
+        )
         // 心跳
         .route("/heartbeat", get(handle_heartbeat))
         // 系统信息
@@ -1329,6 +1334,26 @@ async fn handle_clear_instance_logs(
             StatusCode::NO_CONTENT.into_response()
         }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+/// GET /api/history/:id — 获取指定实例的运行历史
+async fn handle_get_run_history(
+    axum::extract::Path(instance_id): axum::extract::Path<String>,
+) -> impl IntoResponse {
+    match crate::commands::run_history::load(&instance_id) {
+        Ok(records) => Json(records).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+    }
+}
+
+/// DELETE /api/history/:id — 清空指定实例的运行历史
+async fn handle_clear_run_history(
+    axum::extract::Path(instance_id): axum::extract::Path<String>,
+) -> impl IntoResponse {
+    match crate::commands::run_history::clear(&instance_id) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
     }
 }
 

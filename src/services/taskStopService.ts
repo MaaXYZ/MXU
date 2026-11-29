@@ -3,6 +3,7 @@ import { isTauri } from '@/utils/paths';
 import { useAppStore } from '@/stores/appStore';
 
 import { maaService } from './maaService';
+import { markRunStopRequested } from './runHistoryService';
 import { cancelTaskQueueMonitor } from './taskMonitor';
 
 const log = loggers.task;
@@ -45,6 +46,7 @@ export async function stopInstanceTasks(instanceId: string): Promise<boolean> {
 
   const stopPromise = (async () => {
     log.info(`[task-stop#${instanceId}] 停止任务`);
+    markRunStopRequested(instanceId);
 
     try {
       await maaService.stopTask(instanceId);

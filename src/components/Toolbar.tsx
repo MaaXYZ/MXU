@@ -67,6 +67,7 @@ import {
 } from '@/components/connection/callbackCache';
 import { scheduleService } from '@/services/scheduleService';
 import { stopInstanceTasks } from '@/services/taskStopService';
+import { SHOW_RUN_LOGS_EVENT } from '@/services/runHistoryService';
 import { taskStartService, type TaskStartOptions } from '@/services/taskStartService';
 import { isTaskSelectedForRun, filterTasksForRun } from '@/utils/taskRunFilter';
 import { isTauri } from '@/utils/paths';
@@ -333,6 +334,10 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       const targetId = targetInstance.id;
       const targetTasks = targetInstance.selectedTasks || [];
       lastStartCancelledRef.current = false;
+      // 启动过程（连接、失败原因等）都输出在运行日志里，先切回运行日志
+      window.dispatchEvent(
+        new CustomEvent(SHOW_RUN_LOGS_EVENT, { detail: { instanceId: targetId } }),
+      );
 
       const failStart = (reason: string): false => {
         const message = `${t('taskList.autoConnect.startFailed')}: ${reason}`;

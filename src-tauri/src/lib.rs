@@ -310,6 +310,10 @@ pub fn run() {
             commands::state::push_log,
             commands::state::get_all_logs,
             commands::state::clear_instance_logs,
+            // 运行历史记录
+            commands::run_history::get_run_history,
+            commands::run_history::save_run_history,
+            commands::run_history::clear_run_history,
             // 更新安装命令
             commands::update::extract_zip,
             commands::update::validate_update_target,

@@ -554,6 +554,27 @@ export default {
     expand: 'Expand panels above',
     collapse: 'Collapse panels above',
     scrollToLogs: 'View logs',
+    // 运行历史记录
+    history: {
+      title: 'History',
+      empty: 'No history yet',
+      loadFailed: 'Failed to load history',
+      back: 'Back',
+      today: 'Today',
+      yesterday: 'Yesterday',
+      stopped: 'Stopped',
+      notRun: 'Not run',
+      prelude: 'Preparation',
+      other: 'Other',
+      logCount: '{{count}} logs',
+      expandAll: 'Expand all',
+      collapseAll: 'Collapse all',
+      durationHours: '{{h}}h {{m}}m',
+      durationMinutes: '{{m}}m {{s}}s',
+      durationSeconds: '{{s}}s',
+      clear: 'Clear history',
+      clearConfirm: 'Clear all history for this instance? This cannot be undone.',
+    },
     // Log messages
     messages: {
       // Connection messages
