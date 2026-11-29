@@ -1,4 +1,5 @@
 pub mod commands;
+pub mod early_log;
 mod mxu_actions;
 pub mod screenshot_service;
 #[cfg(windows)]
@@ -8,10 +9,14 @@ mod web_server;
 pub mod ws_broadcast;
 
 use commands::{AppConfigState, MaaState};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 use tauri::Manager;
 use tauri_plugin_log::{RotationStrategy, Target, TargetKind, TimezoneStrategy};
 use ws_broadcast::WsBroadcast;
+
+/// Tauri 应用构建完成的时刻，用于统计主 WebView 创建耗时
+static BUILD_DONE_AT: OnceLock<Instant> = OnceLock::new();
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -20,6 +25,9 @@ pub fn run() {
 
     // 确保日志目录存在
     let _ = std::fs::create_dir_all(&logs_dir);
+
+    early_log::info("mxu_lib", "[startup] 开始构建 Tauri 应用");
+    let build_start = Instant::now();
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -74,6 +82,14 @@ pub fn run() {
                 app.handle().exit(1);
                 return Ok(());
             }
+
+            log::info!(
+                "[startup] 主 WebView 已创建，耗时 {}ms，WebView2 运行时版本: {}",
+                BUILD_DONE_AT
+                    .get()
+                    .map_or(0, |at| at.elapsed().as_millis()),
+                tauri::webview_version().unwrap_or_else(|e| format!("获取失败: {e}"))
+            );
 
             // 创建接收重复启动唤起消息的窗口
             #[cfg(windows)]
@@ -405,6 +421,12 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
+
+    let _ = BUILD_DONE_AT.set(Instant::now());
+    log::info!(
+        "[startup] Tauri 应用构建完成，耗时 {}ms，开始创建主 WebView",
+        build_start.elapsed().as_millis()
+    );
 
     #[cfg(windows)]
     let requested_exit_code = std::rc::Rc::new(std::cell::Cell::new(None));
