@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import clsx from 'clsx';
@@ -261,11 +261,18 @@ export function RunHistoryView({ instanceId }: { instanceId: string }) {
   const [loadFailed, setLoadFailed] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
+  // 只采用最新一次请求的结果，避免切换实例后旧实例较慢的响应覆盖当前列表
+  const requestSeqRef = useRef(0);
+
   const reload = useCallback(async () => {
+    const seq = ++requestSeqRef.current;
     try {
-      setRecords(await loadRunHistory(instanceId));
+      const loaded = await loadRunHistory(instanceId);
+      if (seq !== requestSeqRef.current) return;
+      setRecords(loaded);
       setLoadFailed(false);
     } catch (err) {
+      if (seq !== requestSeqRef.current) return;
       log.warn('读取运行历史失败:', err);
       setRecords([]);
       setLoadFailed(true);

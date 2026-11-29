@@ -29,11 +29,13 @@ fn history_file(instance_id: &str) -> Result<PathBuf, String> {
         .join(format!("{}.json", instance_id)))
 }
 
-fn read_records(path: &PathBuf) -> Vec<Value> {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|content| serde_json::from_str::<Vec<Value>>(&content).ok())
-        .unwrap_or_default()
+fn read_records(path: &PathBuf) -> Result<Vec<Value>, String> {
+    let content = match std::fs::read_to_string(path) {
+        Ok(content) => content,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("读取历史记录失败: {}", e)),
+    };
+    serde_json::from_str::<Vec<Value>>(&content).map_err(|e| format!("解析历史记录失败: {}", e))
 }
 
 fn write_records(path: &PathBuf, records: &[Value]) -> Result<(), String> {
@@ -50,14 +52,23 @@ fn write_records(path: &PathBuf, records: &[Value]) -> Result<(), String> {
 pub fn load(instance_id: &str) -> Result<Vec<Value>, String> {
     let path = history_file(instance_id)?;
     let _guard = HISTORY_LOCK.lock().map_err(|e| e.to_string())?;
-    Ok(read_records(&path))
+    read_records(&path)
 }
 
 /// 写入一条运行记录；已有相同 `id` 的记录会被替换
 pub fn save(instance_id: &str, record: Value) -> Result<(), String> {
     let path = history_file(instance_id)?;
     let _guard = HISTORY_LOCK.lock().map_err(|e| e.to_string())?;
-    let mut records = read_records(&path);
+    let mut records = match read_records(&path) {
+        Ok(records) => records,
+        Err(e) => {
+            // 已有文件无法读取时先备份，避免新记录直接覆盖掉旧内容
+            let backup_path = path.with_extension("json.bak");
+            log::warn!("{}，已备份到 {}", e, backup_path.display());
+            std::fs::rename(&path, &backup_path).map_err(|e| format!("备份历史记录失败: {}", e))?;
+            Vec::new()
+        }
+    };
 
     let record_id = record.get("id").cloned();
     match records

@@ -109,7 +109,10 @@ function buildRecord(
     .sort((a, b) => a - b)
     .map((maaTaskId): RunHistoryTask => {
       const selectedTaskId = run.mapping[maaTaskId];
-      let status = run.taskStatus.get(maaTaskId) ?? toTaskStatus(run.statuses[selectedTaskId]);
+      const callbackStatus = run.taskStatus.get(maaTaskId);
+      let status = callbackStatus ?? toTaskStatus(run.statuses[selectedTaskId]);
+      // 停止时后端会把未完成的任务都标成失败，没收到开始回调的任务实际是未执行
+      if (run.stopRequested && !callbackStatus && status === 'failed') status = 'pending';
       // 运行已结束但任务没有收到结束回调，视为中途失败
       if (finished && status === 'running') status = 'failed';
       const selectedTask = selectedTasks.find((task) => task.id === selectedTaskId);
@@ -125,7 +128,11 @@ function buildRecord(
   let result: RunHistoryResult;
   if (run.stopRequested) {
     result = 'stopped';
-  } else if (tasks.length > 0 && tasks.every((task) => task.status === 'succeeded')) {
+  } else if (
+    tasks.length > 0 &&
+    // 提前写入（如电源操作前）时，正在运行的任务还没有结果，不算失败
+    tasks.every((task) => task.status === 'succeeded' || (!finished && task.status === 'running'))
+  ) {
     result = 'succeeded';
   } else {
     result = 'failed';
