@@ -89,22 +89,11 @@ fn main() {
                 }
             };
 
-            use winsafe::co::{SEE_MASK, SW};
-            use winsafe::{ShellExecuteEx, SHELLEXECUTEINFO};
-
             // 先释放单实例锁，否则提权后的新进程会被当成重复启动
             mxu_lib::single_instance::release();
 
             early_log::info(LOG_TARGET, "[startup] 非管理员权限，请求提权");
-            let command_line = winsafe::GetCommandLine();
-            let result = ShellExecuteEx(&SHELLEXECUTEINFO {
-                file: &exe_path.to_string_lossy(),
-                verb: Option::from("runas"),
-                parameters: command_line_parameters(&command_line),
-                show: SW::SHOWNORMAL,
-                mask: SEE_MASK::NOASYNC | SEE_MASK::FLAG_NO_UI,
-                ..Default::default()
-            });
+            let result = mxu_lib::elevation::relaunch_as_admin(&exe_path, false);
 
             match &result {
                 Ok(_) => {
@@ -126,44 +115,4 @@ fn main() {
     }
 
     mxu_lib::run()
-}
-
-#[cfg(target_os = "windows")]
-fn command_line_parameters(command_line: &str) -> Option<&str> {
-    // 只跳过 argv[0]，保留其余参数原有的引号和转义。
-    let mut in_quotes = false;
-    let exe_end = command_line.find(|ch| {
-        if ch == '"' {
-            in_quotes = !in_quotes;
-        }
-        !in_quotes && matches!(ch, ' ' | '\t')
-    })?;
-
-    let parameters = command_line[exe_end..].trim_start_matches([' ', '\t']);
-    (!parameters.is_empty()).then_some(parameters)
-}
-
-#[cfg(all(test, target_os = "windows"))]
-mod tests {
-    use super::command_line_parameters;
-
-    #[test]
-    fn preserves_parameters_after_quoted_executable() {
-        let parameters = r#"--autostart --instance "收菜 2" --quit-after-run "" "a\"b""#;
-        let command_line = format!("\"C:\\Program Files\\MXU\\mxu.exe\"\t  {parameters}");
-        assert_eq!(command_line_parameters(&command_line), Some(parameters));
-    }
-
-    #[test]
-    fn handles_unquoted_executable_and_missing_parameters() {
-        assert_eq!(
-            command_line_parameters(r"C:\MXU\mxu.exe --autostart"),
-            Some("--autostart")
-        );
-        assert_eq!(command_line_parameters(r"C:\MXU\mxu.exe"), None);
-        assert_eq!(
-            command_line_parameters("\"C:\\Program Files\\MXU\\mxu.exe\" \t"),
-            None
-        );
-    }
 }

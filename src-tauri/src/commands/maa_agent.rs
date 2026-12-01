@@ -19,7 +19,7 @@ use maa_framework::controller::Controller;
 use maa_framework::resource::Resource;
 use maa_framework::tasker::Tasker;
 
-use super::types::{AgentConfig, ControllerInfo, MaaState, TaskConfig};
+use super::types::{AgentConfig, ControllerInfo, MaaState, StartupTasks, TaskConfig};
 use super::utils::{emit_callback_event, get_logs_dir, handle_task_callback, normalize_path};
 use regex::Regex;
 use std::sync::LazyLock;
@@ -565,8 +565,20 @@ pub async fn start_tasks_impl(
     pi_envs: Option<HashMap<String, String>>,
     reset_state: bool,
     controller_info: Option<ControllerInfo>,
+    startup_run: bool,
 ) -> Result<Vec<i64>, String> {
     info!("start_tasks_impl called");
+
+    // 和手动提权串行化，按实际提交到 Tasker 的结果记录本次启动任务。
+    let startup_tasks = if startup_run {
+        let state = maa_state.startup_tasks.lock().await;
+        if *state == StartupTasks::Restarting {
+            return Err("TASKER_STOPPING".into());
+        }
+        Some(state)
+    } else {
+        None
+    };
 
     // 上一轮的完成通知与 Agent 注销可能仍在进行；不要让旧注销晚于新注册。
     let completion = {
@@ -945,6 +957,11 @@ pub async fn start_tasks_impl(
     }
     // 提交完成，释放遥测状态锁（后续有 await，不能继续持有）
     drop(telemetry_posting);
+    if let Some(mut state) = startup_tasks {
+        if !task_ids_ret.is_empty() {
+            *state = StartupTasks::Started;
+        }
+    }
 
     // 通知所有客户端：任务已启动，需刷新运行时状态
     super::utils::emit_state_changed(&app, &instance_id, "task-started");
@@ -976,6 +993,7 @@ pub async fn maa_start_tasks(
     pi_envs: Option<HashMap<String, String>>,
     reset_state: Option<bool>,
     controller_info: Option<ControllerInfo>,
+    startup_run: Option<bool>,
 ) -> Result<Vec<i64>, String> {
     start_tasks_impl(
         app,
@@ -988,6 +1006,7 @@ pub async fn maa_start_tasks(
         pi_envs,
         reset_state.unwrap_or(true),
         controller_info,
+        startup_run.unwrap_or(false),
     )
     .await
 }

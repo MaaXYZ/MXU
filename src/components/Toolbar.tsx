@@ -330,7 +330,8 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
    */
   const startTasksForInstance = useCallback(
     async (targetInstance: Instance, options?: TaskStartOptions): Promise<boolean> => {
-      const { schedulePolicyName, onPhaseChange, startFromTaskId, singleTaskId } = options || {};
+      const { schedulePolicyName, onPhaseChange, startFromTaskId, singleTaskId, startupRun } =
+        options || {};
       const targetId = targetInstance.id;
       const targetTasks = targetInstance.selectedTasks || [];
       lastStartCancelledRef.current = false;
@@ -1109,6 +1110,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
             useAppStore.getState().globalOptionValues,
             projectInterface?.option ?? {},
           ),
+          startupRun,
         );
 
         startedTaskIds.forEach((maaTaskId, index) => {
@@ -1447,6 +1449,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       try {
         const success = await startTasksForInstance(currentInstance, {
           onPhaseChange: setAutoConnectPhase,
+          startupRun: detail?.source === 'autostart',
         });
         if (isHotkey && success) {
           addLog(currentInstance.id, {

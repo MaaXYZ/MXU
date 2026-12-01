@@ -4,6 +4,8 @@
 
 use super::maa_agent::{spawn_child_output_reader, AgentOutputBatcher, ChildOutputLog};
 use super::types::MaaState;
+#[cfg(windows)]
+use super::types::StartupTasks;
 use super::types::SystemInfo;
 use super::types::WebView2DirInfo;
 use super::utils::get_maafw_dir;
@@ -46,6 +48,8 @@ pub struct Cli {
     pub instance: Option<String>,
     #[arg(short = 'q', long = "quit-after-run")]
     pub quit_after_run: bool,
+    #[arg(long, hide = true)]
+    skip_startup_tasks: bool,
 }
 
 pub fn init_cli() -> &'static Cli {
@@ -198,25 +202,26 @@ pub fn is_workstation_locked() -> bool {
 pub fn restart_as_admin(app_handle: tauri::AppHandle) -> Result<(), String> {
     #[cfg(windows)]
     {
-        use winsafe::co::{SEE_MASK, SW};
-        use winsafe::{ShellExecuteEx, SHELLEXECUTEINFO};
+        use tauri::Manager;
 
+        let maa_state = app_handle.state::<Arc<MaaState>>();
+        let mut startup_tasks = maa_state
+            .startup_tasks
+            .try_lock()
+            .map_err(|_| "TASK_QUEUE_ALREADY_RUNNING".to_string())?;
+        if *startup_tasks == StartupTasks::Restarting {
+            return Err("TASKER_STOPPING".into());
+        }
         let exe_path = std::env::current_exe().map_err(|e| format!("获取程序路径失败: {}", e))?;
-
-        let exe_path_str = exe_path.to_string_lossy().to_string();
+        let skip_startup_tasks =
+            *startup_tasks == StartupTasks::Started && !should_skip_startup_tasks();
 
         info!("restart_as_admin: restarting with admin privileges");
 
         // 先释放单实例锁：当前进程异步退出，若锁仍被占用，新进程会被当成重复启动
         crate::single_instance::release();
 
-        let result = ShellExecuteEx(&SHELLEXECUTEINFO {
-            file: &exe_path_str,
-            verb: Option::from("runas"),
-            show: SW::SHOWNORMAL,
-            mask: SEE_MASK::NOASYNC | SEE_MASK::FLAG_NO_UI,
-            ..Default::default()
-        });
+        let result = crate::elevation::relaunch_as_admin(&exe_path, skip_startup_tasks);
 
         // ShellExecuteEx 返回 Result：Ok 表示成功，Err 表示失败
         if let Err(e) = result {
@@ -226,6 +231,8 @@ pub fn restart_as_admin(app_handle: tauri::AppHandle) -> Result<(), String> {
             }
             Err(format!("以管理员身份启动失败: 错误码 {}", e.raw()))
         } else {
+            *startup_tasks = StartupTasks::Restarting;
+            drop(startup_tasks);
             info!("restart_as_admin: new process started, exiting current");
             // 退出当前进程
             app_handle.exit(0);
@@ -819,7 +826,13 @@ pub fn check_vcredist_missing() -> bool {
 /// 检查本次启动是否来自开机自启动（通过 --autostart 参数判断）
 #[tauri::command]
 pub fn is_autostart() -> bool {
-    init_cli().autostart
+    let cli = init_cli();
+    cli.autostart && !cli.skip_startup_tasks
+}
+
+#[tauri::command]
+pub fn should_skip_startup_tasks() -> bool {
+    init_cli().skip_startup_tasks
 }
 
 /// 获取命令行 -i/--instance 参数指定的启动实例名称
