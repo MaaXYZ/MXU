@@ -526,6 +526,27 @@ export default {
     expand: '展开上方面板',
     collapse: '折叠上方面板',
     scrollToLogs: '查看日志',
+    // 运行历史记录
+    history: {
+      title: '历史记录',
+      empty: '暂无历史记录',
+      loadFailed: '读取历史记录失败',
+      back: '返回',
+      today: '今天',
+      yesterday: '昨天',
+      stopped: '已停止',
+      notRun: '未执行',
+      prelude: '准备',
+      other: '其他',
+      logCount: '{{count}} 条',
+      expandAll: '全部展开',
+      collapseAll: '全部折叠',
+      durationHours: '{{h}}小时{{m}}分',
+      durationMinutes: '{{m}}分{{s}}秒',
+      durationSeconds: '{{s}}秒',
+      clear: '清空历史记录',
+      clearConfirm: '确定清空当前实例的全部历史记录吗？此操作无法撤销。',
+    },
     // 日志消息
     messages: {
       // 连接消息

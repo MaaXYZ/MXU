@@ -547,6 +547,27 @@ export default {
     expand: '上部パネルを展開',
     collapse: '上部パネルを折りたたむ',
     scrollToLogs: 'ログを表示',
+    // 运行历史记录
+    history: {
+      title: '履歴',
+      empty: '履歴はありません',
+      loadFailed: '履歴の読み込みに失敗しました',
+      back: '戻る',
+      today: '今日',
+      yesterday: '昨日',
+      stopped: '停止済み',
+      notRun: '未実行',
+      prelude: '準備',
+      other: 'その他',
+      logCount: '{{count}} 件',
+      expandAll: 'すべて展開',
+      collapseAll: 'すべて折りたたむ',
+      durationHours: '{{h}}時間{{m}}分',
+      durationMinutes: '{{m}}分{{s}}秒',
+      durationSeconds: '{{s}}秒',
+      clear: '履歴を消去',
+      clearConfirm: 'このインスタンスの履歴をすべて消去しますか？この操作は元に戻せません。',
+    },
     // ログメッセージ
     messages: {
       // 接続メッセージ

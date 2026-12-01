@@ -522,6 +522,27 @@ export default {
     expand: '展開上方面板',
     collapse: '摺疊上方面板',
     scrollToLogs: '查看日誌',
+    // 运行历史记录
+    history: {
+      title: '歷史記錄',
+      empty: '暫無歷史記錄',
+      loadFailed: '讀取歷史記錄失敗',
+      back: '返回',
+      today: '今天',
+      yesterday: '昨天',
+      stopped: '已停止',
+      notRun: '未執行',
+      prelude: '準備',
+      other: '其他',
+      logCount: '{{count}} 條',
+      expandAll: '全部展開',
+      collapseAll: '全部摺疊',
+      durationHours: '{{h}}小時{{m}}分',
+      durationMinutes: '{{m}}分{{s}}秒',
+      durationSeconds: '{{s}}秒',
+      clear: '清空歷史記錄',
+      clearConfirm: '確定清空目前實例的全部歷史記錄嗎？此操作無法復原。',
+    },
     // 日誌訊息
     messages: {
       // 連接訊息

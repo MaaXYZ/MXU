@@ -29,6 +29,7 @@ pub mod maa_core;
 pub mod notification;
 mod pre_action_stops;
 mod run_completion;
+pub mod run_history;
 pub mod state;
 pub mod system;
 mod task_diagnostics;

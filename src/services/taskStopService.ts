@@ -3,6 +3,7 @@ import { isTauri } from '@/utils/paths';
 import { useAppStore } from '@/stores/appStore';
 
 import { maaService } from './maaService';
+import { markRunStopRequested } from './runHistoryService';
 import { cancelTaskQueueMonitor } from './taskMonitor';
 
 const log = loggers.task;
@@ -48,6 +49,8 @@ export async function stopInstanceTasks(instanceId: string): Promise<boolean> {
 
     try {
       await maaService.stopTask(instanceId);
+      // 停止请求被后端接受后才记为手动停止，避免停止失败但任务正常跑完时被误记
+      markRunStopRequested(instanceId);
     } catch (error) {
       const stillRunning = await maaService.isRunning(instanceId).catch(() => null);
       if (stillRunning !== false) {
