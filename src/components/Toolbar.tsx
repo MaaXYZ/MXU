@@ -483,6 +483,8 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
         return failStart(t('taskList.autoConnect.needConfig'));
       }
 
+      // 启动流程中 isRunning 尚未置位，标记启动中以阻止自动安装更新替换文件
+      useAppStore.getState().setInstanceStarting(targetId, true);
       try {
         let needsReconnect = false;
         let shouldDelayAfterAdbConnected = false;
@@ -1203,6 +1205,8 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
         }
 
         return false;
+      } finally {
+        useAppStore.getState().setInstanceStarting(targetId, false);
       }
     },
     [

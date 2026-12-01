@@ -228,6 +228,8 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
         if (!canRun) return;
 
         setIsStarting(true);
+        // 启动流程中 isRunning 尚未置位，标记启动中以阻止自动安装更新替换文件
+        useAppStore.getState().setInstanceStarting(instanceId, true);
 
         try {
           const compatibleEnabledTasks = enabledTasks.filter((task) => {
@@ -423,6 +425,8 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
           setInstanceCurrentTaskId(instanceId, null);
           clearScheduleExecution(instanceId);
           setIsStarting(false);
+        } finally {
+          useAppStore.getState().setInstanceStarting(instanceId, false);
         }
       }
     },

@@ -1702,6 +1702,7 @@ export const useAppStore = create<AppState>()(
     instanceResourceLoaded: {},
     instanceCurrentTaskId: {},
     instanceTaskStatus: {},
+    instanceStarting: {},
 
     setInstanceConnectionStatus: (instanceId, status) => {
       const previousStatus = get().instanceConnectionStatus[instanceId];
@@ -1738,6 +1739,14 @@ export const useAppStore = create<AppState>()(
         instanceTaskStatus: {
           ...state.instanceTaskStatus,
           [instanceId]: status,
+        },
+      })),
+
+    setInstanceStarting: (instanceId, starting) =>
+      set((state) => ({
+        instanceStarting: {
+          ...state.instanceStarting,
+          [instanceId]: starting,
         },
       })),
 
