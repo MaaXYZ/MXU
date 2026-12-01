@@ -73,6 +73,7 @@ pub fn acquire_or_activate() -> bool {
     let start = Instant::now();
     loop {
         if let TryAcquire::Acquired = try_acquire() {
+            write_log("INFO", "单实例检测通过，继续启动");
             return true;
         }
 
@@ -205,6 +206,7 @@ pub fn create_message_window(app: &AppHandle) {
         if let Err(e) = ChangeWindowMessageFilterEx(hwnd, activate_message(), MSGFLT_ALLOW, None) {
             log::warn!("single_instance: ChangeWindowMessageFilterEx 失败: {}", e);
         }
+        log::info!("single_instance: 消息窗口已创建");
     }
 }
 
@@ -383,22 +385,5 @@ fn instance_name() -> String {
 
 /// 重复启动的进程在日志插件初始化前就会退出，直接按 mxu-tauri.log 的格式追加一行
 fn write_log(level: &str, msg: &str) {
-    use std::io::Write;
-
-    let path = crate::commands::utils::get_logs_dir().join("mxu-tauri.log");
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-    {
-        let now = chrono::Local::now().format("[%Y-%m-%d][%H:%M:%S]");
-        let _ = writeln!(
-            file,
-            "{}[{}][mxu_lib::single_instance] {} (pid={})",
-            now,
-            level,
-            msg,
-            std::process::id()
-        );
-    }
+    crate::early_log::write(level, "mxu_lib::single_instance", msg);
 }
