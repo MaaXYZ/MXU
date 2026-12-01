@@ -132,7 +132,8 @@ function dispatchAutoStartTasks(onSettled?: (started: boolean) => void) {
  */
 function isAnyInstanceBusy(state: ReturnType<typeof useAppStore.getState>): boolean {
   return (
-    state.instances.some((i) => i.isRunning) || Object.values(state.instanceStarting).some(Boolean)
+    state.instances.some((i) => i.isRunning) ||
+    Object.values(state.instanceStarting).some((count) => count > 0)
   );
 }
 

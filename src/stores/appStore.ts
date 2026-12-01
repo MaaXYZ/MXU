@@ -1742,13 +1742,21 @@ export const useAppStore = create<AppState>()(
         },
       })),
 
-    setInstanceStarting: (instanceId, starting) =>
+    beginInstanceStarting: (instanceId) =>
       set((state) => ({
         instanceStarting: {
           ...state.instanceStarting,
-          [instanceId]: starting,
+          [instanceId]: (state.instanceStarting[instanceId] ?? 0) + 1,
         },
       })),
+
+    endInstanceStarting: (instanceId) =>
+      set((state) => {
+        const { [instanceId]: count = 0, ...rest } = state.instanceStarting;
+        return {
+          instanceStarting: count > 1 ? { ...rest, [instanceId]: count - 1 } : rest,
+        };
+      }),
 
     // 选中的控制器和资源
     selectedController: {},

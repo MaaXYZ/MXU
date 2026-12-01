@@ -328,7 +328,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
    * @param options 启动选项
    * @returns 是否成功启动
    */
-  const startTasksForInstance = useCallback(
+  const runStartTasksForInstance = useCallback(
     async (targetInstance: Instance, options?: TaskStartOptions): Promise<boolean> => {
       const { schedulePolicyName, onPhaseChange, startFromTaskId, singleTaskId } = options || {};
       const targetId = targetInstance.id;
@@ -483,8 +483,6 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
         return failStart(t('taskList.autoConnect.needConfig'));
       }
 
-      // 启动流程中 isRunning 尚未置位，标记启动中以阻止自动安装更新替换文件
-      useAppStore.getState().setInstanceStarting(targetId, true);
       try {
         let needsReconnect = false;
         let shouldDelayAfterAdbConnected = false;
@@ -1205,8 +1203,6 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
         }
 
         return false;
-      } finally {
-        useAppStore.getState().setInstanceStarting(targetId, false);
       }
     },
     [
@@ -1231,6 +1227,20 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       throwIfPreActionStopped,
       waitWithStopCheck,
     ],
+  );
+
+  // 启动流程中 isRunning 尚未置位，从第一个异步检查起就标记启动中，阻止自动安装更新替换文件
+  const startTasksForInstance = useCallback(
+    async (targetInstance: Instance, options?: TaskStartOptions): Promise<boolean> => {
+      const { beginInstanceStarting, endInstanceStarting } = useAppStore.getState();
+      beginInstanceStarting(targetInstance.id);
+      try {
+        return await runStartTasksForInstance(targetInstance, options);
+      } finally {
+        endInstanceStarting(targetInstance.id);
+      }
+    },
+    [runStartTasksForInstance],
   );
 
   // 调度服务：使用 ref 保持回调始终指向最新闭包
@@ -1373,6 +1383,8 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       // isStarting 是 state，disabled 要等重新渲染才生效，挡不住同一 tick 内的连点
       if (startingRef.current) return;
       startingRef.current = true;
+      // 权限检查也是异步的，提前标记启动中，避免检查期间下载完成触发自动安装
+      useAppStore.getState().beginInstanceStarting(instance.id);
 
       try {
         // 检查是否需要管理员权限
@@ -1405,6 +1417,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
         log.error('启动前检查异常:', err);
       } finally {
         startingRef.current = false;
+        useAppStore.getState().endInstanceStarting(instance.id);
       }
     }
   };
