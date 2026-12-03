@@ -664,7 +664,7 @@ pub async fn start_tasks_impl(
                     return;
                 }
                 // 先更新后端 TaskRunState（单一真相来源）
-                handle_task_callback(
+                let normalized = handle_task_callback(
                     &maa_state_for_sink,
                     &app_handle,
                     &inst_id_for_sink,
@@ -672,8 +672,12 @@ pub async fn start_tasks_impl(
                     msg,
                     detail,
                 );
-                // 再转发原始回调到前端
-                emit_callback_event(&app_handle, &inst_id_for_sink, msg, detail);
+                emit_callback_event(
+                    &app_handle,
+                    &inst_id_for_sink,
+                    msg,
+                    normalized.as_deref().unwrap_or(detail),
+                );
             })
             .map_err(|e| e.to_string())?;
             debug!("[start_tasks] Tasker sink added");
