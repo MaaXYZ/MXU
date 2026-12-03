@@ -334,6 +334,7 @@ export default {
       pending: '待機中',
       running: '実行中',
       succeeded: '完了',
+      cancelled: 'キャンセル済み',
       failed: '失敗',
     },
     // タスクの互換性
@@ -585,6 +586,7 @@ export default {
       // タスクメッセージ
       taskStarting: 'タスクを開始: {{name}}',
       taskSucceeded: 'タスクが完了しました: {{name}}',
+      taskCancelled: 'タスクをキャンセルしました: {{name}}',
       taskFailed: 'タスクが失敗しました: {{name}}',
       stopTask: 'タスクを停止',
       // スケジュールメッセージ

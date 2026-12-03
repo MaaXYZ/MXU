@@ -4,14 +4,48 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TaskOutcome {
+    Succeeded,
+    Failed,
+    Cancelled,
+}
+
+impl TaskOutcome {
+    pub fn from_callback(message: &str, reason: Option<&str>) -> Option<Self> {
+        match message {
+            "Tasker.Task.Cancelled" => Some(Self::Cancelled),
+            // Framework 6.0 beta exposed cancellation in the terminal event details.
+            "Tasker.Task.Succeeded" | "Tasker.Task.Failed" if reason == Some("cancelled") => {
+                Some(Self::Cancelled)
+            }
+            "Tasker.Task.Succeeded" => Some(Self::Succeeded),
+            "Tasker.Task.Failed" => Some(Self::Failed),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Succeeded => "succeeded",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+
 /// None while any framework task is pending; otherwise whether all succeeded.
 /// An empty submitted queue is already terminal and has no callback to wait for.
 /// UI-selected task IDs are optional and must not affect queue completion.
-pub fn task_queue_result(task_ids: &[i64], results: &HashMap<i64, bool>) -> Option<bool> {
+pub fn task_queue_result(task_ids: &[i64], results: &HashMap<i64, TaskOutcome>) -> Option<bool> {
     if task_ids.iter().any(|id| !results.contains_key(id)) {
         return None;
     }
-    Some(task_ids.iter().all(|id| results[id]))
+    Some(
+        task_ids
+            .iter()
+            .all(|id| results[id] == TaskOutcome::Succeeded),
+    )
 }
 
 #[derive(Default)]
@@ -189,7 +223,7 @@ impl RunCompletion {
 
 #[cfg(test)]
 mod tests {
-    use super::{task_queue_result, RunCompletion};
+    use super::{task_queue_result, RunCompletion, TaskOutcome};
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{mpsc, Arc};
@@ -411,23 +445,41 @@ mod tests {
     }
 
     #[test]
+    fn legacy_and_new_cancellation_events_complete_the_queue() {
+        use TaskOutcome::*;
+        for (message, reason, expected) in [
+            ("Tasker.Task.Succeeded", None, Some(Succeeded)),
+            ("Tasker.Task.Failed", None, Some(Failed)),
+            ("Tasker.Task.Succeeded", Some("cancelled"), Some(Cancelled)),
+            ("Tasker.Task.Failed", Some("cancelled"), Some(Cancelled)),
+            ("Tasker.Task.Cancelled", None, Some(Cancelled)),
+            ("Tasker.Task.Starting", Some("cancelled"), None),
+            ("Node.Action.Succeeded", Some("cancelled"), None),
+        ] {
+            assert_eq!(TaskOutcome::from_callback(message, reason), expected);
+        }
+        let results = HashMap::from([(1, Succeeded), (2, Cancelled), (3, Cancelled)]);
+        assert_eq!(task_queue_result(&[1, 2, 3], &results), Some(false));
+    }
+
+    #[test]
     fn framework_terminal_events_finish_queues_without_ui_selected_task_ids() {
         // Single /tasks/run request with selected_task_id omitted.
         let mut results = HashMap::new();
         assert_eq!(task_queue_result(&[41], &results), None);
-        results.insert(41, true);
+        results.insert(41, TaskOutcome::Succeeded);
         assert_eq!(task_queue_result(&[41], &results), Some(true));
-        results.insert(41, false);
+        results.insert(41, TaskOutcome::Failed);
         assert_eq!(task_queue_result(&[41], &results), Some(false));
 
         // A bulk request can mix mapped and unmapped tasks. Finishing one must
         // not hide a still-pending task just because it has no UI status entry.
         results.clear();
-        results.insert(41, true);
+        results.insert(41, TaskOutcome::Succeeded);
         assert_eq!(task_queue_result(&[41, 42], &results), None);
-        results.insert(42, false);
+        results.insert(42, TaskOutcome::Failed);
         assert_eq!(task_queue_result(&[41, 42], &results), Some(false));
-        results.insert(42, true);
+        results.insert(42, TaskOutcome::Succeeded);
         assert_eq!(task_queue_result(&[41, 42], &results), Some(true));
         assert_eq!(task_queue_result(&[], &results), Some(true));
     }

@@ -18,6 +18,7 @@ use maa_framework::toolkit::Toolkit;
 use maa_framework::MaaStatus;
 
 use super::callback_lifecycle::CallbackGuard;
+use super::run_completion::TaskOutcome;
 use super::types::{
     AdbDevice, ConnectionStatus, ControllerConfig, GamescopeInstance, MaaState, TaskStatus,
     VersionCheckResult, Win32Window,
@@ -1673,6 +1674,10 @@ pub fn maa_get_task_status(
     let instance = instances.get(&instance_id).ok_or("Instance not found")?;
     let tasker = instance.tasker.as_ref().ok_or("Tasker not created")?;
 
+    // Older libraries report a cancelled task as Succeeded in get_task_detail.
+    if instance.task_results.get(&task_id) == Some(&TaskOutcome::Cancelled) {
+        return Ok(TaskStatus::Cancelled);
+    }
     let status = tasker
         .get_task_detail(task_id)
         .map_err(|e| e.to_string())?
@@ -1683,6 +1688,8 @@ pub fn maa_get_task_status(
         MaaStatus::PENDING => TaskStatus::Pending,
         MaaStatus::RUNNING => TaskStatus::Running,
         MaaStatus::SUCCEEDED => TaskStatus::Succeeded,
+        // The pinned Rust binding predates MaaStatus_Cancelled.
+        MaaStatus(6000) => TaskStatus::Cancelled,
         _ => TaskStatus::Failed,
     };
 

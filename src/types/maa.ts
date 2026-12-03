@@ -98,7 +98,7 @@ export type ControllerConfig =
 export type ConnectionStatus = 'Disconnected' | 'Connecting' | 'Connected' | { Failed: string };
 
 /** 任务状态 */
-export type TaskStatus = 'Pending' | 'Running' | 'Succeeded' | 'Failed';
+export type TaskStatus = 'Pending' | 'Running' | 'Succeeded' | 'Failed' | 'Cancelled';
 
 /** MaaFramework 初始化状态 */
 export interface MaaInitState {

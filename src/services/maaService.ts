@@ -115,6 +115,7 @@ export interface MaaCallbackEvent {
 
 /** 回调消息详情（通用字段） */
 export interface MaaCallbackDetails {
+  reason?: string;
   res_id?: number;
   ctrl_id?: number;
   task_id?: number;
@@ -780,7 +781,7 @@ export const maaService = {
    * 常见消息类型：
    * - Resource.Loading.Starting/Succeeded/Failed - 资源加载状态，details 包含 res_id
    * - Controller.Action.Starting/Succeeded/Failed - 控制器动作状态，details 包含 ctrl_id
-   * - Tasker.Task.Starting/Succeeded/Failed - 任务执行状态，details 包含 task_id
+   * - Tasker.Task.Starting/Succeeded/Failed/Cancelled - 任务执行状态，details 包含 task_id
    * - Node.Recognition.Starting/Succeeded/Failed - 节点识别状态
    * - Node.Action.Starting/Succeeded/Failed - 节点动作状态
    */

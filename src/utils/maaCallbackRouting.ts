@@ -6,6 +6,21 @@ export type MaaCallbackHandler = (
   instanceId?: string | null,
 ) => void;
 
+export type TaskCallbackResult = 'succeeded' | 'failed' | 'cancelled';
+
+export function getTaskCallbackResult(message: string, reason?: string): TaskCallbackResult | null {
+  switch (message) {
+    case 'Tasker.Task.Succeeded':
+      return reason === 'cancelled' ? 'cancelled' : 'succeeded';
+    case 'Tasker.Task.Failed':
+      return reason === 'cancelled' ? 'cancelled' : 'failed';
+    case 'Tasker.Task.Cancelled':
+      return 'cancelled';
+    default:
+      return null;
+  }
+}
+
 /** 两种传输共用同一解码入口，解析失败也必须保留来源。 */
 export function dispatchMaaCallback(
   event: MaaCallbackEvent,
