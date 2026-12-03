@@ -15,6 +15,7 @@
 //! - 节点是否上报由 PI v2.9.1 的 `focus.trace` 决定：失败节点默认报，其余消息需显式开启。
 //! - 外层 SavedTask 终态失败时再产生一条可聚类的 Error Event，并可附任务级诊断证据。
 
+use super::run_completion::TaskOutcome;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -1126,14 +1127,14 @@ fn retain_failure_signals(
 }
 
 /// 单个 SavedTask 结束：为 child Span 打结果并 finish。
-pub fn on_task_finished(instance_id: &str, maa_task_id: i64, success: bool) {
+pub fn on_task_finished(instance_id: &str, maa_task_id: i64, outcome: TaskOutcome) {
     if !is_active() {
         return;
     }
 
     let report = if let Ok(mut runs) = RUNS.lock() {
         if let Some(run) = runs.get_mut(instance_id) {
-            if !success {
+            if outcome == TaskOutcome::Failed {
                 run.has_failed = true;
             }
             let task = run.metas.remove(&maa_task_id).unwrap_or_default();
@@ -1151,16 +1152,17 @@ pub fn on_task_finished(instance_id: &str, maa_task_id: i64, success: bool) {
                 .get(&maa_task_id)
                 .map(|span| span.get_trace_context());
             if let Some(span) = run.children.remove(&maa_task_id) {
-                span.set_data("result", if success { "success" } else { "failure" }.into());
-                span.set_status(if success {
-                    sentry::protocol::SpanStatus::Ok
-                } else {
-                    sentry::protocol::SpanStatus::InternalError
-                });
+                let status = match outcome {
+                    TaskOutcome::Succeeded => SpanStatus::Ok,
+                    TaskOutcome::Failed => SpanStatus::InternalError,
+                    TaskOutcome::Cancelled => SpanStatus::Cancelled,
+                };
+                span.set_data("result", result_label(status).into());
+                span.set_status(status);
                 span.finish();
             }
 
-            if success {
+            if outcome != TaskOutcome::Failed {
                 None
             } else {
                 let (

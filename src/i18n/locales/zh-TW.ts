@@ -319,6 +319,7 @@ export default {
       pending: '等待中',
       running: '執行中',
       succeeded: '已完成',
+      cancelled: '已取消',
       failed: '執行失敗',
     },
     // 任務相容性
@@ -559,6 +560,7 @@ export default {
       // 任務訊息
       taskStarting: '任務開始: {{name}}',
       taskSucceeded: '任務完成: {{name}}',
+      taskCancelled: '任務已取消: {{name}}',
       taskFailed: '任務失敗: {{name}}',
       stopTask: '停止任務',
       // 定時任務訊息

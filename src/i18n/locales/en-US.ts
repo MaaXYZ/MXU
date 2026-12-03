@@ -344,6 +344,7 @@ export default {
       pending: 'Pending',
       running: 'Running',
       succeeded: 'Completed',
+      cancelled: 'Cancelled',
       failed: 'Failed',
     },
     // Task compatibility
@@ -592,6 +593,7 @@ export default {
       // Task messages
       taskStarting: 'Task started: {{name}}',
       taskSucceeded: 'Task completed: {{name}}',
+      taskCancelled: 'Task cancelled: {{name}}',
       taskFailed: 'Task failed: {{name}}',
       stopTask: 'Stop Task',
       // Schedule messages

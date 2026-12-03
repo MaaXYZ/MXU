@@ -9,7 +9,7 @@ import { useFocusStore } from '@/stores/focusStore';
 import { redactLogText } from '@/utils/logSecrets';
 import { useTranslation } from 'react-i18next';
 import { maaService, type MaaCallbackDetails } from '@/services/maaService';
-import { useAppStore, type LogType } from '@/stores/appStore';
+import { useAppStore, type LogEntry } from '@/stores/appStore';
 import { loggers } from '@/utils/logger';
 import i18n, { getInterfaceLangKey } from '@/i18n';
 import { getMxuSpecialTask, MXU_POWER_ENTRY } from '@/types/specialTasks';
@@ -27,7 +27,7 @@ import {
   markdownToHtmlWithLocalImages,
 } from '@/services/contentResolver';
 import { hasRichTextFeatures } from '@/utils/richText';
-import { getCallbackInstanceId } from '@/utils/maaCallbackRouting';
+import { getCallbackInstanceId, getTaskCallbackResult } from '@/utils/maaCallbackRouting';
 import type { FocusTemplate, FocusDisplayChannel } from '@/types/interface';
 
 const log = loggers.app;
@@ -317,7 +317,7 @@ function handleCallback(
   message: string,
   details: MaaCallbackDetails & Record<string, unknown>,
   t: (key: string, options?: Record<string, unknown>) => string,
-  addLog: (instanceId: string, log: { type: LogType; message: string; html?: string }) => void,
+  addLog: (instanceId: string, log: Omit<LogEntry, 'id' | 'timestamp'>) => void,
 ) {
   // 获取 ID 名称映射函数
   const { getCtrlName, getCtrlType, getResName, getResBatchInfo } = useAppStore.getState();
@@ -381,6 +381,29 @@ function handleCallback(
         }
       });
 
+    return;
+  }
+
+  const taskResult = getTaskCallbackResult(message, details.reason);
+  if (taskResult) {
+    const isStopRequest = details.entry === 'MaaTaskerPostStop';
+    const name = isStopRequest
+      ? t('logs.messages.stopTask')
+      : getTaskDisplayName(instanceId, details.task_id, details.entry) || details.entry || '';
+    const terminalLog = {
+      succeeded: { type: 'success', key: 'logs.messages.taskSucceeded' },
+      failed: { type: 'error', key: 'logs.messages.taskFailed' },
+      cancelled: { type: 'info', key: 'logs.messages.taskCancelled' },
+    } as const;
+    const { type, key } = terminalLog[taskResult];
+    addLog(instanceId, {
+      type,
+      message: t(key, { name }),
+      taskId: isStopRequest ? undefined : details.task_id,
+    });
+    if (!isStopRequest && details.task_id !== undefined) {
+      markRunTaskFinished(instanceId, details.task_id, taskResult);
+    }
     return;
   }
 
@@ -518,50 +541,6 @@ function handleCallback(
       // 电源操作（如关机）会直接结束进程，提前写入运行历史避免丢失
       if (details.entry === MXU_POWER_ENTRY) {
         flushRunHistory(instanceId);
-      }
-      break;
-    }
-
-    case 'Tasker.Task.Succeeded': {
-      // 特殊处理内部停止任务
-      if (details.entry === 'MaaTaskerPostStop') {
-        addLog(instanceId, {
-          type: 'success',
-          message: t('logs.messages.taskSucceeded', { name: t('logs.messages.stopTask') }),
-        });
-        break;
-      }
-      const taskName = getTaskDisplayName(instanceId, details.task_id, details.entry);
-      addLog(instanceId, {
-        type: 'success',
-        message: t('logs.messages.taskSucceeded', {
-          name: taskName || details.entry || '',
-        }),
-      });
-      if (details.task_id !== undefined) {
-        markRunTaskFinished(instanceId, details.task_id, true);
-      }
-      break;
-    }
-
-    case 'Tasker.Task.Failed': {
-      // 特殊处理内部停止任务
-      if (details.entry === 'MaaTaskerPostStop') {
-        addLog(instanceId, {
-          type: 'error',
-          message: t('logs.messages.taskFailed', { name: t('logs.messages.stopTask') }),
-        });
-        break;
-      }
-      const taskName = getTaskDisplayName(instanceId, details.task_id, details.entry);
-      addLog(instanceId, {
-        type: 'error',
-        message: t('logs.messages.taskFailed', {
-          name: taskName || details.entry || '',
-        }),
-      });
-      if (details.task_id !== undefined) {
-        markRunTaskFinished(instanceId, details.task_id, false);
       }
       break;
     }

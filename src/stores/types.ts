@@ -27,7 +27,7 @@ import type { AccentColor, CustomAccent } from '@/themes';
 import type { BuiltinSkinId } from '@/skins/types';
 
 /** 单个任务的运行状态 */
-export type TaskRunStatus = 'idle' | 'pending' | 'running' | 'succeeded' | 'failed';
+export type TaskRunStatus = 'idle' | 'pending' | 'running' | 'succeeded' | 'failed' | 'cancelled';
 
 /** 日志条目类型 */
 export type LogType = 'info' | 'success' | 'warning' | 'error' | 'agent' | 'focus';
@@ -36,6 +36,7 @@ export type LogType = 'info' | 'success' | 'warning' | 'error' | 'agent' | 'focu
 export interface LogEntry {
   id: string;
   timestamp: Date;
+  taskId?: number;
   type: LogType;
   message: string;
   /** 可选的富文本 HTML 内容（用于 focus 消息） */

@@ -327,6 +327,7 @@ export default {
       pending: '대기 중',
       running: '실행 중',
       succeeded: '완료',
+      cancelled: '취소됨',
       failed: '실패',
     },
     // 작업 호환성
@@ -574,6 +575,7 @@ export default {
       // 작업 메시지
       taskStarting: '작업 시작: {{name}}',
       taskSucceeded: '작업 완료: {{name}}',
+      taskCancelled: '작업 취소됨: {{name}}',
       taskFailed: '작업 실패: {{name}}',
       stopTask: '작업 중지',
       // 예약 메시지
