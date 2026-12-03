@@ -1,5 +1,7 @@
 pub mod commands;
 pub mod early_log;
+#[cfg(windows)]
+pub mod elevation;
 mod mxu_actions;
 pub mod screenshot_service;
 #[cfg(windows)]
@@ -351,6 +353,7 @@ pub fn run() {
             commands::system::is_autostart,
             commands::system::get_start_instance,
             commands::system::has_quit_after_run_flag,
+            commands::system::should_skip_startup_tasks,
             commands::system::restart_as_admin,
             commands::system::maa_set_save_draw,
             commands::system::open_file,

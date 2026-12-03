@@ -1011,6 +1011,7 @@ async fn handle_start_tasks(
         body.pi_envs,
         body.reset_state.unwrap_or(true),
         body.controller_info,
+        false,
     )
     .await
     {

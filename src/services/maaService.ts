@@ -705,6 +705,7 @@ export const maaService = {
     piEnvs?: Record<string, string>,
     controllerInfo?: ControllerTelemetryInfo,
     logRedactSecrets?: string[],
+    startupRun = false,
   ): Promise<number[]> {
     await this.registerLogSecrets(logRedactSecrets);
     log.info('启动任务, 实例:', instanceId, ', 任务数:', tasks.length, ', cwd:', cwd || '.');
@@ -749,6 +750,7 @@ export const maaService = {
         tcpCompatMode: tcpCompatMode || false,
         piEnvs: hasAgent && piEnvs ? piEnvs : null,
         controllerInfo: controllerInfo ?? null,
+        startupRun,
       }),
     );
     log.info('任务已提交, taskIds:', taskIds);

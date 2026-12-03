@@ -845,12 +845,21 @@ pub struct ControllerPoolEntry {
     pub connection_id: i64,
 }
 
+#[derive(Default, PartialEq, Eq)]
+pub enum StartupTasks {
+    #[default]
+    Pending,
+    Started,
+    Restarting,
+}
+
 /// MaaFramework 运行时状态
 #[derive(Default)]
 pub struct MaaState {
     pub lib_dir: Mutex<Option<PathBuf>>,
     pub resource_dir: Mutex<Option<PathBuf>>,
     pub instances: Mutex<HashMap<String, InstanceRuntime>>,
+    pub startup_tasks: tokio::sync::Mutex<StartupTasks>,
     /// 前置程序停止请求（用于中断等待退出）
     pub pre_action_stop_requests: super::pre_action_stops::PreActionStops,
     /// Controller 连接池：相同配置的 Controller 复用同一个 MaaControllerHandle

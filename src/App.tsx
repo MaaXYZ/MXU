@@ -1041,7 +1041,9 @@ function AppContent() {
           // 命令行指定的实例优先，否则使用配置中的自动执行实例
           const targetInstanceId = cliInstanceId || autoStartInstanceId;
           // 开机自启动 或 手动启动且勾选了"手动启动时也自动执行"
-          const shouldAutoRun = isAutoStart || autoRunOnLaunch;
+          const shouldAutoRun =
+            isAutoStart ||
+            (autoRunOnLaunch && !(await invoke<boolean>('should_skip_startup_tasks')));
           if (shouldAutoRun && targetInstanceId) {
             const targetInstance = useAppStore
               .getState()

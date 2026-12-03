@@ -89,20 +89,11 @@ fn main() {
                 }
             };
 
-            use winsafe::co::{SEE_MASK, SW};
-            use winsafe::{ShellExecuteEx, SHELLEXECUTEINFO};
-
             // 先释放单实例锁，否则提权后的新进程会被当成重复启动
             mxu_lib::single_instance::release();
 
             early_log::info(LOG_TARGET, "[startup] 非管理员权限，请求提权");
-            let result = ShellExecuteEx(&SHELLEXECUTEINFO {
-                file: &exe_path.to_string_lossy(),
-                verb: Option::from("runas"),
-                show: SW::SHOWNORMAL,
-                mask: SEE_MASK::NOASYNC | SEE_MASK::FLAG_NO_UI,
-                ..Default::default()
-            });
+            let result = mxu_lib::elevation::relaunch_as_admin(&exe_path, false);
 
             match &result {
                 Ok(_) => {
