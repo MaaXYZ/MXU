@@ -66,6 +66,7 @@ pub fn emit_state_changed(app: &AppHandle, instance_id: &str, kind: &str) {
 /// 应在 tasker sink 中调用，在 `emit_callback_event` 之前处理任务状态变更。
 /// 负责跟踪 Tasker.Task.Starting / Succeeded / Failed / Cancelled，并在所有任务完成后
 /// 更新 `overall_status` 并发射 `tasks-completed` 事件。
+/// 旧版 StopTask 回调需要修正时，返回供前端转发的详情。
 pub fn handle_task_callback(
     maa_state: &Arc<MaaState>,
     app: &AppHandle,
@@ -73,36 +74,45 @@ pub fn handle_task_callback(
     lifetime: &super::callback_lifecycle::CallbackGuard,
     message: &str,
     details: &str,
-) {
+) -> Option<String> {
     if !message.starts_with("Tasker.Task.") {
-        return;
+        return None;
     }
 
-    let Ok(detail) = serde_json::from_str::<serde_json::Value>(details) else {
-        return;
+    let Ok(mut detail) = serde_json::from_str::<serde_json::Value>(details) else {
+        return None;
     };
     let Some(task_id) = detail["task_id"].as_i64() else {
-        return;
+        return None;
     };
     let entry = detail["entry"].as_str();
     let reason = detail["reason"].as_str();
-    let outcome = TaskOutcome::from_callback(message, reason);
-    if outcome.is_none() && message != "Tasker.Task.Starting" {
-        return;
-    }
-
+    let outcome;
+    let mut forwarded_details = None;
     let mut completion = None;
     {
         let mut instances = match maa_state.instances.lock() {
             Ok(g) => g,
-            Err(_) => return,
+            Err(_) => return None,
         };
         let instance = match instances.get_mut(instance_id) {
             Some(i) => i,
-            None => return,
+            None => return None,
         };
         if !instance.callback_lifetime.is_current(lifetime) {
-            return;
+            return None;
+        }
+        let state = &instance.task_run_state;
+        outcome = TaskOutcome::from_callback(message, reason, || {
+            state.pending_task_ids.get(state.current_task_index) == Some(&task_id)
+                && !instance.stop_in_progress
+                && instance
+                    .tasker
+                    .as_ref()
+                    .is_some_and(|t| t.running() && !t.stopping())
+        });
+        if outcome.is_none() && message != "Tasker.Task.Starting" {
+            return None;
         }
         // Old/duplicate events from a removed queue must not mutate a new run.
         if !instance.task_run_state.pending_task_ids.contains(&task_id) {
@@ -117,10 +127,14 @@ pub fn handle_task_callback(
                     schedule_run_completion(maa_state, app, instance_id, tasker, completion);
                 }
             }
-            return;
+            return None;
+        }
+        if outcome == Some(TaskOutcome::Succeeded) && reason == Some("cancelled") {
+            detail["reason"] = "completed".into();
+            forwarded_details = Some(detail.to_string());
         }
         if instance.task_results.contains_key(&task_id) {
-            return; // One terminal outcome per submitted task.
+            return forwarded_details; // One terminal outcome per submitted task.
         }
         let state = &mut instance.task_run_state;
         if let Some(outcome) = outcome {
@@ -163,6 +177,7 @@ pub fn handle_task_callback(
     if let Some((tasker, completion)) = completion {
         schedule_run_completion(maa_state, app, instance_id, tasker, completion);
     }
+    forwarded_details
 }
 
 /// Reconcile an abandoned native queue before a new run can reset its state.

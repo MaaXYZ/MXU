@@ -1555,7 +1555,7 @@ pub fn run_task_impl(
                     if !lifetime.is_active() {
                         return;
                     }
-                    handle_task_callback(
+                    let normalized = handle_task_callback(
                         &maa_state_for_sink,
                         &app_for_sink,
                         &instance_id_for_sink,
@@ -1563,7 +1563,12 @@ pub fn run_task_impl(
                         msg,
                         detail,
                     );
-                    emit_callback_event(&app_for_sink, &instance_id_for_sink, msg, detail);
+                    emit_callback_event(
+                        &app_for_sink,
+                        &instance_id_for_sink,
+                        msg,
+                        normalized.as_deref().unwrap_or(detail),
+                    );
                 })
                 .map_err(|e| e.to_string())?;
 

@@ -12,9 +12,20 @@ pub enum TaskOutcome {
 }
 
 impl TaskOutcome {
-    pub fn from_callback(message: &str, reason: Option<&str>) -> Option<Self> {
+    pub fn from_callback(
+        message: &str,
+        reason: Option<&str>,
+        active_tasker_running_normally: impl FnOnce() -> bool,
+    ) -> Option<Self> {
         match message {
             "Tasker.Task.Cancelled" => Some(Self::Cancelled),
+            // In 6.0 beta, StopTask set its context's cancelled flag too. Only
+            // external PostStop also marks the active native Tasker as stopping.
+            "Tasker.Task.Succeeded"
+                if reason == Some("cancelled") && active_tasker_running_normally() =>
+            {
+                Some(Self::Succeeded)
+            }
             // Framework 6.0 beta exposed cancellation in the terminal event details.
             "Tasker.Task.Succeeded" | "Tasker.Task.Failed" if reason == Some("cancelled") => {
                 Some(Self::Cancelled)
@@ -456,7 +467,24 @@ mod tests {
             ("Tasker.Task.Starting", Some("cancelled"), None),
             ("Node.Action.Succeeded", Some("cancelled"), None),
         ] {
-            assert_eq!(TaskOutcome::from_callback(message, reason), expected);
+            assert_eq!(
+                TaskOutcome::from_callback(message, reason, || false),
+                expected
+            );
+        }
+        // A tracked, active job that completes while its Tasker continues
+        // running is the successful legacy StopTask case.
+        assert_eq!(
+            TaskOutcome::from_callback("Tasker.Task.Succeeded", Some("cancelled"), || true),
+            Some(Succeeded)
+        );
+        for message in ["Tasker.Task.Failed", "Tasker.Task.Cancelled"] {
+            assert_eq!(
+                TaskOutcome::from_callback(message, Some("cancelled"), || panic!(
+                    "unexpected native query"
+                )),
+                Some(Cancelled)
+            );
         }
         let results = HashMap::from([(1, Succeeded), (2, Cancelled), (3, Cancelled)]);
         assert_eq!(task_queue_result(&[1, 2, 3], &results), Some(false));

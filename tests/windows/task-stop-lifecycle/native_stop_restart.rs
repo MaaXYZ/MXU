@@ -1,6 +1,7 @@
 use maa_framework::controller::Controller;
 use maa_framework::custom_controller::CustomControllerCallback;
 use maa_framework::resource::Resource;
+use maa_framework::tasker::Tasker;
 use maa_framework::MaaStatus;
 use mxu_lib::commands::maa_agent::start_tasks_impl;
 use mxu_lib::commands::maa_core::{destroy_instance_impl, run_task_impl, stop_task_impl};
@@ -39,6 +40,18 @@ fn wait_idle(state: &MaaState) {
     while state.instances.lock().unwrap()[ID].is_running() {
         assert!(Instant::now() < until, "run never became idle");
         std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+// A disconnected controller prevented old frameworks from posting the synthetic
+// stop task. Versions which accept it must finish the stop request successfully.
+fn check_disconnected_marker(tasker: &Tasker, marker: i64) {
+    if marker != 0 {
+        assert!(marker > 0);
+        assert_eq!(
+            tasker.get_task_detail(marker).unwrap().unwrap().status,
+            MaaStatus::SUCCEEDED
+        );
     }
 }
 
@@ -152,7 +165,7 @@ fn native_stop_restart() {
     std::fs::create_dir(&pipeline).unwrap();
     std::fs::write(
         pipeline.join("tasks.json"),
-        r#"{"Warm":{},"Hold":{},"Queued":{},"Append":{},"AfterCallback":{}}"#,
+        r#"{"Warm":{},"Hold":{},"Queued":{},"Append":{},"AfterCallback":{},"IntentionalStop":{"action":"StopTask"}}"#,
     )
     .unwrap();
     assert_eq!(
@@ -220,6 +233,18 @@ fn native_stop_restart() {
     eprintln!("All rejected: no phantom IDs, Failed, child reaped, restart succeeded");
 
     let tasker = state.instances.lock().unwrap()[ID].tasker.clone().unwrap();
+    // A pipeline StopTask ends just its own job. Legacy 6.0 betas used the
+    // same reason=cancelled as an external PostStop for this successful action.
+    batch(app, &state, &["IntentionalStop", "Warm"], true);
+    wait_idle(&state);
+    {
+        let instances = state.instances.lock().unwrap();
+        let run = &instances[ID].task_run_state;
+        assert_eq!(run.statuses["IntentionalStop"], "succeeded");
+        assert_eq!(run.statuses["Warm"], "succeeded");
+        assert_eq!(run.overall_status.as_deref(), Some("Succeeded"));
+    }
+
     let (started, await_start) = mpsc::channel();
     let (resume, await_resume) = mpsc::channel();
     let await_resume = Mutex::new(await_resume);
@@ -274,14 +299,15 @@ fn native_stop_restart() {
     batch(app, &state, &["Hold", "Queued"], true);
     await_start.recv_timeout(TIMEOUT).unwrap();
     let late = serde_json::json!({"task_id": marker, "entry":"MaaTaskerPostStop"});
-    handle_task_callback(
+    assert!(handle_task_callback(
         &state,
         app,
         ID,
         &lifetime,
         "Tasker.Task.Succeeded",
         &late.to_string(),
-    );
+    )
+    .is_none());
     let late_marked = state.instances.lock().unwrap()[ID].stop_in_progress;
     stop_task_impl(app, &state, ID).unwrap();
     stop_task_impl(app, &state, ID).unwrap();
@@ -310,17 +336,17 @@ fn native_stop_restart() {
         Some("Succeeded")
     );
 
-    // Lose the mock device after submission. The framework sets stopping and
-    // clears Queued, but cannot post its synthetic stop task after disconnect.
+    // Lose the mock device after submission. Stop must still finish the
+    // queue and release the child, even with old DLLs that reject the marker.
     batch(app, &state, &["Hold", "Queued"], true);
     await_start.recv_timeout(TIMEOUT).unwrap();
     let observer = attach_child(&state);
     online.store(false, Ordering::SeqCst);
-    let missing_marker = tasker.post_stop().unwrap();
-    assert_eq!(missing_marker, 0);
+    let disconnected_marker = tasker.post_stop().unwrap();
     assert!(tasker.stopping());
     resume.send(()).unwrap();
     wait_idle(&state);
+    check_disconnected_marker(&tasker, disconnected_marker);
     let snapshot = {
         let instances = state.instances.lock().unwrap();
         let instance = &instances[ID];
@@ -375,10 +401,11 @@ fn native_stop_restart() {
     await_terminal.recv_timeout(TIMEOUT).unwrap();
     let after_terminal_child = attach_child(&state);
     online.store(false, Ordering::SeqCst);
-    assert_eq!(tasker.post_stop().unwrap(), 0);
+    let disconnected_marker = tasker.post_stop().unwrap();
     assert!(tasker.stopping());
     leave_terminal.send(()).unwrap();
     wait_idle(&state);
+    check_disconnected_marker(&tasker, disconnected_marker);
     let remaining = {
         let instances = state.instances.lock().unwrap();
         let instance = &instances[ID];
@@ -436,9 +463,10 @@ fn native_stop_restart() {
     drop(append_permit);
     await_terminal.recv_timeout(TIMEOUT).unwrap();
     online.store(false, Ordering::SeqCst);
-    assert_eq!(tasker.post_stop().unwrap(), 0);
+    let disconnected_marker = tasker.post_stop().unwrap();
     leave_terminal.send(()).unwrap();
     wait_idle(&state);
+    check_disconnected_marker(&tasker, disconnected_marker);
     assert_eq!(
         state.instances.lock().unwrap()[ID]
             .task_run_state
@@ -458,6 +486,14 @@ fn native_stop_restart() {
         let instance = instances.get_mut(ID).unwrap();
         instance.stop_in_progress = false;
         instance.task_run_state.overall_status = Some("Running".into());
+        // Model a missing callback even with a newer DLL that notified Queued.
+        let tail = instance
+            .task_run_state
+            .pending_task_ids
+            .last()
+            .copied()
+            .unwrap();
+        instance.task_results.remove(&tail);
         assert!(instance.queue_result().is_none());
     }
     assert!(run_task_impl(app, &state, ID, "Warm", "{}", None).unwrap() > 0);
