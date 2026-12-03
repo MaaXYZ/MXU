@@ -126,6 +126,17 @@ function dispatchAutoStartTasks(onSettled?: (started: boolean) => void) {
   );
 }
 
+/**
+ * 是否有实例正在运行或处于启动流程中（pretask、连接、加载资源期间 isRunning 尚未置位）。
+ * 自动安装更新会替换程序文件，两种状态下都不能进行。
+ */
+function isAnyInstanceBusy(state: ReturnType<typeof useAppStore.getState>): boolean {
+  return (
+    state.instances.some((i) => i.isRunning) ||
+    Object.values(state.instanceStarting).some((count) => count > 0)
+  );
+}
+
 type LoadingState = 'loading' | 'success' | 'error';
 
 // 页面过渡动画时长（ms）
@@ -460,7 +471,7 @@ function AppContent() {
     if (state.installStatus !== 'idle') return;
     if (state.autoInstallPending) return;
     if (autoTaskLaunchPendingRef.current) return;
-    if (state.instances.some((i) => i.isRunning)) return;
+    if (isAnyInstanceBusy(state)) return;
     // 本次运行中安装失败过则不再自动重试，避免反复失败；手动安装和下次启动不受影响
     if (hasInstallFailedInSession()) {
       log.info('自动安装更新：本次运行中已安装失败过，跳过自动安装');
@@ -475,8 +486,9 @@ function AppContent() {
   // 监听任务结束 或 下载完成 后自动安装更新
   useEffect(() => {
     return useAppStore.subscribe((state, prev) => {
-      const wasRunning = prev.instances.some((i) => i.isRunning);
-      const nowRunning = state.instances.some((i) => i.isRunning);
+      // 启动失败时不会经过 isRunning=true，需要把“启动中”一并算作忙碌，结束后补一次检查
+      const wasRunning = isAnyInstanceBusy(prev);
+      const nowRunning = isAnyInstanceBusy(state);
       const downloadJustCompleted =
         prev.downloadStatus !== 'completed' && state.downloadStatus === 'completed';
       if ((wasRunning && !nowRunning) || downloadJustCompleted) {

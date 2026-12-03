@@ -1702,6 +1702,7 @@ export const useAppStore = create<AppState>()(
     instanceResourceLoaded: {},
     instanceCurrentTaskId: {},
     instanceTaskStatus: {},
+    instanceStarting: {},
 
     setInstanceConnectionStatus: (instanceId, status) => {
       const previousStatus = get().instanceConnectionStatus[instanceId];
@@ -1740,6 +1741,22 @@ export const useAppStore = create<AppState>()(
           [instanceId]: status,
         },
       })),
+
+    beginInstanceStarting: (instanceId) =>
+      set((state) => ({
+        instanceStarting: {
+          ...state.instanceStarting,
+          [instanceId]: (state.instanceStarting[instanceId] ?? 0) + 1,
+        },
+      })),
+
+    endInstanceStarting: (instanceId) =>
+      set((state) => {
+        const { [instanceId]: count = 0, ...rest } = state.instanceStarting;
+        return {
+          instanceStarting: count > 1 ? { ...rest, [instanceId]: count - 1 } : rest,
+        };
+      }),
 
     // 选中的控制器和资源
     selectedController: {},

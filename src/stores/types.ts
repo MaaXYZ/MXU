@@ -279,11 +279,16 @@ export interface AppState {
   instanceResourceLoaded: Record<string, boolean>;
   instanceCurrentTaskId: Record<string, number | null>;
   instanceTaskStatus: Record<string, TaskStatus | null>;
+  // 进行中的任务启动流程数（pretask、连接、加载资源等），此时 isRunning 尚未置位；
+  // 用计数而非布尔，避免同一实例的并发启动互相清除
+  instanceStarting: Record<string, number>;
 
   setInstanceConnectionStatus: (instanceId: string, status: ConnectionStatus) => void;
   setInstanceResourceLoaded: (instanceId: string, loaded: boolean) => void;
   setInstanceCurrentTaskId: (instanceId: string, taskId: number | null) => void;
   setInstanceTaskStatus: (instanceId: string, status: TaskStatus | null) => void;
+  beginInstanceStarting: (instanceId: string) => void;
+  endInstanceStarting: (instanceId: string) => void;
 
   // 选中的控制器和资源
   selectedController: Record<string, string>;
