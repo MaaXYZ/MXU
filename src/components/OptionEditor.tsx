@@ -115,7 +115,7 @@ function OptionLabel({
   basePath: string;
 }) {
   return (
-    <div className="flex items-center gap-1.5 min-w-[80px]">
+    <div className="flex min-w-0 items-center gap-1.5">
       {icon && (
         <AsyncIcon
           icon={icon}
@@ -123,7 +123,11 @@ function OptionLabel({
           className="w-4 h-4 object-contain flex-shrink-0"
         />
       )}
-      <span className="text-sm text-text-secondary">{label}</span>
+      {/* 标签可能被自定义成任意长（甚至含不可断长串）：
+          这里给出单行省略而不是让它把同级内容挤成竖排 */}
+      <span className="min-w-0 truncate text-sm text-text-secondary" title={label}>
+        {label}
+      </span>
     </div>
   );
 }
@@ -141,7 +145,7 @@ function OptionLabelWithIncompatible({
   incompatibleReason?: string;
 }) {
   return (
-    <div className="flex items-center gap-1.5">
+    <div className="flex min-w-0 items-center gap-1.5">
       <OptionLabel label={label} icon={icon} basePath={basePath} />
       {incompatibleReason && (
         <Tooltip content={incompatibleReason}>
@@ -225,7 +229,9 @@ function OptionDescription({
       {/* 内容 */}
       {resolved.html && (
         <div
-          className="text-xs text-text-secondary [&_p]:my-0.5 [&_a]:text-accent [&_a]:hover:underline"
+          // [overflow-wrap:anywhere]：描述里可能带 base64 / URL 这类不可断长串，
+          // 不强制断行会被撑出容器（min-content 撑大 flex 子项），把同级标签挤扁
+          className="text-xs text-text-secondary [overflow-wrap:anywhere] [&_a]:text-accent [&_a]:hover:underline [&_img]:max-w-full [&_p]:my-0.5"
           dangerouslySetInnerHTML={{ __html: resolved.html }}
         />
       )}
@@ -528,6 +534,9 @@ export function OptionEditor({
         ? t(item.label || item.name)
         : resolveI18nText(item.label, langKey) || item.name;
 
+    // 摘要里单个值最多保留 14 个字符：足够辨认，又不会撑破行宽
+    const shorten = (raw: string) => (raw.length > 14 ? `${raw.slice(0, 14)}…` : raw);
+
     const walk = (key: string, level: number, seen: Set<string>) => {
       if (parts.length >= 2 || level > 3 || seen.has(key)) return;
       seen.add(key);
@@ -556,7 +565,8 @@ export function OptionEditor({
         const first = def.inputs[0];
         if (first) {
           const raw = value?.type === 'input' ? value.values[first.name] : first.default;
-          if (raw) text = isPasswordInput(first) ? '••••' : String(raw);
+          // 输入值可能是长 URL / base64：摘要里只留开头，避免整条塞进去把行撑爆
+          if (raw) text = isPasswordInput(first) ? '••••' : shorten(String(raw));
         }
       } else if (def.type === 'select' || def.type === undefined) {
         const caseName =
@@ -630,7 +640,7 @@ export function OptionEditor({
           </div>
           {isCollapsed && collapsedSummary && (
             <span
-              className="hidden min-w-0 shrink truncate text-right text-xs text-text-muted sm:inline"
+              className="hidden min-w-0 max-w-[40%] shrink truncate text-right text-xs text-text-muted sm:inline"
               title={collapsedSummary}
             >
               {collapsedSummary}
@@ -727,7 +737,7 @@ export function OptionEditor({
           </div>
           {isCollapsed && collapsedSummary && (
             <span
-              className="hidden min-w-0 shrink truncate text-right text-xs text-text-muted sm:inline"
+              className="hidden min-w-0 max-w-[40%] shrink truncate text-right text-xs text-text-muted sm:inline"
               title={collapsedSummary}
             >
               {collapsedSummary}
@@ -963,7 +973,7 @@ export function OptionEditor({
         </div>
         {isCollapsed && collapsedSummary && (
           <span
-            className="hidden min-w-0 shrink truncate text-right text-xs text-text-muted sm:inline"
+            className="hidden min-w-0 max-w-[40%] shrink truncate text-right text-xs text-text-muted sm:inline"
             title={collapsedSummary}
           >
             {collapsedSummary}
