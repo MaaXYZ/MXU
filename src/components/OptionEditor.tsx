@@ -8,6 +8,7 @@ import {
   useRef,
   useId,
   type KeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
 } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
@@ -594,12 +595,14 @@ export function OptionEditor({
         value: !isChecked,
       });
     };
+    // 只有点击开关本身才切换开关；有子选项时点击行切换折叠，无子选项时行不可点击
+    const rowTogglesCollapse = nestedOptionKeys.length > 0;
     const handleSwitchRowKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
       if (event.target !== event.currentTarget) return;
       if (event.repeat) return;
       if (event.key !== 'Enter' && event.key !== ' ') return;
       event.preventDefault();
-      handleToggleSwitch();
+      handleToggleCollapsed();
     };
 
     return (
@@ -611,19 +614,21 @@ export function OptionEditor({
         <div
           className={clsx(
             'flex items-center justify-between gap-3 rounded-md px-2 py-1.5 -mx-2 transition-colors',
-            !effectiveDisabled && 'cursor-pointer hover:bg-bg-hover',
+            rowTogglesCollapse && !effectiveDisabled && 'cursor-pointer hover:bg-bg-hover',
             effectiveDisabled && 'cursor-not-allowed',
             isOptionIncompatible && 'opacity-60',
           )}
-          onClick={(e) => {
-            if ((e.target as HTMLElement).closest('a')) return;
-            handleToggleSwitch();
-          }}
-          onKeyDown={handleSwitchRowKeyDown}
-          role="switch"
-          tabIndex={effectiveDisabled ? -1 : 0}
-          aria-checked={isChecked}
-          aria-disabled={effectiveDisabled}
+          {...(rowTogglesCollapse && {
+            onClick: (e: ReactMouseEvent<HTMLDivElement>) => {
+              if ((e.target as HTMLElement).closest('a')) return;
+              handleToggleCollapsed();
+            },
+            onKeyDown: handleSwitchRowKeyDown,
+            role: 'button',
+            tabIndex: effectiveDisabled ? -1 : 0,
+            'aria-expanded': !isCollapsed,
+            'aria-disabled': effectiveDisabled,
+          })}
         >
           <div className="min-w-0 flex-1 max-w-[60%]">
             <OptionLabelWithIncompatible
@@ -646,15 +651,15 @@ export function OptionEditor({
               {collapsedSummary}
             </span>
           )}
-          {nestedOptionKeys.length > 0 && (
+          {rowTogglesCollapse && (
             <OptionCollapseArrow collapsed={isCollapsed} onToggle={handleToggleCollapsed} />
           )}
-          <div className="pointer-events-none flex-shrink-0" aria-hidden="true">
+          {/* 阻止冒泡，避免点击开关时同时触发行的折叠切换 */}
+          <div className="flex-shrink-0" onClick={(e) => e.stopPropagation()}>
             <SwitchButton
               value={isChecked}
               onChange={handleToggleSwitch}
               disabled={effectiveDisabled}
-              tabIndex={-1}
             />
           </div>
         </div>
