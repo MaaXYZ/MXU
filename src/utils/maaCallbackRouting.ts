@@ -6,6 +6,23 @@ export type MaaCallbackHandler = (
   instanceId?: string | null,
 ) => void;
 
+/** Keep the framework's JSON pointer intact so resource authors can locate the failing field. */
+export function formatResourceLoadErrors(errors: unknown): string[] {
+  if (!Array.isArray(errors)) return [];
+  const lines: string[] = [];
+  for (const error of errors) {
+    if (!error || typeof error.code !== 'string') continue;
+    const source = typeof error.file === 'string' ? error.file : '';
+    const pointer = typeof error.pointer === 'string' ? error.pointer : '';
+    const location = source + (pointer ? '#' + pointer : '');
+    const fields = [!pointer && error.node, error.field, error.target].filter(
+      (value) => typeof value === 'string' && value.length > 0,
+    );
+    lines.push([error.code, location, ...fields].filter(Boolean).join(' · '));
+  }
+  return lines;
+}
+
 export type TaskCallbackResult = 'succeeded' | 'failed' | 'cancelled';
 
 export function getTaskCallbackResult(

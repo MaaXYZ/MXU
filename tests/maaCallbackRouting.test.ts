@@ -1,7 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { dispatchMaaCallback, getCallbackInstanceId } from '../src/utils/maaCallbackRouting.ts';
+import {
+  dispatchMaaCallback,
+  formatResourceLoadErrors,
+  getCallbackInstanceId,
+} from '../src/utils/maaCallbackRouting.ts';
 
 const instances = [{ id: 'adb-a' }, { id: 'adb-b' }];
 
@@ -74,5 +78,28 @@ test('legacy events remain available to non-log listeners without inventing a so
       assert.equal(getCallbackInstanceId(source, instances), undefined);
     },
     () => assert.fail('valid legacy event details must decode'),
+  );
+});
+
+test('resource load failures show paths, JSON pointers and unresolved references from v6', () => {
+  assert.deepEqual(formatResourceLoadErrors(undefined), []);
+  assert.deepEqual(
+    formatResourceLoadErrors([
+      null,
+      {},
+      { code: 'path_not_found', file: 'base' },
+      {
+        code: 'node_reference_not_found',
+        file: 'pipeline/test.json',
+        node: 'Open',
+        pointer: '/Open',
+        field: 'next',
+        target: 'Missing',
+      },
+    ]),
+    [
+      'path_not_found · base',
+      'node_reference_not_found · pipeline/test.json#/Open · next · Missing',
+    ],
   );
 });

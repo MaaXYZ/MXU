@@ -27,7 +27,11 @@ import {
   markdownToHtmlWithLocalImages,
 } from '@/services/contentResolver';
 import { hasRichTextFeatures } from '@/utils/richText';
-import { getCallbackInstanceId, getTaskCallbackResult } from '@/utils/maaCallbackRouting';
+import {
+  formatResourceLoadErrors,
+  getCallbackInstanceId,
+  getTaskCallbackResult,
+} from '@/utils/maaCallbackRouting';
 import type { FocusTemplate, FocusDisplayChannel } from '@/types/interface';
 
 const log = loggers.app;
@@ -510,9 +514,13 @@ function handleCallback(
       const inferredName = inferResInfoFromInstance(instanceId);
       const resourceName = registeredName || inferredName;
       const resourceLabel = [resourceName, details.path].filter(Boolean).join(' ') || '';
+      const diagnostics = formatResourceLoadErrors(details.errors);
       addLog(instanceId, {
         type: 'error',
-        message: `${t('logs.messages.resourceFailed', { name: resourceLabel })} ${t('logs.messages.resourceFailedHint')}`,
+        message: [
+          t('logs.messages.resourceFailed', { name: resourceLabel }),
+          ...(diagnostics.length ? diagnostics : [t('logs.messages.resourceFailedHint')]),
+        ].join('\n'),
       });
       break;
     }

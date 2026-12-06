@@ -122,6 +122,7 @@ export interface MaaCallbackEvent {
 /** 回调消息详情（通用字段） */
 export interface MaaCallbackDetails {
   status?: number;
+  errors?: unknown;
   reason?: string;
   res_id?: number;
   ctrl_id?: number;
