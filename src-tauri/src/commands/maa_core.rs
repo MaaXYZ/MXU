@@ -391,8 +391,7 @@ fn begin_controller_connection(
 }
 
 pub(super) fn require_controller_version(minimum: semver::Version) -> Result<(), String> {
-    let _ = maa_framework::sys::loaded_library()
-        .ok_or_else(|| "MaaFramework is not initialized".to_owned())?;
+    let _ = maa_framework::sys::loaded_library().ok_or("MAAFW_NOT_INITIALIZED")?;
     let current = maa_framework::maa_version();
     if semver::Version::parse(current.trim_start_matches('v')).is_ok_and(|v| v >= minimum) {
         Ok(())

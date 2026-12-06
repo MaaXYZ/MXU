@@ -133,9 +133,11 @@ pub enum ControllerConfig {
     #[serde(rename = "IOS")]
     Ios {
         udid: String,
+        #[serde(default)]
         connection: super::ios::Transport,
         screencap: Option<String>,
-        config: serde_json::Value,
+        #[serde(default)]
+        config: serde_json::Map<String, serde_json::Value>,
         #[serde(default)]
         display_short_side: Option<i32>,
         #[serde(default)]

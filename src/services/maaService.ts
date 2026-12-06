@@ -46,6 +46,18 @@ export function localizeControllerError(error: unknown): unknown {
     if (message.includes(code)) return new Error(i18n.t(`pi.${code}`));
   }
 
+  const controllerErrors = {
+    MAAFW_NOT_INITIALIZED: 'maa.notInitialized',
+    CUSTOM_CONTROLLER_NOT_DECLARED: 'controller.customControllerNotDeclared',
+    CUSTOM_CONTROLLER_CONFIG_INVALID: 'controller.customConfigInvalid',
+    CUSTOM_CONTROLLER_LIBRARY_INVALID: 'controller.customLibraryInvalid',
+    IOS_CAPTURE_METHOD_INVALID: 'controller.iosCaptureMethodInvalid',
+    IOS_TOOLKIT_REQUIRED: 'controller.iosToolkitRequired',
+  } as const;
+  for (const [code, key] of Object.entries(controllerErrors)) {
+    if (message.includes(code)) return new Error(i18n.t(key));
+  }
+
   const versionRequired = message.match(/CONTROLLER_MAAFW_VERSION_REQUIRED: (v[0-9.]+)/);
   if (versionRequired)
     return new Error(

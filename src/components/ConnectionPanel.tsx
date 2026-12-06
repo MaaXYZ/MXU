@@ -1238,7 +1238,7 @@ export function ConnectionPanel() {
             {
               id: 'deferred-win32-target',
               name: deferredWindowLabel,
-              description: 'StartApp / BindTarget',
+              description: t('controller.deferredWindowDescription'),
               selected: Boolean(savedDevice?.deferredWin32Target),
               onClick: () => handleSelectWindow(deferredWindow),
               isHistorical: false,

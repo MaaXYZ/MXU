@@ -487,6 +487,15 @@ export default {
     disconnect: 'Disconnect',
     selectDevice: 'Select a device',
     frameworkVersionRequired: 'This connection requires MaaFramework {{version}} or later',
+    deferredWindowDescription: 'Start the app with StartApp and select its window with BindTarget.',
+    customControllerNotDeclared: 'This project does not declare the selected custom controller.',
+    customConfigInvalid:
+      'Check the custom controller’s library and config fields in interface.json.',
+    customLibraryInvalid:
+      'The custom controller library must be a readable file inside the installed project.',
+    iosCaptureMethodInvalid:
+      'Use Stream or ScreenshotService for iOS capture, or combine them with | or a comma.',
+    iosToolkitRequired: 'Install MaaToolkit alongside MaaFramework to discover iOS devices.',
     deferredWindow: 'Bind the window during the task',
     selectWindow: 'Select a window',
     noDevices: 'No devices found',

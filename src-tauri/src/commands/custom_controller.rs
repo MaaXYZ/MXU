@@ -15,12 +15,12 @@ pub(super) fn resolve(
     project: &AppConfigState,
     name: &str,
 ) -> Result<(String, Map<String, Value>), String> {
-    let declaration = {
+    let (declaration, base) = {
         let interface = project
             .project_interface
             .lock()
             .map_err(|e| e.to_string())?;
-        interface
+        let declaration = interface
             .as_ref()
             .and_then(|pi| pi["controller"].as_array())
             .and_then(|controllers| {
@@ -28,28 +28,31 @@ pub(super) fn resolve(
                     .iter()
                     .find(|c| c["type"] == "Custom" && c["name"] == name)
             })
-            .ok_or_else(|| format!("Unknown Custom controller: {name}"))?["custom"]
-            .clone()
+            .ok_or("CUSTOM_CONTROLLER_NOT_DECLARED")?["custom"]
+            .clone();
+        let base = project.base_path.lock().map_err(|e| e.to_string())?.clone();
+        (declaration, base)
     };
     let custom: CustomDeclaration =
-        serde_json::from_value(declaration).map_err(|e| e.to_string())?;
-    let base = project.base_path.lock().map_err(|e| e.to_string())?.clone();
-    let root = Path::new(&base).canonicalize().map_err(|e| e.to_string())?;
+        serde_json::from_value(declaration).map_err(|_| "CUSTOM_CONTROLLER_CONFIG_INVALID")?;
+    let root = Path::new(&base)
+        .canonicalize()
+        .map_err(|_| "CUSTOM_CONTROLLER_LIBRARY_INVALID")?;
     let relative = Path::new(&custom.library);
     if relative.is_absolute() {
-        return Err("Custom library path must be relative to interface.json".into());
+        return Err("CUSTOM_CONTROLLER_LIBRARY_INVALID".into());
     }
     let path = root
         .join(relative)
         .canonicalize()
-        .map_err(|e| e.to_string())?;
+        .map_err(|_| "CUSTOM_CONTROLLER_LIBRARY_INVALID")?;
     if !path.starts_with(root) || !path.is_file() {
-        return Err("Custom library must be a file inside the project".into());
+        return Err("CUSTOM_CONTROLLER_LIBRARY_INVALID".into());
     }
     let path = path
         .into_os_string()
         .into_string()
-        .map_err(|_| "Custom library path is not UTF-8")?;
+        .map_err(|_| "CUSTOM_CONTROLLER_LIBRARY_INVALID")?;
     Ok((path, custom.config))
 }
 

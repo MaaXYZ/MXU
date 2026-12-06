@@ -235,12 +235,18 @@ test('PI controller configuration reaches the v6 native controller interfaces', 
     assert.equal(config.weston_socket_path, method === 'Weston' ? 'wayland-2' : undefined);
     assert.equal(controllers.getLinuxDeviceName(item, socket), 'wayland-2');
   }
-  const fixed = linux('ExtImage', '/run/user/1000/wayland-1');
-  assert.equal(controllers.getLinuxDiscoveryNeeds(fixed).needWlrSocket, false);
-  const config = controllers.buildLinuxControllerConfig(fixed, {});
-  assert.ok(config.type === 'Linux');
-  assert.equal(config.wlr_socket_path, '/run/user/1000/wayland-1');
-  assert.equal(controllers.getLinuxDeviceName(fixed, {}), 'wayland-1');
+  const fixedSocket = '/run/user/1000/wayland-1';
+  for (const method of ['ExtImage', 'Weston']) {
+    const fixed = linux(method, fixedSocket);
+    assert.equal(controllers.getLinuxDiscoveryNeeds(fixed).needWlrSocket, false);
+    for (const discovery of [{}, socket]) {
+      const config = controllers.buildLinuxControllerConfig(fixed, discovery);
+      assert.ok(config.type === 'Linux');
+      assert.equal(config.wlr_socket_path, fixedSocket);
+      assert.equal(config.weston_socket_path, method === 'Weston' ? fixedSocket : undefined);
+      assert.equal(controllers.getLinuxDeviceName(fixed, discovery), 'wayland-1');
+    }
+  }
   const win = controllers.buildDesktopWindowControllerConfig({ name: 'Win32', type: 'Win32' }, 0);
   assert.ok(win?.type === 'Win32');
   assert.equal(win.handle, 0);
