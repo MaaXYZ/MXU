@@ -780,37 +780,81 @@ fn execute_power_screenoff() -> bool {
     }
 }
 
-fn execute_power_sleep() -> bool {
-    use std::process::Command;
+/// 开启当前进程令牌中的 SeShutdownPrivilege，SetSuspendState 要求调用方持有该权限
+#[cfg(windows)]
+fn enable_shutdown_privilege() -> windows::core::Result<()> {
+    use windows::Win32::Foundation::{
+        CloseHandle, GetLastError, ERROR_NOT_ALL_ASSIGNED, HANDLE, LUID,
+    };
+    use windows::Win32::Security::{
+        AdjustTokenPrivileges, LookupPrivilegeValueW, LUID_AND_ATTRIBUTES, SE_PRIVILEGE_ENABLED,
+        SE_SHUTDOWN_NAME, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
+    };
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+            &mut token,
+        )?;
+        let result = (|| {
+            let mut luid = LUID::default();
+            LookupPrivilegeValueW(None, SE_SHUTDOWN_NAME, &mut luid)?;
+            let privileges = TOKEN_PRIVILEGES {
+                PrivilegeCount: 1,
+                Privileges: [LUID_AND_ATTRIBUTES {
+                    Luid: luid,
+                    Attributes: SE_PRIVILEGE_ENABLED,
+                }],
+            };
+            AdjustTokenPrivileges(token, false, Some(&privileges), 0, None, None)?;
+            // 令牌中不存在该权限时 AdjustTokenPrivileges 仍返回成功，需要再检查 LastError
+            if GetLastError() == ERROR_NOT_ALL_ASSIGNED {
+                return Err(ERROR_NOT_ALL_ASSIGNED.into());
+            }
+            Ok(())
+        })();
+        let _ = CloseHandle(token);
+        result
+    }
+}
+
+/// 通过 powrprof.dll 的 SetSuspendState 进入睡眠/休眠，不经过 PowerShell（会被安全软件拦截）
+#[cfg(windows)]
+fn windows_suspend(hibernate: bool) -> bool {
+    use windows::Win32::Foundation::GetLastError;
+    use windows::Win32::System::Power::SetSuspendState;
+
+    let label = if hibernate { "Hibernate" } else { "Sleep" };
+    if let Err(e) = enable_shutdown_privilege() {
+        warn!("[MXU_POWER] Enable SeShutdownPrivilege failed: {}", e);
+    }
+
+    // SetSuspendState 会阻塞到系统唤醒才返回，放到独立线程，避免任务挂起到唤醒之后
+    std::thread::spawn(move || {
+        // 第三个参数传 false 保持唤醒事件启用，与手动睡眠行为一致
+        let ok = unsafe { SetSuspendState(hibernate, false, false) };
+        if !ok {
+            log::error!("[MXU_POWER] {} failed: {:?}", label, unsafe {
+                GetLastError()
+            });
+        }
+    });
+    info!("[MXU_POWER] {} command issued", label);
+    true
+}
+
+fn execute_power_sleep() -> bool {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        match Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-WindowStyle",
-                "Hidden",
-                "-Command",
-                "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Application]::SetSuspendState('Suspend', $false, $false)",
-            ])
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-        {
-            Ok(_) => {
-                info!("[MXU_POWER] Sleep command issued");
-                true
-            }
-            Err(e) => {
-                log::error!("[MXU_POWER] Sleep failed: {}", e);
-                false
-            }
-        }
+        windows_suspend(false)
     }
 
     #[cfg(target_os = "macos")]
     {
+        use std::process::Command;
         match Command::new("pmset").arg("sleepnow").spawn() {
             Ok(_) => {
                 info!("[MXU_POWER] Sleep command issued");
@@ -825,6 +869,7 @@ fn execute_power_sleep() -> bool {
 
     #[cfg(not(any(windows, target_os = "macos")))]
     {
+        use std::process::Command;
         match Command::new("systemctl").arg("suspend").spawn() {
             Ok(_) => {
                 info!("[MXU_POWER] Sleep command issued");
@@ -839,36 +884,14 @@ fn execute_power_sleep() -> bool {
 }
 
 fn execute_power_hibernate() -> bool {
-    use std::process::Command;
-
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        match Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-WindowStyle",
-                "Hidden",
-                "-Command",
-                "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Application]::SetSuspendState('Hibernate', $false, $false)",
-            ])
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-        {
-            Ok(_) => {
-                info!("[MXU_POWER] Hibernate command issued");
-                true
-            }
-            Err(e) => {
-                log::error!("[MXU_POWER] Hibernate failed: {}", e);
-                false
-            }
-        }
+        windows_suspend(true)
     }
 
     #[cfg(target_os = "macos")]
     {
+        use std::process::Command;
         // macOS 无独立休眠命令，休眠模式由 hibernatemode 决定，此处与睡眠一致
         match Command::new("pmset").arg("sleepnow").spawn() {
             Ok(_) => {
@@ -884,6 +907,7 @@ fn execute_power_hibernate() -> bool {
 
     #[cfg(not(any(windows, target_os = "macos")))]
     {
+        use std::process::Command;
         match Command::new("systemctl").arg("hibernate").spawn() {
             Ok(_) => {
                 info!("[MXU_POWER] Hibernate command issued");
