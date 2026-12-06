@@ -765,9 +765,56 @@ async fn handle_get_adb_devices(State(state): State<WebState>) -> impl IntoRespo
     }
 }
 
+// The desktop calls these operations through Tauri IPC. Browser access uses the WebUI
+// origin, including when a reverse proxy rewrites Host. Command-line clients omit Origin.
+fn controller_origin_allowed(headers: &HeaderMap, dev: bool) -> bool {
+    use axum::http::{uri::Authority, Uri};
+
+    let site = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok());
+    let Some(origin) = headers.get(header::ORIGIN) else {
+        return !matches!(site, Some("cross-site" | "same-site"));
+    };
+    let Some(uri) = origin.to_str().ok().and_then(|s| s.parse::<Uri>().ok()) else {
+        return false;
+    };
+    let Some(source) = uri.authority() else {
+        return false;
+    };
+    if !matches!(uri.scheme_str(), Some("http" | "https"))
+        || source.as_str().contains('@')
+        || uri.path() != "/"
+        || uri.query().is_some()
+    {
+        return false;
+    }
+    // Fetch Metadata is set by the browser against the public URL, before proxying.
+    if site == Some("same-origin") {
+        return true;
+    }
+    let Some(target) = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<Authority>().ok())
+    else {
+        return false;
+    };
+    if uri.scheme_str() != Some("http") {
+        return false;
+    }
+    if source.as_str().eq_ignore_ascii_case(target.as_str()) && site != Some("cross-site") {
+        return true;
+    }
+    // The debug WebUI probes a backend port on its own host if the Vite proxy is unavailable.
+    dev && source.port_u16() == Some(1420) && source.host().eq_ignore_ascii_case(target.host())
+}
+
 async fn handle_get_ios_devices(
+    headers: HeaderMap,
     axum::extract::Query(options): axum::extract::Query<crate::commands::ios::DiscoveryOptions>,
 ) -> impl IntoResponse {
+    if !controller_origin_allowed(&headers, cfg!(debug_assertions)) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     match crate::commands::ios::maa_find_ios_devices(options).await {
         Ok(devices) => Json(devices).into_response(),
         Err(error) => (
@@ -862,9 +909,15 @@ fn ensure_instance_exists(maa_state: &Arc<MaaState>, instance_id: &str) {
 /// 连接控制器；自动创建不存在的实例
 async fn handle_connect_controller(
     State(state): State<WebState>,
+    headers: HeaderMap,
     axum::extract::Path(instance_id): axum::extract::Path<String>,
     Json(config): Json<ControllerConfig>,
 ) -> impl IntoResponse {
+    if matches!(config, ControllerConfig::Custom { .. })
+        && !controller_origin_allowed(&headers, cfg!(debug_assertions))
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     ensure_instance_exists(&state.maa_state, &instance_id);
 
     let app_handle = state.app_handle.clone();
@@ -1478,4 +1531,78 @@ async fn handle_acknowledge_focus(
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> impl IntoResponse {
     Json(serde_json::json!({ "acknowledged": crate::commands::focus::acknowledge_focus(id) }))
+}
+
+#[cfg(test)]
+mod controller_origin_tests {
+    use super::controller_origin_allowed;
+    use axum::http::{header, HeaderMap, HeaderValue};
+
+    fn allowed(host: &str, origin: Option<&str>, site: Option<&str>, dev: bool) -> bool {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_str(host).unwrap());
+        if let Some(value) = origin {
+            headers.insert(header::ORIGIN, HeaderValue::from_str(value).unwrap());
+        }
+        if let Some(value) = site {
+            headers.insert("sec-fetch-site", HeaderValue::from_str(value).unwrap());
+        }
+        controller_origin_allowed(&headers, dev)
+    }
+
+    #[test]
+    fn supports_native_http_clients_same_origin_webui_and_reverse_proxies() {
+        assert!(allowed("localhost:12701", None, None, false));
+        assert!(allowed(
+            "192.0.2.1:12701",
+            Some("http://192.0.2.1:12701"),
+            None,
+            false
+        ));
+        assert!(allowed(
+            "127.0.0.1:12701",
+            Some("https://mxu.example"),
+            Some("same-origin"),
+            false
+        ));
+        assert!(allowed(
+            "[::1]:12701",
+            Some("http://[::1]:1420"),
+            Some("same-site"),
+            true
+        ));
+    }
+
+    #[test]
+    fn rejects_foreign_browsers_and_limits_the_dev_exception_to_the_vite_origin() {
+        let host = "localhost:12701";
+        assert!(!allowed(
+            host,
+            Some("https://other.example"),
+            Some("cross-site"),
+            false
+        ));
+        assert!(!allowed(
+            host,
+            Some("http://other.example:1420"),
+            None,
+            true
+        ));
+        assert!(!allowed(
+            host,
+            Some("http://localhost:1420"),
+            Some("same-site"),
+            false
+        ));
+        assert!(!allowed(host, Some("http://localhost:1421"), None, true));
+        assert!(!allowed(
+            host,
+            Some("https://localhost:12701"),
+            Some("cross-site"),
+            false
+        ));
+        assert!(!allowed(host, Some("null"), None, false));
+        assert!(!allowed(host, None, Some("cross-site"), false));
+        assert!(!allowed(host, None, Some("same-site"), false));
+    }
 }
