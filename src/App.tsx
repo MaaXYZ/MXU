@@ -1192,8 +1192,8 @@ function AppContent() {
         }
       }
 
-      // 自动检查更新并下载（调试版本跳过，MXU 开发模式跳过）
-      if (result.interface.mirrorchyan_rid && result.interface.version) {
+      // 自动检查更新并下载（调试版本跳过，MXU 开发模式跳过，WebUI 不支持检查更新）
+      if (result.interface.mirrorchyan_rid && result.interface.version && isTauri()) {
         if (import.meta.env.DEV) {
           log.info('MXU 开发模式，跳过自动更新检查');
         } else if (isDebugVersion(result.interface.version)) {
