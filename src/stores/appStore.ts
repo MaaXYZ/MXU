@@ -1802,7 +1802,11 @@ export const useAppStore = create<AppState>()(
             };
           });
 
-          return { ...instance, controllerName, selectedTasks: updatedTasks };
+          // 保存的设备属于旧控制器，切换后清空，避免按旧窗口/设备名自动连接失败
+          const savedDevice =
+            previousControllerName === controllerName ? instance.savedDevice : undefined;
+
+          return { ...instance, controllerName, selectedTasks: updatedTasks, savedDevice };
         });
 
         return {
