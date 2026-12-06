@@ -486,6 +486,8 @@ export default {
     connect: 'Connect',
     disconnect: 'Disconnect',
     selectDevice: 'Select a device',
+    frameworkVersionRequired: 'This connection requires MaaFramework {{version}} or later',
+    deferredWindow: 'Bind the window during the task',
     selectWindow: 'Select a window',
     noDevices: 'No devices found',
     noWindows: 'No windows found',

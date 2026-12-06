@@ -103,7 +103,7 @@ pub fn handle_task_callback(
             return None;
         }
         let state = &instance.task_run_state;
-        outcome = TaskOutcome::from_callback(message, reason, || {
+        outcome = TaskOutcome::from_callback(message, detail["status"].as_i64(), reason, || {
             state.pending_task_ids.get(state.current_task_index) == Some(&task_id)
                 && !instance.stop_in_progress
                 && instance
@@ -129,7 +129,10 @@ pub fn handle_task_callback(
             }
             return None;
         }
-        if outcome == Some(TaskOutcome::Succeeded) && reason == Some("cancelled") {
+        if detail["status"].is_null()
+            && outcome == Some(TaskOutcome::Succeeded)
+            && reason == Some("cancelled")
+        {
             detail["reason"] = "completed".into();
             forwarded_details = Some(detail.to_string());
         }

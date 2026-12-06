@@ -65,7 +65,7 @@ export function startGlobalCallbackListener(): Promise<void> {
 
       // 缓存任务执行结果，并通知等待中的监视器
       if (details.task_id !== undefined) {
-        const result = getTaskCallbackResult(message, details.reason);
+        const result = getTaskCallbackResult(message, details.reason, details.status);
 
         if (result) {
           taskCallbackCache.set(details.task_id, result);

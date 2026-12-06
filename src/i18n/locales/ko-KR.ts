@@ -468,6 +468,8 @@ export default {
     connect: '연결',
     disconnect: '연결 해제',
     selectDevice: '기기를 선택하세요',
+    frameworkVersionRequired: '이 연결에는 MaaFramework {{version}} 이상이 필요합니다',
+    deferredWindow: '창을 나중에 연결',
     selectWindow: '윈도우를 선택하세요',
     noDevices: '기기를 찾을 수 없습니다',
     noWindows: '윈도우를 찾을 수 없습니다',

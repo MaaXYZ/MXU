@@ -477,6 +477,8 @@ export default {
     connect: '接続',
     disconnect: '切断',
     selectDevice: 'デバイスを選択してください',
+    frameworkVersionRequired: 'この接続には MaaFramework {{version}} 以降が必要です',
+    deferredWindow: 'ウィンドウを後でバインド',
     selectWindow: 'ウィンドウを選択してください',
     noDevices: 'デバイスが見つかりません',
     noWindows: 'ウィンドウが見つかりません',

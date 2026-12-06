@@ -15,6 +15,7 @@ import type {
   ControllerTelemetryInfo,
   InstanceRuntimeInfo,
 } from '@/types/maa';
+import type { IOSConfig } from '@/types/interface';
 import { loggers } from '@/utils/logger';
 import { redactSecretsInText } from '@/utils/passwordOptionValues';
 import { localizeTaskError } from '@/utils/taskErrors';
@@ -45,6 +46,11 @@ export function localizeControllerError(error: unknown): unknown {
     if (message.includes(code)) return new Error(i18n.t(`pi.${code}`));
   }
 
+  const versionRequired = message.match(/CONTROLLER_MAAFW_VERSION_REQUIRED: (v[0-9.]+)/);
+  if (versionRequired)
+    return new Error(
+      i18n.t('controller.frameworkVersionRequired', { version: versionRequired[1] }),
+    );
   if (message.includes('MACOS_PERMISSIONS_REQUIRED')) {
     return new Error(i18n.t('controller.macosPermissionsRequired'));
   }
@@ -115,6 +121,7 @@ export interface MaaCallbackEvent {
 
 /** 回调消息详情（通用字段） */
 export interface MaaCallbackDetails {
+  status?: number;
   reason?: string;
   res_id?: number;
   ctrl_id?: number;
@@ -245,6 +252,17 @@ export const maaService = {
     );
     log.info('版本检查结果:', result);
     return result;
+  },
+
+  async findIosDevices(ios?: IOSConfig): Promise<{ udid: string; name: string }[]> {
+    const options = {
+      connection: ios?.connection ?? 'Auto',
+      server_port: ios?.config?.server_port,
+    };
+    if (isTauri()) return invoke('maa_find_ios_devices', { options });
+    const params = new URLSearchParams({ connection: options.connection });
+    if (options.server_port !== undefined) params.set('server_port', String(options.server_port));
+    return apiGet('/maa/ios-devices?' + params);
   },
 
   /**

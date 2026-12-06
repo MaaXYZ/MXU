@@ -148,14 +148,17 @@ test('terminal callbacks wake subscribed and late task waiters on both framework
   t.mock.timers.enable({ apis: ['setTimeout'] });
 
   const events = [
+    ['Tasker.Task.Succeeded', undefined, 'cancelled', 6000],
+    ['Tasker.Task.Failed', undefined, 'cancelled', 6000],
+    ['Tasker.Task.Succeeded', 'cancelled', 'succeeded', 3000],
     ['Tasker.Task.Succeeded', 'cancelled', 'cancelled'],
     ['Tasker.Task.Failed', 'cancelled', 'cancelled'],
     ['Tasker.Task.Cancelled', undefined, 'cancelled'],
     ['Tasker.Task.Succeeded', 'completed', 'succeeded'],
     ['Tasker.Task.Failed', 'recognition_timeout', 'failed'],
   ] as const;
-  for (const [index, [message, reason, expected]] of events.entries()) {
-    const details = { task_id: 100 + index, reason };
+  for (const [index, [message, reason, expected, status]] of events.entries()) {
+    const details = { task_id: 100 + index, reason, status };
     const wait = () => waitForTaskResult(details.task_id, { timeoutMs: 1000 });
     const first = wait();
     const second = wait();

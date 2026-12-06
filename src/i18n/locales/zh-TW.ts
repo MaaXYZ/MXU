@@ -455,6 +455,8 @@ export default {
     connect: '連接',
     disconnect: '中斷連接',
     selectDevice: '請選擇裝置',
+    frameworkVersionRequired: '此連線需要 MaaFramework {{version}} 或更新版本',
+    deferredWindow: '任務執行時再綁定視窗',
     selectWindow: '請選擇視窗',
     noDevices: '未找到裝置',
     noWindows: '未找到視窗',

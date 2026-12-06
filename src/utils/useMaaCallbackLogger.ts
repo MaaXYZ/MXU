@@ -384,7 +384,7 @@ function handleCallback(
     return;
   }
 
-  const taskResult = getTaskCallbackResult(message, details.reason);
+  const taskResult = getTaskCallbackResult(message, details.reason, details.status);
   if (taskResult) {
     const isStopRequest = details.entry === 'MaaTaskerPostStop';
     const name = isStopRequest

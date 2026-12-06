@@ -8,7 +8,20 @@ export type MaaCallbackHandler = (
 
 export type TaskCallbackResult = 'succeeded' | 'failed' | 'cancelled';
 
-export function getTaskCallbackResult(message: string, reason?: string): TaskCallbackResult | null {
+export function getTaskCallbackResult(
+  message: string,
+  reason?: string,
+  status?: number,
+): TaskCallbackResult | null {
+  if (
+    message === 'Tasker.Task.Succeeded' ||
+    message === 'Tasker.Task.Failed' ||
+    message === 'Tasker.Task.Cancelled'
+  ) {
+    if (status === 6000) return 'cancelled';
+    if (status === 3000) return 'succeeded';
+    if (status === 4000) return 'failed';
+  }
   switch (message) {
     case 'Tasker.Task.Succeeded':
       return reason === 'cancelled' ? 'cancelled' : 'succeeded';

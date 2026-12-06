@@ -239,6 +239,7 @@ pub async fn start_web_server(
         .route("/maa/initialized", get(handle_get_maa_initialized))
         // Maa 设备扫描
         .route("/maa/devices", get(handle_get_adb_devices))
+        .route("/maa/ios-devices", get(handle_get_ios_devices))
         .route("/maa/windows", get(handle_get_win32_windows))
         .route("/maa/wlroots-sockets", get(handle_get_wlroots_sockets))
         .route(
@@ -764,6 +765,19 @@ async fn handle_get_adb_devices(State(state): State<WebState>) -> impl IntoRespo
     }
 }
 
+async fn handle_get_ios_devices(
+    axum::extract::Query(options): axum::extract::Query<crate::commands::ios::DiscoveryOptions>,
+) -> impl IntoResponse {
+    match crate::commands::ios::maa_find_ios_devices(options).await {
+        Ok(devices) => Json(devices).into_response(),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": error })),
+        )
+            .into_response(),
+    }
+}
+
 /// GET /api/maa/windows
 /// 扫描并返回 Win32 窗口列表（可选 class_regex / window_regex 过滤参数）
 async fn handle_get_win32_windows(
@@ -859,7 +873,15 @@ async fn handle_connect_controller(
         emit_callback_event(&app_handle, &callback_instance_id, msg, detail);
     });
 
-    match connect_controller_impl(state.maa_state, instance_id.clone(), config, on_event).await {
+    match connect_controller_impl(
+        state.maa_state,
+        state.app_config,
+        instance_id.clone(),
+        config,
+        on_event,
+    )
+    .await
+    {
         Ok(conn_id) => {
             emit_state_changed(&state.app_handle, &instance_id, "connected");
             Json(serde_json::json!({ "connId": conn_id })).into_response()

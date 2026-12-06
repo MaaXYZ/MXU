@@ -130,10 +130,36 @@ pub enum ControllerConfig {
         #[serde(default)]
         display_raw: Option<bool>,
     },
+    #[serde(rename = "IOS")]
+    Ios {
+        udid: String,
+        connection: super::ios::Transport,
+        screencap: Option<String>,
+        config: serde_json::Value,
+        #[serde(default)]
+        display_short_side: Option<i32>,
+        #[serde(default)]
+        display_long_side: Option<i32>,
+        #[serde(default)]
+        display_expand: Option<[i32; 2]>,
+        #[serde(default)]
+        display_raw: Option<bool>,
+    },
     PlayCover {
         address: String,
         #[serde(default)]
         uuid: Option<String>,
+        #[serde(default)]
+        display_short_side: Option<i32>,
+        #[serde(default)]
+        display_long_side: Option<i32>,
+        #[serde(default)]
+        display_expand: Option<[i32; 2]>,
+        #[serde(default)]
+        display_raw: Option<bool>,
+    },
+    Custom {
+        name: String,
         #[serde(default)]
         display_short_side: Option<i32>,
         #[serde(default)]
@@ -151,6 +177,8 @@ pub enum ControllerConfig {
         pipewire_source: Option<String>,
         #[serde(default)]
         wlr_socket_path: Option<String>,
+        #[serde(default)]
+        weston_socket_path: Option<String>,
         #[serde(default)]
         pw_socket_fd: Option<i32>,
         #[serde(default)]
@@ -207,7 +235,21 @@ impl ControllerConfig {
                 display_raw,
                 ..
             }
+            | Self::Ios {
+                display_short_side,
+                display_long_side,
+                display_expand,
+                display_raw,
+                ..
+            }
             | Self::PlayCover {
+                display_short_side,
+                display_long_side,
+                display_expand,
+                display_raw,
+                ..
+            }
+            | Self::Custom {
                 display_short_side,
                 display_long_side,
                 display_expand,

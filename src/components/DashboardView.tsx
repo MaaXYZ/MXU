@@ -131,7 +131,11 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
     // 获取设备名称
     const savedDevice = instance?.savedDevice;
     let deviceName = '';
-    if (savedDevice?.adbDeviceName) {
+    if (currentController?.type === 'IOS') {
+      deviceName = currentController.ios?.udid || savedDevice?.iosUdid || '';
+    } else if (currentController?.type === 'Win32' && savedDevice?.deferredWin32Target) {
+      deviceName = t('controller.deferredWindow');
+    } else if (savedDevice?.adbDeviceName) {
       deviceName = savedDevice.adbDeviceName;
     } else if (savedDevice?.windowName) {
       deviceName = savedDevice.windowName;
