@@ -782,42 +782,19 @@ fn execute_power_screenoff() -> bool {
 
 /// 开启当前进程令牌中的 SeShutdownPrivilege，SetSuspendState 要求调用方持有该权限
 #[cfg(windows)]
-fn enable_shutdown_privilege() -> windows::core::Result<()> {
-    use windows::Win32::Foundation::{
-        CloseHandle, GetLastError, ERROR_NOT_ALL_ASSIGNED, HANDLE, LUID,
-    };
-    use windows::Win32::Security::{
-        AdjustTokenPrivileges, LookupPrivilegeValueW, LUID_AND_ATTRIBUTES, SE_PRIVILEGE_ENABLED,
-        SE_SHUTDOWN_NAME, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
-    };
-    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+fn enable_shutdown_privilege() -> winsafe::SysResult<()> {
+    use winsafe::{self as w, co};
 
-    unsafe {
-        let mut token = HANDLE::default();
-        OpenProcessToken(
-            GetCurrentProcess(),
-            TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
-            &mut token,
-        )?;
-        let result = (|| {
-            let mut luid = LUID::default();
-            LookupPrivilegeValueW(None, SE_SHUTDOWN_NAME, &mut luid)?;
-            let privileges = TOKEN_PRIVILEGES {
-                PrivilegeCount: 1,
-                Privileges: [LUID_AND_ATTRIBUTES {
-                    Luid: luid,
-                    Attributes: SE_PRIVILEGE_ENABLED,
-                }],
-            };
-            AdjustTokenPrivileges(token, false, Some(&privileges), 0, None, None)?;
-            // 令牌中不存在该权限时 AdjustTokenPrivileges 仍返回成功，需要再检查 LastError
-            if GetLastError() == ERROR_NOT_ALL_ASSIGNED {
-                return Err(ERROR_NOT_ALL_ASSIGNED.into());
-            }
-            Ok(())
-        })();
-        let _ = CloseHandle(token);
-        result
+    let token = w::HPROCESS::GetCurrentProcess()
+        .OpenProcessToken(co::TOKEN::ADJUST_PRIVILEGES | co::TOKEN::QUERY)?;
+    let luid = w::LookupPrivilegeValue(None, co::SE_PRIV::SHUTDOWN_NAME)?;
+    let privileges =
+        w::TOKEN_PRIVILEGES::new(&[w::LUID_AND_ATTRIBUTES::new(luid, co::SE_PRIV_ATTR::ENABLED)])?;
+    token.AdjustTokenPrivileges(w::DisabPriv::Privs(&privileges))?;
+    // 令牌中不存在该权限时 AdjustTokenPrivileges 仍返回成功，需要再检查 LastError
+    match w::GetLastError() {
+        co::ERROR::NOT_ALL_ASSIGNED => Err(co::ERROR::NOT_ALL_ASSIGNED),
+        _ => Ok(()),
     }
 }
 
