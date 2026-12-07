@@ -18,6 +18,7 @@ import {
   ConnectionPanel,
 } from '@/components';
 import { BackgroundOverlay } from '@/components/BackgroundOverlay';
+import { BuiltinSkinShell } from '@/components/skins/BuiltinSkinShell';
 import { isAllowedSettingsHotkey } from '@/components/FormControls';
 import type { BadPathType } from '@/components';
 import {
@@ -80,12 +81,8 @@ import i18n, { getInterfaceLangKey } from '@/i18n';
 import { applyTheme, resolveThemeMode, registerCustomAccent, clearCustomAccents } from '@/themes';
 import { Toaster, toast } from 'sonner';
 import { loadWebUIAppearance, loadWebUILayout } from '@/services/appearanceStorage';
-import {
-  clearPersistedRuntimeLogs,
-  loadPersistedRuntimeLogs,
-  mergeRuntimeLogs,
-  persistRuntimeLogs,
-} from '@/utils/runtimeLogPersistence';
+import { mergeRuntimeLogs, removeLegacyPersistedRuntimeLogs } from '@/utils/runtimeLogMerge';
+import { initRunHistoryRecorder, markRunStopRequested } from '@/services/runHistoryService';
 import { getCurrentLogFileName } from '@/utils/logger';
 import {
   isTauri,
@@ -105,14 +102,40 @@ import { WebUIBetaBanner } from './components/app/WebUIBetaBanner';
 import { startGlobalCallbackListener } from './components/connection/callbackCache';
 import { useIsMobile } from '@/hooks/useIsMobile';
 import { ScrollText } from 'lucide-react';
-import {
-  defaultConfig,
-  defaultScheduledUpdateCheckTime,
-  defaultWindowSize,
-  isValidMxuConfig,
-} from '@/types/config';
+import { defaultConfig, defaultWindowSize, isValidMxuConfig } from '@/types/config';
 
 const log = loggers.app;
+
+/**
+ * 分发自动执行任务（autostart / autoRunOnLaunch），启动成功时记录本次进程已执行过，
+ * 以便更新重启后跳过重复分发
+ */
+function dispatchAutoStartTasks(onSettled?: (started: boolean) => void) {
+  document.dispatchEvent(
+    new CustomEvent('mxu-start-tasks', {
+      detail: {
+        source: 'autostart',
+        onSettled: (started: boolean) => {
+          if (started) {
+            useAppStore.getState().setAutoTasksRanInSession(true);
+          }
+          onSettled?.(started);
+        },
+      },
+    }),
+  );
+}
+
+/**
+ * 是否有实例正在运行或处于启动流程中（pretask、连接、加载资源期间 isRunning 尚未置位）。
+ * 自动安装更新会替换程序文件，两种状态下都不能进行。
+ */
+function isAnyInstanceBusy(state: ReturnType<typeof useAppStore.getState>): boolean {
+  return (
+    state.instances.some((i) => i.isRunning) ||
+    Object.values(state.instanceStarting).some((count) => count > 0)
+  );
+}
 
 type LoadingState = 'loading' | 'success' | 'error';
 
@@ -159,7 +182,7 @@ const LazyVersionWarningModal = lazy(async () => {
   return { default: module.VersionWarningModal };
 });
 
-function App() {
+function AppContent() {
   const [loadingState, setLoadingState] = useState<LoadingState>('loading');
   const [errorMessage, setErrorMessage] = useState<string>('');
   const [versionWarning, setVersionWarning] = useState<{ current: string; minimum: string } | null>(
@@ -186,6 +209,11 @@ function App() {
 
   useEffect(() => {
     void startGlobalCallbackListener().catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    initRunHistoryRecorder(useAppStore);
+    removeLegacyPersistedRuntimeLogs();
   }, []);
 
   const {
@@ -443,7 +471,7 @@ function App() {
     if (state.installStatus !== 'idle') return;
     if (state.autoInstallPending) return;
     if (autoTaskLaunchPendingRef.current) return;
-    if (state.instances.some((i) => i.isRunning)) return;
+    if (isAnyInstanceBusy(state)) return;
     // 本次运行中安装失败过则不再自动重试，避免反复失败；手动安装和下次启动不受影响
     if (hasInstallFailedInSession()) {
       log.info('自动安装更新：本次运行中已安装失败过，跳过自动安装');
@@ -458,8 +486,9 @@ function App() {
   // 监听任务结束 或 下载完成 后自动安装更新
   useEffect(() => {
     return useAppStore.subscribe((state, prev) => {
-      const wasRunning = prev.instances.some((i) => i.isRunning);
-      const nowRunning = state.instances.some((i) => i.isRunning);
+      // 启动失败时不会经过 isRunning=true，需要把“启动中”一并算作忙碌，结束后补一次检查
+      const wasRunning = isAnyInstanceBusy(prev);
+      const nowRunning = isAnyInstanceBusy(state);
       const downloadJustCompleted =
         prev.downloadStatus !== 'completed' && state.downloadStatus === 'completed';
       if ((wasRunning && !nowRunning) || downloadJustCompleted) {
@@ -762,17 +791,8 @@ function App() {
         toast.error(t('config.recoveryFailed'));
       }
 
-      // 应用配置
-      if (config.instances.length > 0) {
-        importConfig(config);
-      } else {
-        // 无实例时单独恢复定时检查偏好
-        const state = useAppStore.getState();
-        state.setScheduledUpdateCheckEnabled(config.settings.scheduledUpdateCheckEnabled === true);
-        state.setScheduledUpdateCheckTime(
-          config.settings.scheduledUpdateCheckTime ?? defaultScheduledUpdateCheckTime,
-        );
-      }
+      // 外观与全局设置也适用于尚无实例的配置；下方仍会按既有流程创建初始实例。
+      importConfig(config);
 
       // 初始化匿名遥测（仅当 interface 声明了 telemetry.sentry.dsn 且非调试 / 开发版本）
       // 即便用户当前关闭，也传入配置以便后端缓存，用户在设置中开启时无需重启
@@ -901,21 +921,17 @@ function App() {
               // ignore cleanup errors
             }
           }
-          clearPersistedRuntimeLogs();
           log.info('Restored runtime logs: skipped (auto-clear on launch enabled)');
         } else {
-          const restoredPersistentLogs = loadPersistedRuntimeLogs(store.maxLogsPerInstance);
           const mergedLogs = mergeRuntimeLogs(
             store.maxLogsPerInstance,
             store.instanceLogs,
             restoredBackendLogs,
-            restoredPersistentLogs,
           );
           if (Object.keys(mergedLogs).length > 0) {
             useAppStore.setState({
               instanceLogs: mergedLogs,
             });
-            persistRuntimeLogs(mergedLogs, store.maxLogsPerInstance);
             log.info('Restored runtime logs', Object.keys(mergedLogs).length, 'instances');
           }
         }
@@ -1025,7 +1041,9 @@ function App() {
           // 命令行指定的实例优先，否则使用配置中的自动执行实例
           const targetInstanceId = cliInstanceId || autoStartInstanceId;
           // 开机自启动 或 手动启动且勾选了"手动启动时也自动执行"
-          const shouldAutoRun = isAutoStart || autoRunOnLaunch;
+          const shouldAutoRun =
+            isAutoStart ||
+            (autoRunOnLaunch && !(await invoke<boolean>('should_skip_startup_tasks')));
           if (shouldAutoRun && targetInstanceId) {
             const targetInstance = useAppStore
               .getState()
@@ -1069,25 +1087,24 @@ function App() {
         autoStartTasksPending = false;
         autoTaskLaunchPendingRef.current = true;
         setTimeout(() => {
-          document.dispatchEvent(
-            new CustomEvent('mxu-start-tasks', {
-              detail: {
-                source: 'autostart',
-                onSettled: () => {
-                  autoTaskLaunchPendingRef.current = false;
-                  // 启动失败时任务不会产生 running -> idle 状态变化，需要在这里补一次安装检查；
-                  // 启动成功时仍处于运行态，本次检查会直接返回，并在任务结束后再次触发。
-                  tryAutoInstallUpdate();
-                },
-              },
-            }),
-          );
+          dispatchAutoStartTasks(() => {
+            autoTaskLaunchPendingRef.current = false;
+            // 启动失败时任务不会产生 running -> idle 状态变化，需要在这里补一次安装检查；
+            // 启动成功时仍处于运行态，本次检查会直接返回，并在任务结束后再次触发。
+            tryAutoInstallUpdate();
+          });
         }, 500);
       };
 
       // 检查是否刚更新完成（重启后）
       const isAutoStartModeNow = useAppStore.getState().isAutoStartMode;
       const updateCompleteInfo = consumeUpdateCompleteInfo();
+      if (updateCompleteInfo?.autoTasksAlreadyRan && autoStartTasksPending) {
+        // 更新前本次进程已执行过自动任务（任务结束后才自动安装并重启），
+        // 重启沿用原命令行参数会再次进入自动执行，这里跳过以避免重复执行
+        log.info('更新重启：更新前已执行过自动任务，跳过本次自动执行');
+        autoStartTasksPending = false;
+      }
       if (updateCompleteInfo) {
         const currentVersionNow = result.interface.version || '';
 
@@ -1175,8 +1192,8 @@ function App() {
         }
       }
 
-      // 自动检查更新并下载（调试版本跳过，MXU 开发模式跳过）
-      if (result.interface.mirrorchyan_rid && result.interface.version) {
+      // 自动检查更新并下载（调试版本跳过，MXU 开发模式跳过，WebUI 不支持检查更新）
+      if (result.interface.mirrorchyan_rid && result.interface.version && isTauri()) {
         if (import.meta.env.DEV) {
           log.info('MXU 开发模式，跳过自动更新检查');
         } else if (isDebugVersion(result.interface.version)) {
@@ -1213,6 +1230,8 @@ function App() {
         localAppearance.customAccents?.forEach((a) => registerCustomAccent(a));
         useAppStore.setState({
           theme: localAppearance.theme,
+          skinId: localAppearance.skinId,
+          skinReducedMotion: localAppearance.skinReducedMotion,
           accentColor: localAppearance.accentColor,
           language: localAppearance.language,
           backgroundImage: localAppearance.backgroundImage,
@@ -1480,8 +1499,10 @@ function App() {
 
     const handleStateChanged = (instanceId: string, kind: string) => {
       if (isTaskKind(kind)) pendingTaskKind = true;
+      if (kind === 'task-stopped') markRunStopRequested(instanceId);
       if (kind === 'tasks-completed') {
         useAppStore.getState().clearAllTaskRunOnce(instanceId);
+        useAppStore.getState().clearScheduleExecution(instanceId);
       }
       if (debounceTimer) clearTimeout(debounceTimer);
       const shouldSyncRunning = pendingTaskKind;
@@ -1603,9 +1624,7 @@ function App() {
       pendingAutoTasksRef.current = false;
       log.info('下载失败或取消，分发挂起的自动任务');
       setTimeout(() => {
-        document.dispatchEvent(
-          new CustomEvent('mxu-start-tasks', { detail: { source: 'autostart' } }),
-        );
+        dispatchAutoStartTasks();
       }, 500);
     }
   }, [downloadStatus]);
@@ -1616,9 +1635,7 @@ function App() {
       pendingAutoTasksRef.current = false;
       log.info('弹窗关闭，分发挂起的自动任务');
       setTimeout(() => {
-        document.dispatchEvent(
-          new CustomEvent('mxu-start-tasks', { detail: { source: 'autostart' } }),
-        );
+        dispatchAutoStartTasks();
       }, 500);
     }
   }, [showInstallConfirmModal]);
@@ -2005,6 +2022,7 @@ function App() {
   if (currentPage === 'settings') {
     return (
       <div
+        data-skin-slot="app"
         className={`h-full flex flex-col bg-bg-primary relative ${backgroundImageDataUrl ? 'has-background-image' : ''}`}
       >
         <BackgroundOverlay imageDataUrl={backgroundImageDataUrl} opacity={backgroundOpacity} />
@@ -2088,6 +2106,7 @@ function App() {
   // 主页面
   return (
     <div
+      data-skin-slot="app"
       className={`h-full flex flex-col bg-bg-primary relative ${backgroundImageDataUrl ? 'has-background-image' : ''}`}
     >
       <BackgroundOverlay imageDataUrl={backgroundImageDataUrl} opacity={backgroundOpacity} />
@@ -2167,9 +2186,13 @@ function App() {
           </div>
         ) : isMobile ? (
           /* 移动端竖屏布局：单列纵向堆叠 */
-          <div key="main-view-mobile" className="flex-1 flex flex-col min-h-0 overflow-hidden">
+          <div
+            key="main-view-mobile"
+            data-skin-slot="workspace"
+            className="flex-1 flex flex-col min-h-0 overflow-hidden"
+          >
             {/* 可滚动主内容区 */}
-            <div className="flex-1 overflow-y-auto">
+            <div data-skin-slot="mobile-scroll" className="flex-1 overflow-y-auto">
               {/* 连接设置 */}
               <div className="p-2">
                 <ConnectionPanel />
@@ -2220,11 +2243,14 @@ function App() {
           </div>
         ) : (
           /* 桌面端横向分栏布局 */
-          <div key="main-view" className="flex-1 flex overflow-hidden">
+          <div key="main-view" data-skin-slot="workspace" className="flex-1 flex overflow-hidden">
             {/* 左侧任务列表区 */}
             <div
+              data-skin-slot="task-panel"
               className="flex-1 flex flex-col border-r border-border"
-              style={{ minWidth: MIN_LEFT_PANEL_WIDTH }}
+              style={{
+                minWidth: `min(${MIN_LEFT_PANEL_WIDTH}px, var(--skin-task-min-width, ${MIN_LEFT_PANEL_WIDTH}px))`,
+              }}
             >
               {/* 任务列表 */}
               <TaskList />
@@ -2259,6 +2285,7 @@ function App() {
             {/* 右侧信息面板 */}
             {!rightPanelCollapsed && (
               <div
+                data-skin-slot="sidebar"
                 className={`flex flex-col p-3 bg-bg-primary overflow-x-hidden border-l border-transparent ${sidePanelExpanded ? 'gap-3 overflow-y-auto' : 'overflow-hidden'}`}
                 style={{
                   width: rightPanelWidth,
@@ -2293,4 +2320,10 @@ function App() {
   );
 }
 
-export default App;
+export default function App() {
+  return (
+    <BuiltinSkinShell>
+      <AppContent />
+    </BuiltinSkinShell>
+  );
+}

@@ -8,6 +8,7 @@ import {
   useRef,
   useId,
   type KeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
 } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
@@ -28,6 +29,7 @@ import {
 } from 'lucide-react';
 import { getInterfaceLangKey } from '@/i18n';
 import { getSelectedCasesWithOptions, findSwitchCase } from '@/utils/optionHelpers';
+import { isPasswordInput } from '@/utils/passwordOptionValues';
 import { getCheckboxMaxCount, getCheckboxMinCount } from '@/utils/checkboxOptionValidation';
 import { SwitchButton, TextInput, FileInput, TimeInput, HotkeyInput } from './FormControls';
 import { Tooltip } from './ui/Tooltip';
@@ -114,7 +116,7 @@ function OptionLabel({
   basePath: string;
 }) {
   return (
-    <div className="flex items-center gap-1.5 min-w-[80px]">
+    <div className="flex min-w-0 items-center gap-1.5">
       {icon && (
         <AsyncIcon
           icon={icon}
@@ -122,7 +124,11 @@ function OptionLabel({
           className="w-4 h-4 object-contain flex-shrink-0"
         />
       )}
-      <span className="text-sm text-text-secondary">{label}</span>
+      {/* 标签可能被自定义成任意长（甚至含不可断长串）：
+          这里给出单行省略而不是让它把同级内容挤成竖排 */}
+      <span className="min-w-0 truncate text-sm text-text-secondary" title={label}>
+        {label}
+      </span>
     </div>
   );
 }
@@ -140,7 +146,7 @@ function OptionLabelWithIncompatible({
   incompatibleReason?: string;
 }) {
   return (
-    <div className="flex items-center gap-1.5">
+    <div className="flex min-w-0 items-center gap-1.5">
       <OptionLabel label={label} icon={icon} basePath={basePath} />
       {incompatibleReason && (
         <Tooltip content={incompatibleReason}>
@@ -224,7 +230,9 @@ function OptionDescription({
       {/* 内容 */}
       {resolved.html && (
         <div
-          className="text-xs text-text-secondary [&_p]:my-0.5 [&_a]:text-accent [&_a]:hover:underline"
+          // [overflow-wrap:anywhere]：描述里可能带 base64 / URL 这类不可断长串，
+          // 不强制断行会被撑出容器（min-content 撑大 flex 子项），把同级标签挤扁
+          className="text-xs text-text-secondary [overflow-wrap:anywhere] [&_a]:text-accent [&_a]:hover:underline [&_img]:max-w-full [&_p]:my-0.5"
           dangerouslySetInnerHTML={{ __html: resolved.html }}
         />
       )}
@@ -490,16 +498,92 @@ export function OptionEditor({
   const nestedGroups = getSelectedCasesWithOptions(optionDef, effectiveValue).map(toNestedGroup);
   const nestedOptionKeys = nestedGroups.flatMap((g) => g.optionKeys);
 
-  // 当前选项的子选项是否处于折叠状态（缺省展开）
-  const isCollapsed = globalScope ? localCollapsed : !!collapsedOptions?.[optionKey];
+  // 当前选项的子选项是否处于折叠状态。
+  // 顶层分组（depth 0）缺省折叠，让长选项任务一眼能看全；更深层缺省展开。
+  const collapsedByDefault = !globalScope && depth === 0;
+  const isCollapsed = globalScope
+    ? localCollapsed
+    : (collapsedOptions?.[optionKey] ?? collapsedByDefault);
   const handleToggleCollapsed = () => {
     if (effectiveDisabled) return;
     if (globalScope) {
       setLocalCollapsed((prev) => !prev);
     } else {
-      useAppStore.getState().toggleOptionCollapsed(instanceId, taskId, optionKey);
+      useAppStore.getState().setOptionCollapsed(instanceId, taskId, optionKey, !isCollapsed);
     }
   };
+
+  // 折叠态摘要：取子树里最多 2 个「有实际取值」的叶子项，拼成「标签 值」，
+  // 让人不展开也能确认当前配置（密码类输入一律打码）。
+  //
+  // 刻意不用 useMemo：它必须写在 `if (!optionDef) return null` 之后，
+  // 而 Hook 不能位于条件返回之后 —— optionDef 出现/消失会改变 Hook 数量并抛错。
+  const buildCollapsedSummary = () => {
+    if (!isCollapsed || nestedOptionKeys.length === 0) return '';
+    const parts: string[] = [];
+    const isMxuKey = (key: string) => key.startsWith('__MXU_');
+    const resolveDef = (key: string) =>
+      isMxuKey(key) ? findMxuOptionByKey(key) : projectInterface?.option?.[key];
+    // MXU 内置选项的 label 是 i18n key，必须走 t()；PI 侧才是 $ 前缀的协议文本
+    const resolveOptionLabel = (key: string) => {
+      const def = resolveDef(key);
+      if (!def) return '';
+      return isMxuKey(key) ? t(def.label || key) : resolveI18nText(def.label, langKey) || key;
+    };
+    const resolveCaseLabel = (key: string, item: CaseItem) =>
+      isMxuKey(key)
+        ? t(item.label || item.name)
+        : resolveI18nText(item.label, langKey) || item.name;
+
+    // 摘要里单个值最多保留 14 个字符：足够辨认，又不会撑破行宽
+    const shorten = (raw: string) => (raw.length > 14 ? `${raw.slice(0, 14)}…` : raw);
+
+    const walk = (key: string, level: number, seen: Set<string>) => {
+      if (parts.length >= 2 || level > 3 || seen.has(key)) return;
+      seen.add(key);
+      const def = resolveDef(key);
+      if (!def) return;
+
+      const children = getSelectedCasesWithOptions(def, allOptionValues[key]).flatMap(
+        (c) => c.option ?? [],
+      );
+      if (children.length > 0) {
+        children.forEach((child) => walk(child, level + 1, seen));
+        return;
+      }
+
+      const value = allOptionValues[key];
+      let text = '';
+      if (def.type === 'checkbox') {
+        const total = def.cases.length;
+        // 没有显式值时，展开态用的是 default_case，摘要必须跟着用，否则显示 0/N
+        const selected =
+          value?.type === 'checkbox'
+            ? value.caseNames.length
+            : ((def.default_case as string[] | undefined)?.length ?? 0);
+        if (total > 0) text = `${selected}/${total}`;
+      } else if (def.type === 'input') {
+        const first = def.inputs[0];
+        if (first) {
+          const raw = value?.type === 'input' ? value.values[first.name] : first.default;
+          // 输入值可能是长 URL / base64：摘要里只留开头，避免整条塞进去把行撑爆
+          if (raw) text = isPasswordInput(first) ? '••••' : shorten(String(raw));
+        }
+      } else if (def.type === 'select' || def.type === undefined) {
+        const caseName =
+          value?.type === 'select' ? value.caseName : (def.default_case ?? def.cases[0]?.name);
+        const item = def.cases.find((c) => c.name === caseName) ?? def.cases[0];
+        if (item) text = resolveCaseLabel(key, item);
+      }
+      if (!text) return;
+      parts.push(`${resolveOptionLabel(key).slice(0, 8)} ${text}`);
+    };
+
+    const seen = new Set<string>();
+    for (const key of nestedOptionKeys) walk(key, 0, seen);
+    return parts.join(' · ');
+  };
+  const collapsedSummary = buildCollapsedSummary();
 
   // Switch 类型
   if (optionDef.type === 'switch') {
@@ -511,32 +595,40 @@ export function OptionEditor({
         value: !isChecked,
       });
     };
+    // 只有点击开关本身才切换开关；有子选项时点击行切换折叠，无子选项时行不可点击
+    const rowTogglesCollapse = nestedOptionKeys.length > 0;
     const handleSwitchRowKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
       if (event.target !== event.currentTarget) return;
       if (event.repeat) return;
       if (event.key !== 'Enter' && event.key !== ' ') return;
       event.preventDefault();
-      handleToggleSwitch();
+      handleToggleCollapsed();
     };
 
     return (
-      <div className={clsx('space-y-3', depth > 0 && 'ml-4 pl-3 border-l-2 border-border')}>
+      <div
+        className={clsx('space-y-3', depth > 0 && 'ml-4 pl-3 border-l-2 border-border')}
+        data-option-key={optionKey}
+        data-option-depth={depth}
+      >
         <div
           className={clsx(
             'flex items-center justify-between gap-3 rounded-md px-2 py-1.5 -mx-2 transition-colors',
-            !effectiveDisabled && 'cursor-pointer hover:bg-bg-hover',
+            rowTogglesCollapse && !effectiveDisabled && 'cursor-pointer hover:bg-bg-hover',
             effectiveDisabled && 'cursor-not-allowed',
             isOptionIncompatible && 'opacity-60',
           )}
-          onClick={(e) => {
-            if ((e.target as HTMLElement).closest('a')) return;
-            handleToggleSwitch();
-          }}
-          onKeyDown={handleSwitchRowKeyDown}
-          role="switch"
-          tabIndex={effectiveDisabled ? -1 : 0}
-          aria-checked={isChecked}
-          aria-disabled={effectiveDisabled}
+          {...(rowTogglesCollapse && {
+            onClick: (e: ReactMouseEvent<HTMLDivElement>) => {
+              if ((e.target as HTMLElement).closest('a')) return;
+              handleToggleCollapsed();
+            },
+            onKeyDown: handleSwitchRowKeyDown,
+            role: 'button',
+            tabIndex: effectiveDisabled ? -1 : 0,
+            'aria-expanded': !isCollapsed,
+            'aria-disabled': effectiveDisabled,
+          })}
         >
           <div className="min-w-0 flex-1 max-w-[60%]">
             <OptionLabelWithIncompatible
@@ -551,19 +643,23 @@ export function OptionEditor({
               translations={translations}
             />
           </div>
-          {nestedOptionKeys.length > 0 && (
-            <OptionCollapseArrow
-              collapsed={isCollapsed}
-              onToggle={handleToggleCollapsed}
-              disabled={effectiveDisabled}
-            />
+          {isCollapsed && collapsedSummary && (
+            <span
+              className="hidden min-w-0 max-w-[40%] shrink truncate text-right text-xs text-text-muted sm:inline"
+              title={collapsedSummary}
+            >
+              {collapsedSummary}
+            </span>
           )}
-          <div className="pointer-events-none flex-shrink-0" aria-hidden="true">
+          {rowTogglesCollapse && (
+            <OptionCollapseArrow collapsed={isCollapsed} onToggle={handleToggleCollapsed} />
+          )}
+          {/* 阻止冒泡，避免点击开关时同时触发行的折叠切换 */}
+          <div className="flex-shrink-0" onClick={(e) => e.stopPropagation()}>
             <SwitchButton
               value={isChecked}
               onChange={handleToggleSwitch}
               disabled={effectiveDisabled}
-              tabIndex={-1}
             />
           </div>
         </div>
@@ -572,7 +668,11 @@ export function OptionEditor({
         {nestedOptionKeys.length > 0 && (
           <div
             className="grid transition-[grid-template-rows] duration-150 ease-out"
-            style={{ gridTemplateRows: isCollapsed ? '0fr' : '1fr' }}
+            style={{
+              gridTemplateRows: isCollapsed ? '0fr' : '1fr',
+              // 折叠时高度为 0，但父级 space-y 仍会给它留外边距，这里显式抹掉
+              marginTop: isCollapsed ? 0 : undefined,
+            }}
           >
             <div className={clsx('min-h-0', isCollapsed ? 'overflow-hidden' : 'overflow-visible')}>
               <div className="space-y-3">
@@ -623,6 +723,8 @@ export function OptionEditor({
           depth > 0 && 'ml-4 pl-3 border-l-2 border-border',
           isOptionIncompatible && 'opacity-60',
         )}
+        data-option-key={optionKey}
+        data-option-depth={depth}
       >
         <div className="flex items-start gap-3">
           <div className="min-w-0 flex-1 max-w-[60%]">
@@ -638,12 +740,16 @@ export function OptionEditor({
               translations={translations}
             />
           </div>
+          {isCollapsed && collapsedSummary && (
+            <span
+              className="hidden min-w-0 max-w-[40%] shrink truncate text-right text-xs text-text-muted sm:inline"
+              title={collapsedSummary}
+            >
+              {collapsedSummary}
+            </span>
+          )}
           {nestedOptionKeys.length > 0 && (
-            <OptionCollapseArrow
-              collapsed={isCollapsed}
-              onToggle={handleToggleCollapsed}
-              disabled={effectiveDisabled}
-            />
+            <OptionCollapseArrow collapsed={isCollapsed} onToggle={handleToggleCollapsed} />
           )}
         </div>
         <div className="grid grid-cols-4 gap-1">
@@ -723,7 +829,11 @@ export function OptionEditor({
         {nestedOptionKeys.length > 0 && (
           <div
             className="grid transition-[grid-template-rows] duration-150 ease-out"
-            style={{ gridTemplateRows: isCollapsed ? '0fr' : '1fr' }}
+            style={{
+              gridTemplateRows: isCollapsed ? '0fr' : '1fr',
+              // 折叠时高度为 0，但父级 space-y 仍会给它留外边距，这里显式抹掉
+              marginTop: isCollapsed ? 0 : undefined,
+            }}
           >
             <div className={clsx('min-h-0', isCollapsed ? 'overflow-hidden' : 'overflow-visible')}>
               <div className="space-y-3">
@@ -783,6 +893,8 @@ export function OptionEditor({
           depth > 0 && 'ml-4 pl-3 border-l-2 border-border',
           isOptionIncompatible && 'opacity-60',
         )}
+        data-option-key={optionKey}
+        data-option-depth={depth}
       >
         {/* 标题与描述原先被限制在 60% 宽，右侧留空；60% 本是给 switch/select
             行右侧控件让位，而 input/hotkey 的标题区右侧没有控件（输入字段各自
@@ -847,6 +959,8 @@ export function OptionEditor({
         depth > 0 && 'ml-4 pl-3 border-l-2 border-border',
         isOptionIncompatible && 'opacity-60',
       )}
+      data-option-key={optionKey}
+      data-option-depth={depth}
     >
       <div className="flex items-center gap-3">
         <div className="min-w-0 flex-1 max-w-[60%]">
@@ -862,12 +976,16 @@ export function OptionEditor({
             translations={translations}
           />
         </div>
+        {isCollapsed && collapsedSummary && (
+          <span
+            className="hidden min-w-0 max-w-[40%] shrink truncate text-right text-xs text-text-muted sm:inline"
+            title={collapsedSummary}
+          >
+            {collapsedSummary}
+          </span>
+        )}
         {nestedOptionKeys.length > 0 && (
-          <OptionCollapseArrow
-            collapsed={isCollapsed}
-            onToggle={handleToggleCollapsed}
-            disabled={effectiveDisabled}
-          />
+          <OptionCollapseArrow collapsed={isCollapsed} onToggle={handleToggleCollapsed} />
         )}
         <SelectComponent
           // 有子选项时由箭头承担 ml-auto 贴右；无子选项时下拉框自身贴右
@@ -899,7 +1017,11 @@ export function OptionEditor({
       {nestedOptionKeys.length > 0 && (
         <div
           className="grid transition-[grid-template-rows] duration-150 ease-out"
-          style={{ gridTemplateRows: isCollapsed ? '0fr' : '1fr' }}
+          style={{
+            gridTemplateRows: isCollapsed ? '0fr' : '1fr',
+            // 折叠时高度为 0，但父级 space-y 仍会给它留外边距，这里显式抹掉
+            marginTop: isCollapsed ? 0 : undefined,
+          }}
         >
           <div className={clsx('min-h-0', isCollapsed ? 'overflow-hidden' : 'overflow-visible')}>
             <div className="space-y-3">

@@ -62,6 +62,9 @@ pub struct ExtractError {
     message: String,
     /// 是否为更新包本身损坏（截断、校验失败等），损坏的包需要重新下载
     corrupt: bool,
+    /// 可由前端本地化的错误标识；message 保留原始诊断。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    code: Option<&'static str>,
 }
 
 impl ExtractError {
@@ -69,6 +72,7 @@ impl ExtractError {
         Self {
             message,
             corrupt: true,
+            code: None,
         }
     }
 
@@ -76,6 +80,7 @@ impl ExtractError {
         Self {
             message,
             corrupt: false,
+            code: None,
         }
     }
 }
@@ -201,6 +206,16 @@ fn extract_tar_gz(tar_path: &str, dest_dir: &str) -> Result<(), ExtractError> {
         }
     })?;
 
+    // tar 在结束块处停止；读完 gzip 才会校验尾部的 CRC 和解压长度。
+    std::io::copy(&mut archive.into_inner(), &mut std::io::sink()).map_err(|e| {
+        warn!("gzip footer validation failed: {}", e);
+        ExtractError {
+            message: e.to_string(),
+            corrupt: is_corrupt_data_error(&e),
+            code: Some("gzipValidationFailed"),
+        }
+    })?;
+
     info!("extract_tar_gz success");
     Ok(())
 }
@@ -223,35 +238,78 @@ pub fn check_changes_json(extract_dir: String) -> Result<Option<ChangesJson>, St
     Ok(Some(changes))
 }
 
-/// 递归清理目录内容，逐个删除文件和空目录，返回 (成功数, 失败数)
+/// 递归清理目录内容，逐个删除文件和空目录，返回 (成功数, 失败数)。
+/// 目录链接只删除链接本身，单个条目失败后继续清理其余条目。
 pub fn cleanup_dir_contents(dir: &std::path::Path) -> (usize, usize) {
+    let metadata = match dir.symlink_metadata() {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return (0, 0),
+        Err(_) => return (0, 1),
+    };
+    // 与 WebView2 运行时目录检查一致，Windows 上同时识别 junction 等重解析点。
+    #[cfg(windows)]
+    let directory_link = {
+        use std::os::windows::fs::MetadataExt;
+        const DIRECTORY_REPARSE_POINT: u32 = 0x10 | 0x400;
+        metadata.file_attributes() & DIRECTORY_REPARSE_POINT == DIRECTORY_REPARSE_POINT
+    };
+    #[cfg(not(windows))]
+    let directory_link = false;
+
+    if directory_link || metadata.file_type().is_symlink() {
+        let result = if directory_link {
+            std::fs::remove_dir(dir)
+        } else {
+            std::fs::remove_file(dir)
+        };
+        return match result {
+            Ok(()) => (1, 0),
+            Err(_) => (0, 1),
+        };
+    }
+
     let mut deleted = 0;
     let mut failed = 0;
 
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                // 递归清理子目录
-                let (d, f) = cleanup_dir_contents(&path);
-                deleted += d;
-                failed += f;
-                // 尝试删除空目录
-                if std::fs::remove_dir(&path).is_ok() {
-                    deleted += 1;
-                }
-            } else {
-                // 删除文件
-                match std::fs::remove_file(&path) {
-                    Ok(()) => deleted += 1,
-                    Err(_) => failed += 1,
-                }
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(_) => return (0, 1),
+    };
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(_) => {
+                failed += 1;
+                continue;
+            }
+        };
+        let path = entry.path();
+        // file_type 不跟随链接，目录重解析点在递归入口检查后只删除链接本身。
+        let file_type = match entry.file_type() {
+            Ok(file_type) => file_type,
+            Err(_) => {
+                failed += 1;
+                continue;
+            }
+        };
+        if file_type.is_dir() || file_type.is_symlink() {
+            let (d, f) = cleanup_dir_contents(&path);
+            deleted += d;
+            failed += f;
+        } else {
+            match std::fs::remove_file(&path) {
+                Ok(()) => deleted += 1,
+                Err(_) => failed += 1,
             }
         }
     }
 
-    // 尝试删除根目录本身
-    let _ = std::fs::remove_dir(dir);
+    match std::fs::remove_dir(dir) {
+        Ok(()) => deleted += 1,
+        // 子条目失败导致目录非空时，其失败已经计数。
+        Err(_) if failed == 0 => failed += 1,
+        Err(_) => {}
+    }
 
     (deleted, failed)
 }
@@ -887,6 +945,113 @@ pub fn current_exe_exists() -> bool {
 }
 
 #[cfg(test)]
+mod gzip_tests {
+    use super::*;
+    use std::io::Write;
+
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new() -> Self {
+            let root = std::env::temp_dir().join(format!(
+                "mxu-gzip-test-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&root).unwrap();
+            Self(root)
+        }
+
+        fn extract(&self, bytes: &[u8]) -> Result<(), ExtractError> {
+            let package = self.0.join("package.tgz");
+            std::fs::write(&package, bytes).unwrap();
+            extract_zip(
+                package.to_string_lossy().into_owned(),
+                self.0.join("extracted").to_string_lossy().into_owned(),
+            )
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn package() -> Vec<u8> {
+        let mut tar = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_gnu();
+        let content = b"resource content";
+        header.set_size(content.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        tar.append_data(&mut header, "resource.txt", &content[..])
+            .unwrap();
+        let mut bytes = tar.into_inner().unwrap();
+        // Real writers can pad tar beyond its end-of-archive blocks.
+        // Ensure unpack stops before the gzip decoder reaches the footer.
+        bytes.resize(bytes.len() + 32 * 1024, 0);
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(&bytes).unwrap();
+        gz.finish().unwrap()
+    }
+
+    #[test]
+    fn valid_padded_gzip_extracts_resource() {
+        let fixture = Fixture::new();
+        fixture.extract(&package()).unwrap();
+        assert_eq!(
+            std::fs::read(fixture.0.join("extracted/resource.txt")).unwrap(),
+            b"resource content"
+        );
+    }
+
+    #[test]
+    fn corrupted_gzip_footer_rejects_an_otherwise_complete_tar() {
+        // CRC-32 and ISIZE occupy the last eight bytes of a gzip member.
+        for offset in [8, 4] {
+            let fixture = Fixture::new();
+            let mut bytes = package();
+            let index = bytes.len() - offset;
+            bytes[index] ^= 1;
+            let error = fixture.extract(&bytes).unwrap_err();
+            assert!(error.corrupt, "{}", error.message);
+            let payload = serde_json::to_value(&error).unwrap();
+            assert_eq!(payload["code"], "gzipValidationFailed");
+            assert!(payload["message"].as_str().is_some_and(|s| !s.is_empty()));
+            // Entries can be written before footer validation fails. The command
+            // must still reject the package so the caller cannot apply this tree.
+            assert_eq!(
+                std::fs::read(fixture.0.join("extracted/resource.txt")).unwrap(),
+                b"resource content"
+            );
+        }
+    }
+
+    #[test]
+    fn missing_gzip_footer_is_corrupt() {
+        let fixture = Fixture::new();
+        let mut bytes = package();
+        bytes.truncate(bytes.len() - 8);
+        let error = fixture.extract(&bytes).unwrap_err();
+        assert!(error.corrupt);
+        assert_eq!(error.code, Some("gzipValidationFailed"));
+    }
+
+    #[test]
+    fn extraction_destination_failure_remains_an_io_error() {
+        let fixture = Fixture::new();
+        std::fs::write(fixture.0.join("extracted"), b"existing file").unwrap();
+        let error = fixture.extract(&package()).unwrap_err();
+        assert!(!error.corrupt);
+        assert!(serde_json::to_value(error).unwrap().get("code").is_none());
+    }
+}
+
+#[cfg(test)]
 mod bundle_update_tests {
     use super::*;
     use std::path::PathBuf;
@@ -1025,6 +1190,136 @@ mod bundle_update_tests {
         assert!(!source.exists());
         assert_eq!(std::fs::read(&first).unwrap(), b"original download");
         assert_eq!(std::fs::read(&second).unwrap(), b"replacement download");
+    }
+
+    #[cfg(unix)]
+    fn link_directory(target: &Path, link: &Path) {
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
+
+    #[cfg(windows)]
+    fn link_directory(target: &Path, link: &Path) {
+        use std::os::windows::process::CommandExt;
+
+        // Junctions do not require the symbolic-link privilege on Windows CI.
+        let output = std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "$ErrorActionPreference = 'Stop'; New-Item -ItemType Junction -Path $env:MXU_TEST_LINK -Target $env:MXU_TEST_TARGET | Out-Null",
+            ])
+            .env("MXU_TEST_LINK", link)
+            .env("MXU_TEST_TARGET", target)
+            .creation_flags(0x08000000) // CREATE_NO_WINDOW
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn cleanup_removes_nested_files_and_empty_directories() {
+        let temp = Fixture::new();
+        let archive = temp.0.join("old");
+        std::fs::create_dir_all(archive.join("nested/empty")).unwrap();
+        std::fs::write(archive.join("nested/old.bin"), b"old").unwrap();
+        std::fs::write(archive.join("old.txt"), b"old").unwrap();
+
+        assert_eq!(cleanup_dir_contents(&archive), (5, 0));
+        assert!(!archive.exists());
+        assert_eq!(cleanup_dir_contents(&archive), (0, 0));
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn cleanup_unlinks_nested_directory_links_and_preserves_their_targets() {
+        let temp = Fixture::new();
+        let archive = temp.0.join("old");
+        let user_data = temp.0.join("user-data");
+        std::fs::create_dir_all(archive.join("resource")).unwrap();
+        std::fs::create_dir(&user_data).unwrap();
+        std::fs::write(user_data.join("profile.txt"), b"user profile").unwrap();
+        std::fs::write(archive.join("resource/old.bin"), b"old").unwrap();
+        link_directory(&user_data, &archive.join("resource/linked"));
+
+        assert_eq!(cleanup_dir_contents(&archive), (4, 0));
+        assert!(!archive.exists());
+        assert_eq!(
+            std::fs::read(user_data.join("profile.txt")).unwrap(),
+            b"user profile"
+        );
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn cleanup_unlinks_the_archive_root_without_entering_its_target() {
+        let temp = Fixture::new();
+        let archive = temp.0.join("old");
+        let user_data = temp.0.join("user-data");
+        std::fs::create_dir(&user_data).unwrap();
+        std::fs::write(user_data.join("profile.txt"), b"user profile").unwrap();
+        link_directory(&user_data, &archive);
+
+        assert_eq!(cleanup_dir_contents(&archive), (1, 0));
+        assert!(archive.symlink_metadata().is_err());
+        assert_eq!(
+            std::fs::read(user_data.join("profile.txt")).unwrap(),
+            b"user profile"
+        );
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn cleanup_removes_dangling_directory_links() {
+        let temp = Fixture::new();
+        let archive = temp.0.join("old");
+        let target = temp.0.join("gone");
+        std::fs::create_dir(&archive).unwrap();
+        std::fs::create_dir(&target).unwrap();
+        link_directory(&target, &archive.join("linked"));
+        std::fs::remove_dir(&target).unwrap();
+
+        assert_eq!(cleanup_dir_contents(&archive), (2, 0));
+        assert!(!archive.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cleanup_continues_after_an_exclusively_open_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let temp = Fixture::new();
+        let archive = temp.0.join("old");
+        std::fs::create_dir(&archive).unwrap();
+        for name in ["one.bin", "two.bin", "three.bin"] {
+            std::fs::write(archive.join(name), b"old").unwrap();
+        }
+        // Lock the first enumerated entry so an early-aborting cleanup leaves siblings behind.
+        let locked_path = std::fs::read_dir(&archive)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let locked = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&locked_path)
+            .unwrap();
+
+        assert_eq!(cleanup_dir_contents(&archive), (2, 1));
+        let remaining: Vec<_> = std::fs::read_dir(&archive)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(remaining, [locked_path]);
+        drop(locked);
+        assert_eq!(cleanup_dir_contents(&archive), (2, 0));
+        assert!(!archive.exists());
     }
 
     #[cfg(unix)]

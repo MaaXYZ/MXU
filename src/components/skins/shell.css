@@ -1,0 +1,115 @@
+.skin-shell:not([data-mxu-skin='default']) {
+  isolation: isolate;
+  color: var(--color-text-primary);
+  background-color: var(--color-bg-primary);
+}
+
+.skin-shell:not([data-mxu-skin='default']) [data-skin-slot='app'] {
+  background: transparent;
+}
+
+.skin-atmosphere {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  z-index: 0;
+  contain: strict;
+}
+
+.skin-atmosphere *,
+.skin-atmosphere::before,
+.skin-atmosphere::after {
+  pointer-events: none;
+}
+
+.skin-atmosphere::before,
+.skin-atmosphere::after {
+  content: '';
+  position: absolute;
+}
+
+.skin-shell[data-skin-motion='reduced'] [data-skin-slot='tab'] {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skin-shell [data-skin-slot='tab'] {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .skin-atmosphere {
+    display: none;
+  }
+
+  .skin-shell:not([data-mxu-skin='default']) [data-skin-slot] {
+    box-shadow: none;
+  }
+}
+
+.skin-shell:not([data-mxu-skin='default']) [data-skin-slot='settings'] {
+  background: transparent;
+}
+.dark .skin-shell:not([data-mxu-skin='default']) [data-log-type='info'],
+.dark .skin-shell:not([data-mxu-skin='default']) [data-log-type='focus'],
+.dark .skin-shell:not([data-mxu-skin='default']) [data-skin-tone='accent'] {
+  color: color-mix(in srgb, var(--color-accent) 35%, var(--color-text-primary));
+}
+.dark .skin-shell:not([data-mxu-skin='default']) [data-log-type='success'] {
+  color: color-mix(in srgb, var(--color-success) 35%, var(--color-text-primary));
+}
+
+/* At the desktop breakpoint the sidebar needs 240px plus its 4px resize handle. */
+@media (max-width: 800px) {
+  .skin-shell:is([data-mxu-skin='deepseek'], [data-mxu-skin='naiwa']) {
+    --skin-task-min-width: calc(100% - 244px);
+  }
+}
+
+/* Grow into unused space after the tasks. A full list leaves no space for a sticker. */
+[data-skin-slot='task-list']:has(> .skin-decor--tasks) {
+  display: flex;
+  flex-direction: column;
+  position: relative;
+}
+[data-skin-slot='task-list']:has(> .skin-decor--tasks) > :not(.skin-decor--tasks) {
+  flex-shrink: 0;
+}
+.skin-decor--tasks,
+.skin-decor--screenshot,
+.skin-decor--logs {
+  pointer-events: none;
+  user-select: none;
+}
+.skin-decor--tasks {
+  flex: 1 0 0;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+}
+[data-skin-slot='empty-tasks']:has(> .skin-decor--tasks) {
+  position: relative;
+}
+[data-skin-slot='empty-tasks'] > .skin-decor--tasks {
+  position: absolute;
+  inset: calc(50% + 82px) 12px 12px;
+}
+.skin-decor--screenshot {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+.skin-decor--logs {
+  display: inline-flex;
+  flex: none;
+}
+@media (forced-colors: active) {
+  .skin-decor--tasks,
+  .skin-decor--screenshot,
+  .skin-decor--logs {
+    display: none;
+  }
+}

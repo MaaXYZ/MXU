@@ -126,7 +126,7 @@ export function AboutSection() {
 
             {/* 信息列表 */}
             <div className="space-y-2">
-              {/* 欢迎信息 */}
+              {/* 公告信息 */}
               {projectInterface?.welcome && (
                 <button
                   type="button"

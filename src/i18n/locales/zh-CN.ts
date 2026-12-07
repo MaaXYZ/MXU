@@ -50,6 +50,21 @@ export default {
     close: '关闭',
   },
 
+  skin: {
+    gugugagaScene: '咕咕嘎嘎雪原',
+    regionLabel: '皮肤伙伴',
+    state: {
+      idle: '待机中',
+      running: '执行中',
+      success: '已完成',
+      error: '执行失败',
+    },
+    feed: '投喂白饭',
+    poke: '播放大笑',
+    cheer: '举手打气',
+    reducedMotion: '已减少动态效果',
+  },
+
   // 设置
   settings: {
     title: '设置',
@@ -70,6 +85,16 @@ export default {
     themeLight: '浅色',
     themeDark: '深色',
     themeSystem: '系统',
+    skin: '内置皮肤',
+    skinHint: '选择工作区的配色和角色贴纸。可以在这里试试角色的动作。',
+    skinAssetLicense: '素材来源与许可',
+    skinDefault: '默认',
+    skinDeepseek: '蓝色大肥鱼',
+    skinNaiwa: '奶蛙',
+    skinGugugaga: '咕咕嘎嘎',
+    skinReducedMotion: '减少皮肤动效',
+    skinReducedMotionHint: '减少连续动作，同时遵循系统的减少动态效果设置。',
+    skinPreview: '皮肤预览',
     accentColor: '强调色',
     showOptionPreview: '显示选项预览',
     showOptionPreviewHint: '在任务列表中显示选项的快捷预览信息',
@@ -468,6 +493,7 @@ export default {
 
   // 截图预览
   screenshot: {
+    streamFailed: '截图连续失败，已停止',
     title: '实时截图',
     autoRefresh: '自动刷新',
     noScreenshot: '暂无截图',
@@ -500,6 +526,27 @@ export default {
     expand: '展开上方面板',
     collapse: '折叠上方面板',
     scrollToLogs: '查看日志',
+    // 运行历史记录
+    history: {
+      title: '历史记录',
+      empty: '暂无历史记录',
+      loadFailed: '读取历史记录失败',
+      back: '返回',
+      today: '今天',
+      yesterday: '昨天',
+      stopped: '已停止',
+      notRun: '未执行',
+      prelude: '准备',
+      other: '其他',
+      logCount: '{{count}} 条',
+      expandAll: '全部展开',
+      collapseAll: '全部折叠',
+      durationHours: '{{h}}小时{{m}}分',
+      durationMinutes: '{{m}}分{{s}}秒',
+      durationSeconds: '{{s}}秒',
+      clear: '清空历史记录',
+      clearConfirm: '确定清空当前实例的全部历史记录吗？此操作无法撤销。',
+    },
     // 日志消息
     messages: {
       // 连接消息
@@ -631,7 +678,7 @@ export default {
   // 欢迎弹窗
   welcome: {
     dismiss: '我知道了',
-    viewAgain: '查看欢迎信息',
+    viewAgain: '查看公告信息',
   },
 
   // 新用户引导
@@ -720,6 +767,10 @@ export default {
     later: '稍后提醒',
     dismiss: '忽略此版本',
     noReleaseNotes: '暂无更新日志',
+    viewReleaseNotes: '查看当前版本更新日志',
+    hideReleaseNotes: '收起更新日志',
+    loadingReleaseNotes: '正在获取更新日志...',
+    loadReleaseNotesFailed: '获取更新日志失败，请检查网络连接后重试',
     checkFailed: '检查更新失败',
     checkFailedHint: '请检查网络连接后重试',
     downloading: '下载中',
@@ -737,6 +788,7 @@ export default {
     installComplete: '安装完成',
     installFailed: '安装失败',
     installErrors: {
+      gzipValidationFailed: 'gzip 压缩包校验失败',
       packageMissing: '更新包不存在，请重新下载',
       packageCorrupt: '更新包已损坏，请重新下载（{{detail}}）',
       extractFailed: '解压更新包失败，可能被安全软件拦截（{{detail}}）',

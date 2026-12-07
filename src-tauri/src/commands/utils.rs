@@ -81,15 +81,18 @@ pub fn handle_task_callback(
         return;
     }
 
-    // 解析 task_id
-    let task_id: i64 = match serde_json::from_str::<serde_json::Value>(details)
-        .ok()
+    // 解析 task_id 与 entry
+    let detail_json = serde_json::from_str::<serde_json::Value>(details).ok();
+    let task_id: i64 = match detail_json
+        .as_ref()
         .and_then(|v| v.get("task_id").and_then(|id| id.as_i64()))
     {
         Some(id) => id,
         None => return,
     };
-
+    let entry = detail_json
+        .as_ref()
+        .and_then(|v| v.get("entry").and_then(|e| e.as_str()));
     let mut completion = None;
     {
         let mut instances = match maa_state.instances.lock() {
@@ -105,6 +108,17 @@ pub fn handle_task_callback(
         }
         // Old/duplicate events from a removed queue must not mutate a new run.
         if !instance.task_run_state.pending_task_ids.contains(&task_id) {
+            // The synthetic stop task was posted by the framework, not by MXU.
+            if !is_started
+                && entry == Some("MaaTaskerPostStop")
+                && instance.queue_result().is_none()
+            {
+                if let Some((tasker, completion)) = instance.begin_framework_stop() {
+                    drop(instances);
+                    emit_state_changed(app, instance_id, "task-progress");
+                    schedule_run_completion(maa_state, app, instance_id, tasker, completion);
+                }
+            }
             return;
         }
         if !is_started {
@@ -134,6 +148,10 @@ pub fn handle_task_callback(
             let all_completed = result.is_some() || instance.stop_in_progress;
             if all_completed {
                 completion = instance.begin_completion(result == Some(true));
+            } else {
+                // A disconnected controller can reject the synthetic stop task.
+                // This normal terminal event then owns cleanup of the discarded queue.
+                completion = instance.begin_framework_stop();
             }
         }
     }; // 锁在此处释放
@@ -149,6 +167,92 @@ pub fn handle_task_callback(
     if let Some((tasker, completion)) = completion {
         schedule_run_completion(maa_state, app, instance_id, tasker, completion);
     }
+}
+
+/// Reconcile an abandoned native queue before a new run can reset its state.
+/// The observer may not have been scheduled yet when Start arrives after idle.
+pub(super) fn acquire_task_start(
+    maa_state: &Arc<MaaState>,
+    app: &AppHandle,
+    instance_id: &str,
+    completion: &Arc<super::run_completion::RunCompletion>,
+    reset_state: bool,
+) -> Result<super::run_completion::StartPermit, String> {
+    loop {
+        let permit = completion.acquire_start();
+        let abandoned = {
+            let mut instances = maa_state.instances.lock().map_err(|e| e.to_string())?;
+            let instance = instances.get_mut(instance_id).ok_or("INSTANCE_REPLACED")?;
+            if !Arc::ptr_eq(&instance.run_completion, completion) {
+                return Err("INSTANCE_REPLACED".into());
+            }
+            match instance.prepare_submission(reset_state) {
+                Err(error) if error == "TASK_QUEUE_ABANDONED" => instance.begin_stop(),
+                Err(error) => return Err(error),
+                Ok(fresh) => {
+                    if fresh {
+                        super::focus::begin_run(instance_id);
+                    }
+                    None
+                }
+            }
+        };
+        if let Some((tasker, finishing)) = abandoned {
+            drop(permit);
+            schedule_run_completion(maa_state, app, instance_id, tasker, finishing);
+        } else {
+            return Ok(permit);
+        }
+    }
+}
+
+/// Agent PostStop can happen after the last ordinary callback, and disconnect
+/// can reject its synthetic stop task. Observe idle without blocking appends.
+pub(super) fn schedule_idle_observer(
+    maa_state: &Arc<MaaState>,
+    app: &AppHandle,
+    instance_id: &str,
+    completion: Arc<super::run_completion::RunCompletion>,
+    generation: u64,
+) {
+    let maa_state = Arc::clone(maa_state);
+    let app = app.clone();
+    let instance_id = instance_id.to_string();
+    std::thread::spawn(move || loop {
+        let abandoned = {
+            let Ok(mut instances) = maa_state.instances.lock() else {
+                return;
+            };
+            let Some(instance) = instances.get_mut(&instance_id) else {
+                return;
+            };
+            if !Arc::ptr_eq(&instance.run_completion, &completion)
+                || completion.generation() != generation
+                || !instance.has_unfinished_queue()
+            {
+                return;
+            }
+            if instance.has_abandoned_queue() {
+                // A startup/append can be awaiting Agent registration. Never
+                // claim its Agents or invalidate its queue while it owns a permit.
+                completion.try_acquire_generation(generation).map(|permit| {
+                    let finishing = instance.begin_stop();
+                    (permit, finishing)
+                })
+            } else {
+                None
+            }
+        };
+        if let Some((permit, finishing)) = abandoned {
+            drop(permit);
+            if let Some((tasker, finishing)) = finishing {
+                emit_state_changed(&app, &instance_id, "task-progress");
+                schedule_run_completion(&maa_state, &app, &instance_id, tasker, finishing);
+            }
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    });
 }
 
 /// Every terminal path shares the same idle/cleanup/notification barrier. Called
@@ -185,6 +289,12 @@ pub(super) fn schedule_run_completion(
                 let agents = maa_state.instances.lock().ok().and_then(|mut instances| {
                     instances.get_mut(&instance_id).and_then(|instance| {
                         Arc::ptr_eq(&instance.run_completion, &completion).then(|| {
+                            // An already admitted append can extend a queue after
+                            // its old terminal callback scheduled this worker.
+                            // Reconcile any tail discarded without another callback.
+                            if instance.has_unfinished_queue() {
+                                instance.begin_stop();
+                            }
                             (
                                 std::mem::take(&mut instance.agent_clients),
                                 std::mem::take(&mut instance.agent_children),
@@ -350,26 +460,26 @@ pub fn get_logs_dir() -> PathBuf {
         .join("debug")
 }
 
-/// 获取运行时项目目录（内部使用）。
-///
-/// Windows/Linux 下为可执行文件所在目录；macOS 使用 `.app` 发布时，
-/// 为 `.app` 所在目录，使 `interface.json`、`maafw/` 等项目资源仍可与
-/// 应用包并列放置。
+/// 获取运行时项目目录（内部使用）：macOS `.app` 内没有 `interface.json` 时为 `.app` 所在目录，否则为可执行文件所在目录。
 pub fn get_exe_directory() -> Result<PathBuf, String> {
     let exe_path = std::env::current_exe().map_err(|e| format!("获取 exe 路径失败: {}", e))?;
-    let exe_dir = exe_path
-        .parent()
-        .map(|p| p.to_path_buf())
-        .ok_or_else(|| "无法获取 exe 所在目录".to_string())?;
+    project_dir_for_executable(&exe_path).ok_or_else(|| "无法获取 exe 所在目录".to_string())
+}
+
+fn project_dir_for_executable(exe_path: &std::path::Path) -> Option<PathBuf> {
+    let exe_dir = exe_path.parent()?;
 
     #[cfg(target_os = "macos")]
-    if let Some(bundle) = macos_app_bundle(&exe_path) {
-        if let Some(project_dir) = bundle.parent() {
-            return Ok(project_dir.to_path_buf());
+    if !exe_dir.join("interface.json").exists() {
+        if let Some(project_dir) = macos_app_bundle(exe_path)
+            .as_deref()
+            .and_then(std::path::Path::parent)
+        {
+            return Some(project_dir.to_path_buf());
         }
     }
 
-    Ok(exe_dir)
+    Some(exe_dir.to_path_buf())
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -405,6 +515,35 @@ mod tests {
     fn ignores_non_app_executables() {
         assert!(macos_app_bundle(Path::new("project/mxu")).is_none());
         assert!(macos_app_bundle(Path::new("project/MXU.app/mxu")).is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_project_dir_follows_interface_location() {
+        let root = std::env::temp_dir().join(format!(
+            "mxu-project-dir-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let project = root.join("project");
+        let macos = project.join("MaaEnd.app/Contents/MacOS");
+        let portable = root.join("portable");
+        std::fs::create_dir_all(&macos).unwrap();
+        std::fs::create_dir_all(&portable).unwrap();
+        let exe = macos.join("MaaEnd");
+
+        assert_eq!(project_dir_for_executable(&exe), Some(project));
+        std::fs::write(macos.join("interface.json"), b"{}").unwrap();
+        assert_eq!(project_dir_for_executable(&exe), Some(macos));
+        assert_eq!(
+            project_dir_for_executable(&portable.join("mxu")),
+            Some(portable)
+        );
+
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
 

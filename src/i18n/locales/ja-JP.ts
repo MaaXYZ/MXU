@@ -51,6 +51,21 @@ export default {
   },
 
   // 設定
+  skin: {
+    gugugagaScene: 'グーグーガーガの雪原',
+    regionLabel: 'スキンの仲間',
+    state: {
+      idle: '待機中',
+      running: '実行中',
+      success: '完了',
+      error: '実行失敗',
+    },
+    feed: '白ごはんをあげる',
+    poke: '大笑いを再生',
+    cheer: '応援する',
+    reducedMotion: '動きを減らしています',
+  },
+
   settings: {
     title: '設定',
     appearance: '外観',
@@ -71,6 +86,17 @@ export default {
     themeDark: 'ダーク',
     accentColor: 'アクセントカラー',
     themeSystem: 'システムに従う',
+    skin: '内蔵スキン',
+    skinHint:
+      'ワークスペースの配色とキャラクターステッカーを選べます。プレビューでキャラクターの動きを試せます。',
+    skinAssetLicense: '素材の出典とライセンス',
+    skinDefault: 'デフォルト',
+    skinDeepseek: '青い太っちょクジラ',
+    skinNaiwa: 'ナイワ',
+    skinGugugaga: 'グーグーガーガ',
+    skinReducedMotion: 'スキンの動きを減らす',
+    skinReducedMotionHint: '連続する動きを減らします。システムの視覚効果を減らす設定にも従います。',
+    skinPreview: 'スキンのプレビュー',
     showOptionPreview: 'オプションプレビューを表示',
     showOptionPreviewHint: 'タスクリストにオプションのクイックプレビューを表示します',
     openLogDir: 'ログフォルダを開く',
@@ -488,6 +514,7 @@ export default {
 
   // スクリーンショットプレビュー
   screenshot: {
+    streamFailed: 'スクリーンショットの取得に繰り返し失敗したため、ライブ表示を停止しました。',
     title: 'リアルタイムスクリーンショット',
     autoRefresh: '自動更新',
     noScreenshot: 'スクリーンショットがありません',
@@ -520,6 +547,27 @@ export default {
     expand: '上部パネルを展開',
     collapse: '上部パネルを折りたたむ',
     scrollToLogs: 'ログを表示',
+    // 运行历史记录
+    history: {
+      title: '履歴',
+      empty: '履歴はありません',
+      loadFailed: '履歴の読み込みに失敗しました',
+      back: '戻る',
+      today: '今日',
+      yesterday: '昨日',
+      stopped: '停止済み',
+      notRun: '未実行',
+      prelude: '準備',
+      other: 'その他',
+      logCount: '{{count}} 件',
+      expandAll: 'すべて展開',
+      collapseAll: 'すべて折りたたむ',
+      durationHours: '{{h}}時間{{m}}分',
+      durationMinutes: '{{m}}分{{s}}秒',
+      durationSeconds: '{{s}}秒',
+      clear: '履歴を消去',
+      clearConfirm: 'このインスタンスの履歴をすべて消去しますか？この操作は元に戻せません。',
+    },
     // ログメッセージ
     messages: {
       // 接続メッセージ
@@ -664,7 +712,7 @@ export default {
   // ウェルカムダイアログ
   welcome: {
     dismiss: '了解しました',
-    viewAgain: 'ウェルカムメッセージを表示',
+    viewAgain: 'お知らせを表示',
   },
 
   // 新規ユーザーガイド
@@ -755,6 +803,11 @@ export default {
     later: '後で通知',
     dismiss: 'このバージョンをスキップ',
     noReleaseNotes: 'リリースノートはありません',
+    viewReleaseNotes: '現在のバージョンのリリースノートを表示',
+    hideReleaseNotes: 'リリースノートを閉じる',
+    loadingReleaseNotes: 'リリースノートを取得中...',
+    loadReleaseNotesFailed:
+      'リリースノートの取得に失敗しました。ネットワーク接続を確認してください',
     checkFailed: '更新の確認に失敗しました',
     checkFailedHint: 'ネットワーク接続を確認して再試行してください',
     downloading: 'ダウンロード中',
@@ -773,6 +826,7 @@ export default {
     installComplete: 'インストール完了',
     installFailed: 'インストールに失敗しました',
     installErrors: {
+      gzipValidationFailed: 'gzip アーカイブの検証に失敗しました',
       packageMissing: '更新パッケージが見つかりません。再度ダウンロードしてください',
       packageCorrupt: '更新パッケージが破損しています。再度ダウンロードしてください（{{detail}}）',
       extractFailed:

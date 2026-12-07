@@ -24,6 +24,7 @@ import type {
   GamescopeInstance,
 } from '@/types/maa';
 import type { AccentColor, CustomAccent } from '@/themes';
+import type { BuiltinSkinId } from '@/skins/types';
 
 /** 单个任务的运行状态 */
 export type TaskRunStatus = 'idle' | 'pending' | 'running' | 'succeeded' | 'failed';
@@ -107,6 +108,8 @@ export interface AppState {
   // 主题和语言
   theme: Theme;
   accentColor: AccentColor;
+  skinId: BuiltinSkinId;
+  skinReducedMotion: boolean;
   language: Language;
   backgroundImage?: string;
   backgroundOpacity: number;
@@ -120,6 +123,8 @@ export interface AppState {
   customAccents: CustomAccent[];
   setTheme: (theme: Theme) => void;
   setAccentColor: (accent: AccentColor) => void;
+  setSkinId: (skinId: BuiltinSkinId) => void;
+  setSkinReducedMotion: (enabled: boolean) => void;
   setLanguage: (lang: Language) => void;
   setBackgroundImage: (path?: string) => void;
   setBackgroundOpacity: (opacity: number) => void;
@@ -205,6 +210,12 @@ export interface AppState {
   clearAllTaskRunOnce: (instanceId: string) => void;
   toggleTaskExpanded: (instanceId: string, taskId: string) => void;
   toggleOptionCollapsed: (instanceId: string, taskId: string, optionKey: string) => void;
+  setOptionCollapsed: (
+    instanceId: string,
+    taskId: string,
+    optionKey: string,
+    collapsed: boolean,
+  ) => void;
   setTaskOptionValue: (
     instanceId: string,
     taskId: string,
@@ -268,11 +279,16 @@ export interface AppState {
   instanceResourceLoaded: Record<string, boolean>;
   instanceCurrentTaskId: Record<string, number | null>;
   instanceTaskStatus: Record<string, TaskStatus | null>;
+  // 进行中的任务启动流程数（pretask、连接、加载资源等），此时 isRunning 尚未置位；
+  // 用计数而非布尔，避免同一实例的并发启动互相清除
+  instanceStarting: Record<string, number>;
 
   setInstanceConnectionStatus: (instanceId: string, status: ConnectionStatus) => void;
   setInstanceResourceLoaded: (instanceId: string, loaded: boolean) => void;
   setInstanceCurrentTaskId: (instanceId: string, taskId: number | null) => void;
   setInstanceTaskStatus: (instanceId: string, status: TaskStatus | null) => void;
+  beginInstanceStarting: (instanceId: string) => void;
+  endInstanceStarting: (instanceId: string) => void;
 
   // 选中的控制器和资源
   selectedController: Record<string, string>;
@@ -440,6 +456,11 @@ export interface AppState {
   // 是否为开机自启动模式（无人值守，跳过阻塞式弹窗）
   isAutoStartMode: boolean;
   setIsAutoStartMode: (mode: boolean) => void;
+
+  // 本次进程内自动执行（autostart / autoRunOnLaunch）的任务是否已成功启动过
+  // 用于更新重启后避免重复执行同一批自动任务
+  autoTasksRanInSession: boolean;
+  setAutoTasksRanInSession: (ran: boolean) => void;
 
   // 启动后自动执行的实例 ID
   autoStartInstanceId: string | undefined;

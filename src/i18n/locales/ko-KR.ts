@@ -51,6 +51,21 @@ export default {
   },
 
   // 설정
+  skin: {
+    gugugagaScene: '구구가가의 설원',
+    regionLabel: '스킨 친구',
+    state: {
+      idle: '대기 중',
+      running: '실행 중',
+      success: '완료',
+      error: '실행 실패',
+    },
+    feed: '흰밥 주기',
+    poke: '웃음 재생',
+    cheer: '응원하기',
+    reducedMotion: '움직임을 줄였습니다',
+  },
+
   settings: {
     title: '설정',
     appearance: '외관',
@@ -71,6 +86,17 @@ export default {
     themeDark: '다크',
     accentColor: '강조 색상',
     themeSystem: '시스템 설정',
+    skin: '기본 제공 스킨',
+    skinHint:
+      '작업 공간의 색상과 캐릭터 스티커를 선택하세요. 미리보기에서 캐릭터의 동작을 볼 수 있습니다.',
+    skinAssetLicense: '소재 출처 및 라이선스',
+    skinDefault: '기본값',
+    skinDeepseek: '파란 뚱보 고래',
+    skinNaiwa: '나이와',
+    skinGugugaga: '구구가가',
+    skinReducedMotion: '스킨 움직임 줄이기',
+    skinReducedMotionHint: '반복되는 움직임을 줄입니다. 시스템의 동작 줄이기 설정도 적용됩니다.',
+    skinPreview: '스킨 미리보기',
     showOptionPreview: '옵션 미리보기 표시',
     showOptionPreviewHint: '작업 목록에 옵션의 빠른 미리보기를 표시합니다',
     openLogDir: '로그 폴더 열기',
@@ -478,6 +504,7 @@ export default {
 
   // 스크린샷 미리보기
   screenshot: {
+    streamFailed: '스크린샷을 연속으로 가져오지 못해 실시간 표시를 중지했습니다.',
     title: '실시간 스크린샷',
     autoRefresh: '자동 새로고침',
     noScreenshot: '스크린샷이 없습니다',
@@ -510,6 +537,27 @@ export default {
     expand: '상단 패널 펼치기',
     collapse: '상단 패널 접기',
     scrollToLogs: '로그 보기',
+    // 运行历史记录
+    history: {
+      title: '기록',
+      empty: '기록이 없습니다',
+      loadFailed: '기록을 불러오지 못했습니다',
+      back: '뒤로',
+      today: '오늘',
+      yesterday: '어제',
+      stopped: '중지됨',
+      notRun: '실행 안 됨',
+      prelude: '준비',
+      other: '기타',
+      logCount: '{{count}}개',
+      expandAll: '모두 펼치기',
+      collapseAll: '모두 접기',
+      durationHours: '{{h}}시간 {{m}}분',
+      durationMinutes: '{{m}}분 {{s}}초',
+      durationSeconds: '{{s}}초',
+      clear: '기록 지우기',
+      clearConfirm: '이 인스턴스의 모든 기록을 지우시겠습니까? 이 작업은 되돌릴 수 없습니다.',
+    },
     // 로그 메시지
     messages: {
       // 연결 메시지
@@ -652,7 +700,7 @@ export default {
   // 환영 대화상자
   welcome: {
     dismiss: '확인했습니다',
-    viewAgain: '환영 메시지 보기',
+    viewAgain: '공지사항 보기',
   },
 
   // 신규 사용자 가이드
@@ -742,6 +790,10 @@ export default {
     later: '나중에 알림',
     dismiss: '이 버전 건너뛰기',
     noReleaseNotes: '릴리스 노트가 없습니다',
+    viewReleaseNotes: '현재 버전의 릴리스 노트 보기',
+    hideReleaseNotes: '릴리스 노트 접기',
+    loadingReleaseNotes: '릴리스 노트를 불러오는 중...',
+    loadReleaseNotesFailed: '릴리스 노트를 불러오지 못했습니다. 네트워크 연결을 확인해 주세요',
     checkFailed: '업데이트 확인에 실패했습니다',
     checkFailedHint: '네트워크 연결을 확인하고 다시 시도해 주세요',
     downloading: '다운로드 중',
@@ -759,6 +811,7 @@ export default {
     installComplete: '설치 완료',
     installFailed: '설치 실패',
     installErrors: {
+      gzipValidationFailed: 'gzip 압축 파일 검증에 실패했습니다',
       packageMissing: '업데이트 패키지를 찾을 수 없습니다. 다시 다운로드해 주세요',
       packageCorrupt: '업데이트 패키지가 손상되었습니다. 다시 다운로드해 주세요 ({{detail}})',
       extractFailed:

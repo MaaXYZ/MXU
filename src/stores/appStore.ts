@@ -71,6 +71,7 @@ import {
   patchWebUILayout,
 } from '@/services/appearanceStorage';
 import { isTauri } from '@/utils/paths';
+import { normalizeBuiltinSkinId } from '@/skins/types';
 import {
   convertPresetOptionValue,
   generateId,
@@ -79,7 +80,7 @@ import {
   isTaskCompatible,
   sanitizeOptionValues,
 } from './helpers';
-import { persistRuntimeLogs } from '@/utils/runtimeLogPersistence';
+import { captureRunLog } from '@/services/runHistoryService';
 import { cacheTaskEnabledForController } from '@/utils/taskControllerCache';
 import { isPresetCompatible } from '@/utils/presetCompatibility';
 import { setLogSecretProvider, redactLogText } from '@/utils/logSecrets';
@@ -237,6 +238,8 @@ export const useAppStore = create<AppState>()(
     // 主题和语言
     theme: 'light',
     accentColor: 'emerald',
+    skinId: 'default',
+    skinReducedMotion: false,
     language: 'system',
     backgroundImage: undefined,
     backgroundOpacity: 50,
@@ -258,6 +261,16 @@ export const useAppStore = create<AppState>()(
       applyTheme(mode, accent);
       if (!isTauri()) patchWebUIAppearance({ accentColor: accent });
     },
+    setSkinId: (skinId) => {
+      const normalized = normalizeBuiltinSkinId(skinId);
+      set({ skinId: normalized });
+      if (!isTauri()) patchWebUIAppearance({ skinId: normalized });
+    },
+    setSkinReducedMotion: (enabled) => {
+      const normalized = enabled === true;
+      set({ skinReducedMotion: normalized });
+      if (!isTauri()) patchWebUIAppearance({ skinReducedMotion: normalized });
+    },
     setLanguage: (lang) => {
       set({ language: lang });
       setI18nLanguage(lang);
@@ -277,8 +290,6 @@ export const useAppStore = create<AppState>()(
       set({
         maxLogsPerInstance: Math.max(100, Math.min(10000, Math.floor(value))),
       });
-      const state = get();
-      persistRuntimeLogs(state.instanceLogs, state.maxLogsPerInstance);
     },
     setAutoClearLogsOnLaunch: (enabled) => {
       set({ autoClearLogsOnLaunch: enabled });
@@ -920,6 +931,30 @@ export const useAppStore = create<AppState>()(
         ),
       })),
 
+    // 显式设置折叠状态：顶层分组缺省折叠（不落库），
+    // 若沿用 toggle 语义，首次点击会因「缺省值未存储」而算反。
+    setOptionCollapsed: (instanceId, taskId, optionKey, collapsed) =>
+      set((state) => ({
+        instances: state.instances.map((i) =>
+          i.id === instanceId
+            ? {
+                ...i,
+                selectedTasks: i.selectedTasks.map((t) =>
+                  t.id === taskId
+                    ? {
+                        ...t,
+                        collapsedOptions: {
+                          ...(t.collapsedOptions ?? {}),
+                          [optionKey]: collapsed,
+                        },
+                      }
+                    : t,
+                ),
+              }
+            : i,
+        ),
+      })),
+
     setTaskOptionValue: (instanceId, taskId, optionKey, value) => {
       const pi = get().projectInterface;
 
@@ -1497,6 +1532,13 @@ export const useAppStore = create<AppState>()(
       const localLayout = isWebUI ? loadWebUILayout() : null;
       const effectiveTheme = localAppearance?.theme ?? config.settings.theme;
       const effectiveAccentColor = localAppearance?.accentColor ?? configAccentColor;
+      const effectiveSkinId = normalizeBuiltinSkinId(
+        localAppearance ? localAppearance.skinId : config.settings.skinId,
+      );
+      const effectiveSkinReducedMotion =
+        (localAppearance
+          ? localAppearance.skinReducedMotion
+          : config.settings.skinReducedMotion) === true;
       const effectiveLanguage = localAppearance?.language ?? config.settings.language;
       const effectiveBgImage = localAppearance
         ? localAppearance.backgroundImage
@@ -1526,6 +1568,8 @@ export const useAppStore = create<AppState>()(
         activeInstanceId,
         theme: effectiveTheme,
         accentColor: effectiveAccentColor,
+        skinId: effectiveSkinId,
+        skinReducedMotion: effectiveSkinReducedMotion,
         language: effectiveLanguage,
         backgroundImage: effectiveBgImage,
         backgroundOpacity: effectiveBgOpacity,
@@ -1658,6 +1702,7 @@ export const useAppStore = create<AppState>()(
     instanceResourceLoaded: {},
     instanceCurrentTaskId: {},
     instanceTaskStatus: {},
+    instanceStarting: {},
 
     setInstanceConnectionStatus: (instanceId, status) => {
       const previousStatus = get().instanceConnectionStatus[instanceId];
@@ -1696,6 +1741,22 @@ export const useAppStore = create<AppState>()(
           [instanceId]: status,
         },
       })),
+
+    beginInstanceStarting: (instanceId) =>
+      set((state) => ({
+        instanceStarting: {
+          ...state.instanceStarting,
+          [instanceId]: (state.instanceStarting[instanceId] ?? 0) + 1,
+        },
+      })),
+
+    endInstanceStarting: (instanceId) =>
+      set((state) => {
+        const { [instanceId]: count = 0, ...rest } = state.instanceStarting;
+        return {
+          instanceStarting: count > 1 ? { ...rest, [instanceId]: count - 1 } : rest,
+        };
+      }),
 
     // 选中的控制器和资源
     selectedController: {},
@@ -1741,7 +1802,11 @@ export const useAppStore = create<AppState>()(
             };
           });
 
-          return { ...instance, controllerName, selectedTasks: updatedTasks };
+          // 保存的设备属于旧控制器，切换后清空，避免按旧窗口/设备名自动连接失败
+          const savedDevice =
+            previousControllerName === controllerName ? instance.savedDevice : undefined;
+
+          return { ...instance, controllerName, selectedTasks: updatedTasks, savedDevice };
         });
 
         return {
@@ -2115,6 +2180,10 @@ export const useAppStore = create<AppState>()(
     isAutoStartMode: false,
     setIsAutoStartMode: (mode) => set({ isAutoStartMode: mode }),
 
+    // 本次进程内自动执行的任务是否已成功启动过
+    autoTasksRanInSession: false,
+    setAutoTasksRanInSession: (ran) => set({ autoTasksRanInSession: ran }),
+
     // 启动后自动执行的实例 ID
     autoStartInstanceId: undefined,
     setAutoStartInstanceId: (id) =>
@@ -2394,6 +2463,7 @@ export const useAppStore = create<AppState>()(
         };
 
         forwardLogToStdout(log.message);
+        captureRunLog(instanceId, newLog);
 
         pushLogToBackend(instanceId, {
           id: newLog.id,
@@ -2412,7 +2482,6 @@ export const useAppStore = create<AppState>()(
           ...state.instanceLogs,
           [instanceId]: updatedLogs,
         };
-        persistRuntimeLogs(nextLogs, state.maxLogsPerInstance);
         return {
           instanceLogs: nextLogs,
         };
@@ -2425,7 +2494,6 @@ export const useAppStore = create<AppState>()(
           ...state.instanceLogs,
           [instanceId]: [],
         };
-        persistRuntimeLogs(nextLogs, state.maxLogsPerInstance);
         return {
           instanceLogs: nextLogs,
         };
@@ -2549,6 +2617,8 @@ function generateConfig(): MxuConfig {
         settings: {
           theme: ba?.theme ?? state.theme,
           accentColor: ba?.accentColor ?? state.accentColor,
+          skinId: normalizeBuiltinSkinId(_isWebUI ? ba?.skinId : state.skinId),
+          skinReducedMotion: (_isWebUI ? ba?.skinReducedMotion : state.skinReducedMotion) === true,
           language: ba?.language ?? state.language,
           backgroundImage: ba?.backgroundImage ?? state.backgroundImage,
           backgroundOpacity: ba?.backgroundOpacity ?? state.backgroundOpacity,
@@ -2635,6 +2705,8 @@ useAppStore.subscribe(
     ...(!_isWebUI && {
       theme: state.theme,
       accentColor: state.accentColor,
+      skinId: state.skinId,
+      skinReducedMotion: state.skinReducedMotion,
       language: state.language,
       customAccents: state.customAccents,
       windowSize: state.windowSize,

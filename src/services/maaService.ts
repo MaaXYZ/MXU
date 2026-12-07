@@ -590,10 +590,10 @@ export const maaService = {
    * 检查是否正在运行
    * @param instanceId 实例 ID
    */
-  async isRunning(instanceId: string): Promise<boolean> {
+  async isRunning(instanceId: string): Promise<boolean | null> {
     if (!isTauri()) {
-      const state = await this.getInstanceState(instanceId);
-      return state?.isRunning ?? false;
+      const states = await this.getAllStates();
+      return states ? (states.instances[instanceId]?.isRunning ?? false) : null;
     }
     const running = await invoke<boolean>('maa_is_running', { instanceId });
     return running;
@@ -705,6 +705,7 @@ export const maaService = {
     piEnvs?: Record<string, string>,
     controllerInfo?: ControllerTelemetryInfo,
     logRedactSecrets?: string[],
+    startupRun = false,
   ): Promise<number[]> {
     await this.registerLogSecrets(logRedactSecrets);
     log.info('启动任务, 实例:', instanceId, ', 任务数:', tasks.length, ', cwd:', cwd || '.');
@@ -749,6 +750,7 @@ export const maaService = {
         tcpCompatMode: tcpCompatMode || false,
         piEnvs: hasAgent && piEnvs ? piEnvs : null,
         controllerInfo: controllerInfo ?? null,
+        startupRun,
       }),
     );
     log.info('任务已提交, taskIds:', taskIds);

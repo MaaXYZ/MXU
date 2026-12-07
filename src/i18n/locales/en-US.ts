@@ -56,6 +56,21 @@ export default {
   },
 
   // Settings
+  skin: {
+    gugugagaScene: 'Gugugaga’s snowfield',
+    regionLabel: 'Skin companion',
+    state: {
+      idle: 'Idle',
+      running: 'Running',
+      success: 'Completed',
+      error: 'Failed',
+    },
+    feed: 'Feed rice',
+    poke: 'Play laughter',
+    cheer: 'Cheer on',
+    reducedMotion: 'Motion reduced',
+  },
+
   settings: {
     title: 'Settings',
     appearance: 'Appearance',
@@ -76,6 +91,18 @@ export default {
     themeDark: 'Dark',
     accentColor: 'Accent Color',
     themeSystem: 'System',
+    skin: 'Built-in Skins',
+    skinHint:
+      'Choose a color palette and character stickers for your workspace. Try the character’s action in the preview.',
+    skinAssetLicense: 'Asset source and license',
+    skinDefault: 'Default',
+    skinDeepseek: 'Blue Fat Fish',
+    skinNaiwa: 'Naiwa',
+    skinGugugaga: 'Gugugaga',
+    skinReducedMotion: 'Reduce skin motion',
+    skinReducedMotionHint:
+      'Reduce continuous animation. Your system’s reduced motion preference also applies.',
+    skinPreview: 'Skin preview',
     showOptionPreview: 'Show Option Preview',
     showOptionPreviewHint: 'Display quick preview of options in the task list',
     openLogDir: 'Open Log Directory',
@@ -494,6 +521,7 @@ export default {
 
   // Screenshot preview
   screenshot: {
+    streamFailed: 'Live screenshots stopped after repeated capture failures.',
     title: 'Live Screenshot',
     autoRefresh: 'Auto Refresh',
     noScreenshot: 'No screenshot',
@@ -526,6 +554,27 @@ export default {
     expand: 'Expand panels above',
     collapse: 'Collapse panels above',
     scrollToLogs: 'View logs',
+    // 运行历史记录
+    history: {
+      title: 'History',
+      empty: 'No history yet',
+      loadFailed: 'Failed to load history',
+      back: 'Back',
+      today: 'Today',
+      yesterday: 'Yesterday',
+      stopped: 'Stopped',
+      notRun: 'Not run',
+      prelude: 'Preparation',
+      other: 'Other',
+      logCount: '{{count}} logs',
+      expandAll: 'Expand all',
+      collapseAll: 'Collapse all',
+      durationHours: '{{h}}h {{m}}m',
+      durationMinutes: '{{m}}m {{s}}s',
+      durationSeconds: '{{s}}s',
+      clear: 'Clear history',
+      clearConfirm: 'Clear all history for this instance? This cannot be undone.',
+    },
     // Log messages
     messages: {
       // Connection messages
@@ -670,7 +719,7 @@ export default {
   // Welcome dialog
   welcome: {
     dismiss: 'Got it',
-    viewAgain: 'View welcome message',
+    viewAgain: 'View announcements',
   },
 
   // Onboarding
@@ -760,6 +809,10 @@ export default {
     later: 'Remind Later',
     dismiss: 'Skip This Version',
     noReleaseNotes: 'No release notes available',
+    viewReleaseNotes: 'View release notes for the current version',
+    hideReleaseNotes: 'Hide release notes',
+    loadingReleaseNotes: 'Loading release notes...',
+    loadReleaseNotesFailed: 'Failed to load release notes. Please check your network and try again',
     checkFailed: 'Failed to check for updates',
     checkFailedHint: 'Please check your network connection and try again',
     downloading: 'Downloading',
@@ -777,6 +830,7 @@ export default {
     installComplete: 'Installation Complete',
     installFailed: 'Installation Failed',
     installErrors: {
+      gzipValidationFailed: 'Failed to validate the gzip archive',
       packageMissing: 'Update package not found. Please download it again.',
       packageCorrupt: 'The update package is corrupted. Please download it again. ({{detail}})',
       extractFailed:

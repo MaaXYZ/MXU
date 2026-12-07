@@ -2,8 +2,11 @@
 
 use std::path::PathBuf;
 
+use mxu_lib::early_log;
 use winsafe::co::{KEY, REG_OPTION, RRF};
 use winsafe::{GetSystemDirectory, GetSystemWow64Directory, RegistryValue, HKEY};
+
+use super::LOG_TARGET;
 
 /// 使用 Win32 API 获取系统目录路径
 fn get_system_directory() -> Option<PathBuf> {
@@ -50,6 +53,7 @@ pub fn is_webview2_installed() -> bool {
             if let Ok(RegistryValue::Sz(version)) = value_result {
                 if !version.is_empty() && version != "0.0.0.0" {
                     registry_found = true;
+                    log_runtime_files(&hkey, *root == HKEY::CURRENT_USER, path, &version);
                     break;
                 }
             }
@@ -57,6 +61,7 @@ pub fn is_webview2_installed() -> bool {
     }
 
     if !registry_found {
+        early_log::info(LOG_TARGET, "注册表中未找到 WebView2 Runtime 的 pv");
         return false;
     }
 
@@ -67,13 +72,50 @@ pub fn is_webview2_installed() -> bool {
     if let Some(wow64_dir) = get_system_wow64_directory() {
         dll_paths.push(wow64_dir.join("WebView2Loader.dll"));
     }
-    for dll_path in &dll_paths {
-        if dll_path.exists() {
-            return true;
-        }
+    let loader_dll = dll_paths.iter().find(|p| p.exists());
+    early_log::info(
+        LOG_TARGET,
+        &format!("系统 WebView2Loader.dll: {:?}", loader_dll),
+    );
+    if loader_dll.is_some() {
+        return true;
     }
 
     registry_found
+}
+
+/// 诊断用：记录注册表命中位置，以及 pv 对应版本目录下的 msedgewebview2.exe 是否存在。
+/// 注册表仍在但运行时文件缺失或损坏时，WebView2 创建可能无响应。
+fn log_runtime_files(hkey: &HKEY, per_user: bool, key_path: &str, version: &str) {
+    // 优先使用注册表登记的安装目录，未登记时按默认安装位置推断
+    let location = match hkey.RegGetValue(None, Some("location"), RRF::RT_REG_SZ) {
+        Ok(RegistryValue::Sz(location)) if !location.is_empty() => Some(PathBuf::from(location)),
+        _ => {
+            let base = if per_user {
+                std::env::var_os("LOCALAPPDATA")
+            } else {
+                std::env::var_os("ProgramFiles(x86)")
+            };
+            base.map(|base| {
+                PathBuf::from(base)
+                    .join("Microsoft")
+                    .join("EdgeWebView")
+                    .join("Application")
+            })
+        }
+    };
+    let runtime_exe = location.map(|dir| dir.join(version).join("msedgewebview2.exe"));
+    let exists = runtime_exe.as_ref().is_some_and(|exe| exe.exists());
+
+    let msg = format!(
+        "系统 WebView2 注册表命中: {} pv={} runtime_exe={:?} exists={}",
+        key_path, version, runtime_exe, exists
+    );
+    if exists {
+        early_log::info(LOG_TARGET, &msg);
+    } else {
+        early_log::warn(LOG_TARGET, &msg);
+    }
 }
 
 /// 检测 WebView2 是否被用户或组策略禁用

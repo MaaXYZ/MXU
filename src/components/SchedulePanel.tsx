@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useCallback } from 'react';
+import { useState, useRef, useEffect, useCallback, type SyntheticEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Clock,
@@ -18,8 +18,8 @@ import { ConfirmDialog } from './ConfirmDialog';
 // 生成唯一 ID
 const generateId = () => Math.random().toString(36).substring(2, 9);
 
-// 校验 "HH:mm" 格式
-const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
+// 原生时间输入可能包含零秒，定时策略统一使用 HH:mm。
+const MINUTE_TIME_PATTERN = /^((?:[01]\d|2[0-3]):[0-5]\d)(?::00(?:\.0{1,3})?)?$/;
 
 interface SchedulePanelProps {
   instanceId: string;
@@ -44,6 +44,8 @@ function PolicyCard({
   const { confirmBeforeDelete } = useAppStore();
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [timeDraft, setTimeDraft] = useState('08:00');
+  const timeToAdd = MINUTE_TIME_PATTERN.exec(timeDraft)?.[1];
+  const canAddTime = timeToAdd !== undefined && !policy.times.includes(timeToAdd);
 
   const weekdayLabels = t('schedule.weekdays', { returnObjects: true }) as string[];
 
@@ -54,10 +56,13 @@ function PolicyCard({
     onUpdate({ weekdays: newWeekdays });
   };
 
+  const handleTimeInput = (event: SyntheticEvent<HTMLInputElement>) => {
+    setTimeDraft(event.currentTarget.value);
+  };
+
   const handleAddTime = () => {
-    if (!TIME_PATTERN.test(timeDraft)) return;
-    if (policy.times.includes(timeDraft)) return;
-    const newTimes = [...policy.times, timeDraft].sort((a, b) => a.localeCompare(b));
+    if (!canAddTime) return;
+    const newTimes = [...policy.times, timeToAdd].sort((a, b) => a.localeCompare(b));
     onUpdate({ times: newTimes });
   };
 
@@ -217,7 +222,8 @@ function PolicyCard({
               <input
                 type="time"
                 value={timeDraft}
-                onChange={(e) => setTimeDraft(e.target.value)}
+                onInput={handleTimeInput}
+                onChange={handleTimeInput}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
                     e.preventDefault();
@@ -232,7 +238,7 @@ function PolicyCard({
               />
               <button
                 onClick={handleAddTime}
-                disabled={!TIME_PATTERN.test(timeDraft) || policy.times.includes(timeDraft)}
+                disabled={!canAddTime}
                 className={clsx(
                   'flex items-center gap-1 px-2 py-1.5 text-xs rounded border transition-colors',
                   'border-border text-text-secondary',

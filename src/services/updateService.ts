@@ -404,6 +404,54 @@ export async function checkUpdate(options: CheckUpdateOptions): Promise<UpdateIn
   };
 }
 
+export interface LatestReleaseNote {
+  versionName: string;
+  releaseNote: string;
+  channel?: string;
+}
+
+/**
+ * 获取当前频道最新版本的更新日志
+ * 带 current_version 且已是最新版本时 Mirror酱 只返回占位文本，因此这里不传 current_version；
+ * 也不传 cdk，避免返回下载地址
+ */
+export async function fetchLatestReleaseNote(options: {
+  resourceId: string;
+  channel?: UpdateChannel;
+  userAgent?: string;
+}): Promise<LatestReleaseNote | null> {
+  const { resourceId, channel = 'stable', userAgent = 'MXU' } = options;
+  if (!resourceId) return null;
+
+  const params = new URLSearchParams();
+  params.set('user_agent', userAgent);
+  params.set('channel', channel);
+  const os = getOS();
+  const arch = await getArch();
+  if (os) params.set('os', os);
+  if (arch) params.set('arch', arch);
+
+  log.info(`获取最新版本更新日志: ${resourceId}, 频道: ${channel}`);
+
+  for (const apiBase of MIRRORCHYAN_API_BASES) {
+    try {
+      const data = await fetchUpdateFromBase(apiBase, resourceId, params);
+      if (data.code === 0 && data.data?.version_name) {
+        const note = data.data.release_note || '';
+        return {
+          versionName: data.data.version_name,
+          releaseNote: note === 'placeholder' ? '' : note,
+          channel: data.data.channel,
+        };
+      }
+      log.warn(`${apiBase} 获取更新日志返回错误: code=${data.code}, msg=${data.msg}`);
+    } catch (error) {
+      log.warn(`${apiBase} 获取更新日志失败:`, error);
+    }
+  }
+  return null;
+}
+
 /**
  * 判断是否为非正式版本（不进行自动更新）
  * 非正式版本定义：
@@ -559,9 +607,36 @@ function getArchForDownload(arch: string): string {
 }
 
 /**
+ * 直接下载链接的文件名后缀候选。
+ *
+ * 部分项目每个版本只发布带前端后缀的 GUI 包（如 -MFAA / -MXU），没有无后缀的
+ * 通用 zip，模板拼出的无后缀名会 404。MXU 客户端应使用 -MXU 包，因此在无后缀
+ * 候选失败后追加 -MXU 变体（GitHub 资产名大小写不敏感，-MXU 可匹配 -mxu）。
+ */
+const DIRECT_DOWNLOAD_NAME_SUFFIXES = ['', '-MXU'];
+
+/**
+ * 构建直接下载文件名
+ * 格式: {项目名}-{os}-{arch}-v{版本}{后缀}.{ext}
+ */
+function buildDirectDownloadFilename(
+  projectName: string,
+  version: string,
+  extension: string,
+  arch: string,
+  nameSuffix = '',
+): string {
+  const os = getOSForDownload();
+  const downloadArch = getArchForDownload(arch);
+  // 确保版本号有 v 前缀
+  const versionTag = version.startsWith('v') ? version : `v${version}`;
+  return `${projectName}-${os}-${downloadArch}-${versionTag}${nameSuffix}${extension}`;
+}
+
+/**
  * 构建直接下载链接
  * 格式:
- * https://github.com/{owner}/{repo}/releases/download/v{version}/{项目名}-{os}-{arch}-v{version}.{ext}
+ * https://github.com/{owner}/{repo}/releases/download/v{version}/{项目名}-{os}-{arch}-v{version}{后缀}.{ext}
  */
 function buildDirectDownloadUrl(
   owner: string,
@@ -570,18 +645,16 @@ function buildDirectDownloadUrl(
   version: string,
   extension: string,
   arch: string,
+  nameSuffix = '',
 ): string {
-  const os = getOSForDownload();
-  const downloadArch = getArchForDownload(arch);
-  // 确保版本号有 v 前缀
   const versionTag = version.startsWith('v') ? version : `v${version}`;
-  const filename = `${projectName}-${os}-${downloadArch}-${versionTag}${extension}`;
+  const filename = buildDirectDownloadFilename(projectName, version, extension, arch, nameSuffix);
   return `https://github.com/${owner}/${repo}/releases/download/${versionTag}/${filename}`;
 }
 
 /**
  * 尝试直接下载链接（HEAD 请求检查是否存在）
- * 依次尝试多种文件扩展名，返回第一个存在的链接
+ * 依次尝试多种文件扩展名和文件名后缀，返回第一个存在的链接
  */
 async function tryDirectDownloadUrls(
   owner: string,
@@ -593,28 +666,27 @@ async function tryDirectDownloadUrls(
   const arch = await getArch();
 
   for (const ext of extensions) {
-    const url = buildDirectDownloadUrl(owner, repo, projectName, version, ext, arch);
-    const os = getOSForDownload();
-    const downloadArch = getArchForDownload(arch);
-    const versionTag = version.startsWith('v') ? version : `v${version}`;
-    const filename = `${projectName}-${os}-${downloadArch}-${versionTag}${ext}`;
+    for (const nameSuffix of DIRECT_DOWNLOAD_NAME_SUFFIXES) {
+      const url = buildDirectDownloadUrl(owner, repo, projectName, version, ext, arch, nameSuffix);
+      const filename = buildDirectDownloadFilename(projectName, version, ext, arch, nameSuffix);
 
-    try {
-      log.info(`尝试直接下载链接: ${url}`);
-      const response = await tauriFetch(url, {
-        method: 'HEAD',
-        headers: {
-          'User-Agent': await buildUserAgent(),
-        },
-      });
+      try {
+        log.info(`尝试直接下载链接: ${url}`);
+        const response = await tauriFetch(url, {
+          method: 'HEAD',
+          headers: {
+            'User-Agent': await buildUserAgent(),
+          },
+        });
 
-      if (response.ok) {
-        log.info(`直接下载链接可用: ${filename}`);
-        return { url, filename };
+        if (response.ok) {
+          log.info(`直接下载链接可用: ${filename}`);
+          return { url, filename };
+        }
+        log.info(`直接下载链接不存在 (${response.status}): ${filename}`);
+      } catch (error) {
+        log.warn(`检查直接下载链接失败: ${filename}`, error);
       }
-      log.info(`直接下载链接不存在 (${response.status}): ${filename}`);
-    } catch (error) {
-      log.warn(`检查直接下载链接失败: ${filename}`, error);
     }
   }
 
@@ -987,6 +1059,7 @@ export function isExecutableInstaller(filePath: string): boolean {
 // Rust 端 extract_zip 失败时返回的错误
 interface ExtractErrorPayload {
   message: string;
+  code?: string;
   /** 更新包本身损坏（截断、校验失败等） */
   corrupt: boolean;
 }
@@ -1022,12 +1095,14 @@ export type UpdateInstallErrorCode =
 export class UpdateInstallError extends Error {
   public readonly code: UpdateInstallErrorCode;
   public readonly detail: string;
+  public readonly detailCode?: 'gzipValidationFailed';
 
-  constructor(code: UpdateInstallErrorCode, detail = '') {
+  constructor(code: UpdateInstallErrorCode, detail = '', detailCode?: 'gzipValidationFailed') {
     super(detail ? `${code}: ${detail}` : code);
     this.name = 'UpdateInstallError';
     this.code = code;
     this.detail = detail;
+    this.detailCode = detailCode;
   }
 }
 
@@ -1110,8 +1185,12 @@ export async function installUpdate(options: InstallUpdateOptions): Promise<bool
     // 生成临时解压目录
     const extractDir = joinPath(await dirname(zipPath), 'update_extract');
 
-    // 先清理上次可能残留的解压目录，避免历史文件混入本次更新
-    await invoke('cleanup_extract_dir', { extractDir }).catch(() => {});
+    // 解压会合并目录，清理失败时必须终止，避免应用上次残留的清单或文件。
+    try {
+      await invoke('cleanup_extract_dir', { extractDir });
+    } catch (error) {
+      throw new UpdateInstallError('extractFailed', getErrorMessage(error));
+    }
 
     // 1. 解压更新包
     onProgress?.('extracting', zipPath);
@@ -1126,13 +1205,15 @@ export async function installUpdate(options: InstallUpdateOptions): Promise<bool
       log.error('解压更新包失败:', error);
       await invoke('cleanup_extract_dir', { extractDir }).catch(() => {});
 
+      const detailCode =
+        isExtractError(error) && error.code === 'gzipValidationFailed' ? error.code : undefined;
       if (isExtractError(error) && error.corrupt) {
         // 包已损坏，移走并放弃，避免每次都拿同一个坏包重试
         await moveUpdatePackageToOld(zipPath);
         discardPendingPackage();
-        throw new UpdateInstallError('packageCorrupt', error.message);
+        throw new UpdateInstallError('packageCorrupt', error.message, detailCode);
       }
-      throw new UpdateInstallError('extractFailed', getErrorMessage(error));
+      throw new UpdateInstallError('extractFailed', getErrorMessage(error), detailCode);
     }
 
     // 解压成功后再备份配置，避免每次失败的尝试都轮换掉旧备份
@@ -1281,6 +1362,12 @@ export interface UpdateCompleteInfo {
    * - false/undefined: 直接显示更新完成弹窗
    */
   requireVersionCheck?: boolean;
+  /**
+   * 安装前本次进程是否已成功启动过自动执行任务（autostart / autoRunOnLaunch）
+   * - true: 重启后不再分发自动任务，避免同一批任务重复执行
+   * - false/undefined: 重启后按正常流程分发
+   */
+  autoTasksAlreadyRan?: boolean;
 }
 
 /**

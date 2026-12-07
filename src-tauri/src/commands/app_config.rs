@@ -746,6 +746,23 @@ fn merge_imported(interface: &mut serde_json::Value, imported: &serde_json::Valu
         }
     }
 
+    // 合并 global_option（按导入顺序追加并去重）
+    if let Some(global_options) = imported.get("global_option").and_then(|v| v.as_array()) {
+        let mut merged = interface
+            .get("global_option")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        for key in global_options {
+            if !merged.contains(key) {
+                merged.push(key.clone());
+            }
+        }
+        if !merged.is_empty() {
+            interface["global_option"] = serde_json::Value::Array(merged);
+        }
+    }
+
     // 合并 option 对象（后导入覆盖先导入）
     if let Some(options) = imported.get("option").and_then(|v| v.as_object()) {
         if let Some(main_opts) = interface.get_mut("option").and_then(|v| v.as_object_mut()) {
@@ -974,6 +991,33 @@ mod tests {
             revision: revision.map(str::to_string),
             client_id: "test-client".to_string(),
         }
+    }
+
+    #[test]
+    fn merge_imported_appends_global_option_in_order_without_duplicates() {
+        let mut interface = serde_json::json!({ "global_option": ["Base", "Shared"] });
+        merge_imported(
+            &mut interface,
+            &serde_json::json!({ "global_option": ["Shared", "KeymapGeneral", "KeymapFight"] }),
+        );
+        merge_imported(
+            &mut interface,
+            &serde_json::json!({ "global_option": ["KeymapFight", "Extra", "Extra"] }),
+        );
+        assert_eq!(
+            interface["global_option"],
+            serde_json::json!(["Base", "Shared", "KeymapGeneral", "KeymapFight", "Extra"])
+        );
+
+        let mut without_base = serde_json::json!({});
+        merge_imported(
+            &mut without_base,
+            &serde_json::json!({ "global_option": ["KeymapGeneral"] }),
+        );
+        assert_eq!(
+            without_base["global_option"],
+            serde_json::json!(["KeymapGeneral"])
+        );
     }
 
     #[test]

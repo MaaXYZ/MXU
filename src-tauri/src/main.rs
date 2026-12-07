@@ -4,6 +4,10 @@
 #[cfg(target_os = "windows")]
 mod webview2;
 
+/// 启动早期日志的 target
+#[cfg(target_os = "windows")]
+const LOG_TARGET: &str = "mxu::startup";
+
 fn main() {
     let _cli = mxu_lib::commands::system::init_cli();
 
@@ -14,6 +18,16 @@ fn main() {
         if !mxu_lib::single_instance::acquire_or_activate() {
             return;
         }
+
+        use mxu_lib::early_log;
+        early_log::info(
+            LOG_TARGET,
+            &format!(
+                "[startup] 进程启动 elevated={} exe={:?}",
+                mxu_lib::commands::system::is_elevated(),
+                std::env::current_exe().ok()
+            ),
+        );
 
         // 设置 WebView2 数据目录为程序所在目录下的 webview_data 文件夹
         // 这样可以避免用户名包含特殊字符（如中文）导致 WebView2 无法创建数据目录的问题
@@ -34,6 +48,21 @@ fn main() {
                             "WEBVIEW2_BROWSER_EXECUTABLE_FOLDER",
                             &webview2_runtime_dir,
                         );
+                        early_log::info(
+                            LOG_TARGET,
+                            &format!(
+                                "[startup] 使用本地 WebView2 运行时: {}",
+                                webview2_runtime_dir.display()
+                            ),
+                        );
+                    } else if webview2_runtime_dir.is_dir() {
+                        early_log::warn(
+                            LOG_TARGET,
+                            &format!(
+                                "[startup] 本地 WebView2 运行时目录缺少 msedgewebview2.exe，忽略: {}",
+                                webview2_runtime_dir.display()
+                            ),
+                        );
                     }
                 }
             }
@@ -43,6 +72,7 @@ fn main() {
         if std::env::var_os("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER").is_none()
             && !webview2::ensure_webview2()
         {
+            early_log::warn(LOG_TARGET, "[startup] WebView2 不可用，退出");
             std::process::exit(1);
         }
 
@@ -59,23 +89,22 @@ fn main() {
                 }
             };
 
-            use winsafe::co::{SEE_MASK, SW};
-            use winsafe::{ShellExecuteEx, SHELLEXECUTEINFO};
-
             // 先释放单实例锁，否则提权后的新进程会被当成重复启动
             mxu_lib::single_instance::release();
 
-            let result = ShellExecuteEx(&SHELLEXECUTEINFO {
-                file: &exe_path.to_string_lossy(),
-                verb: Option::from("runas"),
-                show: SW::SHOWNORMAL,
-                mask: SEE_MASK::NOASYNC | SEE_MASK::FLAG_NO_UI,
-                ..Default::default()
-            });
+            early_log::info(LOG_TARGET, "[startup] 非管理员权限，请求提权");
+            let result = mxu_lib::elevation::relaunch_as_admin(&exe_path, false);
 
-            if result.is_ok() {
-                // 新的管理员进程已启动，退出当前普通权限进程
-                std::process::exit(0);
+            match &result {
+                Ok(_) => {
+                    early_log::info(LOG_TARGET, "[startup] 提权进程已启动，退出当前进程");
+                    // 新的管理员进程已启动，退出当前普通权限进程
+                    std::process::exit(0);
+                }
+                Err(e) => early_log::warn(
+                    LOG_TARGET,
+                    &format!("[startup] 提权失败，以普通权限继续: {}", e),
+                ),
             }
 
             // 提权失败（如用户取消 UAC），以普通权限继续运行，重新获取单实例锁

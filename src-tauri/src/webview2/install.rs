@@ -6,7 +6,9 @@
 
 use super::detection::{is_webview2_disabled, is_webview2_installed};
 use super::dialog::CustomDialog;
+use super::LOG_TARGET;
 use log::{info, warn};
+use mxu_lib::early_log;
 use std::io::Read;
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
@@ -515,7 +517,7 @@ pub fn download_and_extract() -> Result<(), String> {
 pub fn ensure_webview2() -> bool {
     // 检测 WebView2 是否被禁用，弹窗提示后继续走独立运行时流程
     if let Some(reason) = is_webview2_disabled() {
-        info!("系统 WebView2 已被禁用: {}", reason);
+        early_log::warn(LOG_TARGET, &format!("系统 WebView2 已被禁用: {}", reason));
         CustomDialog::show_error(
             "系统 WebView2 已被禁用",
             &format!(
@@ -540,15 +542,19 @@ pub fn ensure_webview2() -> bool {
         );
     } else if is_webview2_installed() {
         // 系统 WebView2 可用且未被禁用，直接使用
-        info!("使用系统 WebView2");
+        early_log::info(LOG_TARGET, "使用系统 WebView2");
         return true;
     }
 
     // 系统不可用或被禁用，下载独立 WebView2 运行时
-    info!("系统 WebView2 不可用，尝试下载独立运行时");
+    early_log::info(LOG_TARGET, "系统 WebView2 不可用，尝试下载独立运行时");
     match download_and_extract() {
-        Ok(()) => true,
+        Ok(()) => {
+            early_log::info(LOG_TARGET, "独立 WebView2 运行时已就绪");
+            true
+        }
         Err(e) => {
+            early_log::warn(LOG_TARGET, &format!("独立 WebView2 运行时下载失败: {}", e));
             show_download_failed_dialog(&e);
             false
         }

@@ -3,7 +3,6 @@ import { useCallback, useRef, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   DndContext,
-  closestCenter,
   KeyboardSensor,
   PointerSensor,
   useSensor,
@@ -58,6 +57,8 @@ import { loggers } from '@/utils/logger';
 import { toast } from 'sonner';
 import clsx from 'clsx';
 import { getAllMxuSpecialTasks, getAllMxuSpecialTasksOptions } from '@/types/specialTasks.ts';
+import { taskCollisionDetection } from '@/utils/taskSorting';
+import { BuiltinSkinDecor } from './skins/BuiltinSkinDecor';
 
 /** 单个预设卡片 */
 function PresetCard({ preset, onApply }: { preset: PresetItem; onApply: () => void }) {
@@ -511,7 +512,10 @@ export function TaskList() {
 
   if (!instance) {
     return (
-      <div className="flex-1 flex items-center justify-center text-text-muted">
+      <div
+        data-skin-slot="task-list"
+        className="flex-1 flex items-center justify-center text-text-muted"
+      >
         {t('taskList.noTasks')}
       </div>
     );
@@ -531,39 +535,18 @@ export function TaskList() {
   );
   const hasPresets = presets.length > 0 && !skippedPresetInstanceIds.has(instance.id);
 
-  if (!hasVisibleTasks && !showPreActions) {
-    return (
-      <>
-        <div className="flex-1 overflow-y-auto" onContextMenu={handleListContextMenu}>
-          {hasPresets ? (
-            <PresetSelector instanceId={instance.id} presets={presets} />
-          ) : (
-            <div className="h-full flex flex-col items-center justify-center text-text-muted gap-3">
-              <ListTodo className="w-12 h-12 opacity-30" />
-              <p className="text-sm">{t('taskList.noTasks')}</p>
-              <p className="text-xs">{t('taskList.dragToReorder')}</p>
-              <ImportConfigButton instanceId={instance.id} />
-            </div>
-          )}
-        </div>
-        {menuState.isOpen && (
-          <ContextMenu items={menuState.items} position={menuState.position} onClose={hideMenu} />
-        )}
-      </>
-    );
-  }
-
   if (!hasVisibleTasks) {
     return (
       <>
         <div
-          className="flex-1 flex flex-col overflow-y-auto p-3 gap-2"
+          data-skin-slot="task-list"
+          className={clsx('flex-1 overflow-y-auto', showPreActions && 'flex flex-col p-3 gap-2')}
           onContextMenu={handleListContextMenu}
         >
           {showPreActions && (
             <DndContext
               sensors={sensors}
-              collisionDetection={closestCenter}
+              collisionDetection={taskCollisionDetection}
               onDragEnd={handlePreActionDragEnd}
               modifiers={[restrictHorizontalMovement]}
             >
@@ -571,7 +554,7 @@ export function TaskList() {
                 items={preActions.map((a) => a.id)}
                 strategy={verticalListSortingStrategy}
               >
-                <div className="space-y-2">
+                <div data-skin-slot="task-stack" className="space-y-2">
                   {preActions.map((action, idx) => (
                     <ActionItem
                       key={action.id}
@@ -589,13 +572,23 @@ export function TaskList() {
           )}
 
           {hasPresets ? (
-            <PresetSelector instanceId={instance.id} presets={presets} />
+            <>
+              <PresetSelector instanceId={instance.id} presets={presets} />
+              <BuiltinSkinDecor slot="tasks" />
+            </>
           ) : (
-            <div className="flex-1 flex flex-col items-center justify-center text-text-muted gap-3 min-h-[120px]">
+            <div
+              data-skin-slot="empty-tasks"
+              className={clsx(
+                'flex flex-col items-center justify-center text-text-muted gap-3',
+                showPreActions ? 'flex-1 min-h-[120px]' : 'h-full',
+              )}
+            >
               <ListTodo className="w-12 h-12 opacity-30" />
               <p className="text-sm">{t('taskList.noTasks')}</p>
               <p className="text-xs">{t('taskList.dragToReorder')}</p>
               <ImportConfigButton instanceId={instance.id} />
+              <BuiltinSkinDecor slot="tasks" />
             </div>
           )}
         </div>
@@ -610,16 +603,19 @@ export function TaskList() {
     <>
       <div
         ref={scrollContainerRef}
-        className="flex-1 overflow-y-auto overflow-x-hidden p-3"
+        data-skin-slot="task-list"
+        // 顶部内边距下沉到内层：滚动容器自身不能有 padding-top，
+        // 否则吸顶的任务标题上方会露出一条滚过去的内容残影。
+        className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-3 pb-3"
         onClick={() => showAddTaskPanel && setShowAddTaskPanel(false)}
         onContextMenu={handleListContextMenu}
       >
-        <div className="space-y-2">
+        <div data-skin-slot="task-groups" className="space-y-2 pt-3">
           {/* 前置任务（pretask）卡片：位于前置程序之上 */}
           {pretaskTasks.length > 0 && (
             <DndContext
               sensors={sensors}
-              collisionDetection={closestCenter}
+              collisionDetection={taskCollisionDetection}
               onDragEnd={handleDragEnd}
               modifiers={[restrictHorizontalMovement]}
             >
@@ -627,7 +623,7 @@ export function TaskList() {
                 items={pretaskTasks.map((t) => t.id)}
                 strategy={verticalListSortingStrategy}
               >
-                <div className="space-y-2">
+                <div data-skin-slot="task-stack" className="space-y-2">
                   {pretaskTasks.map((task) => (
                     <TaskItem key={task.id} instanceId={instance.id} task={task} />
                   ))}
@@ -640,7 +636,7 @@ export function TaskList() {
           {showPreActions && (
             <DndContext
               sensors={sensors}
-              collisionDetection={closestCenter}
+              collisionDetection={taskCollisionDetection}
               onDragEnd={handlePreActionDragEnd}
               modifiers={[restrictHorizontalMovement]}
             >
@@ -670,7 +666,7 @@ export function TaskList() {
           {/* 任务列表 */}
           <DndContext
             sensors={sensors}
-            collisionDetection={closestCenter}
+            collisionDetection={taskCollisionDetection}
             onDragEnd={handleDragEnd}
             modifiers={[restrictHorizontalMovement]}
           >
@@ -678,7 +674,7 @@ export function TaskList() {
               items={normalTasks.map((t) => t.id)}
               strategy={verticalListSortingStrategy}
             >
-              <div className="space-y-2">
+              <div data-skin-slot="task-stack" className="space-y-2">
                 {normalTasks.map((task) => (
                   <TaskItem key={task.id} instanceId={instance.id} task={task} />
                 ))}
@@ -686,6 +682,7 @@ export function TaskList() {
             </SortableContext>
           </DndContext>
         </div>
+        <BuiltinSkinDecor slot="tasks" />
       </div>
       {menuState.isOpen && (
         <ContextMenu items={menuState.items} position={menuState.position} onClose={hideMenu} />

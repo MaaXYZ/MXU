@@ -1,4 +1,7 @@
 pub mod commands;
+pub mod early_log;
+#[cfg(windows)]
+pub mod elevation;
 mod mxu_actions;
 pub mod screenshot_service;
 #[cfg(windows)]
@@ -8,10 +11,14 @@ mod web_server;
 pub mod ws_broadcast;
 
 use commands::{AppConfigState, MaaState};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 use tauri::Manager;
 use tauri_plugin_log::{RotationStrategy, Target, TargetKind, TimezoneStrategy};
 use ws_broadcast::WsBroadcast;
+
+/// Tauri 应用构建完成的时刻，用于统计主 WebView 创建耗时
+static BUILD_DONE_AT: OnceLock<Instant> = OnceLock::new();
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -20,6 +27,9 @@ pub fn run() {
 
     // 确保日志目录存在
     let _ = std::fs::create_dir_all(&logs_dir);
+
+    early_log::info("mxu_lib", "[startup] 开始构建 Tauri 应用");
+    let build_start = Instant::now();
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -74,6 +84,14 @@ pub fn run() {
                 app.handle().exit(1);
                 return Ok(());
             }
+
+            log::info!(
+                "[startup] 主 WebView 已创建，耗时 {}ms，WebView2 运行时版本: {}",
+                BUILD_DONE_AT
+                    .get()
+                    .map_or(0, |at| at.elapsed().as_millis()),
+                tauri::webview_version().unwrap_or_else(|e| format!("获取失败: {e}"))
+            );
 
             // 创建接收重复启动唤起消息的窗口
             #[cfg(windows)]
@@ -325,6 +343,10 @@ pub fn run() {
             commands::state::push_log,
             commands::state::get_all_logs,
             commands::state::clear_instance_logs,
+            // 运行历史记录
+            commands::run_history::get_run_history,
+            commands::run_history::save_run_history,
+            commands::run_history::clear_run_history,
             // 更新安装命令
             commands::update::extract_zip,
             commands::update::validate_update_target,
@@ -346,6 +368,7 @@ pub fn run() {
             commands::system::is_autostart,
             commands::system::get_start_instance,
             commands::system::has_quit_after_run_flag,
+            commands::system::should_skip_startup_tasks,
             commands::system::restart_as_admin,
             commands::system::maa_set_save_draw,
             commands::system::open_file,
@@ -389,15 +412,31 @@ pub fn run() {
                 }
                 // 窗口关闭请求：检查是否最小化到托盘
                 tauri::WindowEvent::CloseRequested { api, .. } => {
-                    if tray::handle_close_requested(window.app_handle()) {
+                    let minimize_to_tray = tray::handle_close_requested(window.app_handle());
+                    log::info!(
+                        "[exit] Window '{}' close requested, minimize_to_tray={}",
+                        window.label(),
+                        minimize_to_tray
+                    );
+                    if minimize_to_tray {
                         api.prevent_close();
                     }
                 }
                 // 窗口销毁时清理所有 agent 子进程
                 tauri::WindowEvent::Destroyed => {
+                    log::info!(
+                        "[exit] Window '{}' destroyed, cleaning up agent children",
+                        window.label()
+                    );
+                    let start = std::time::Instant::now();
                     if let Some(state) = window.try_state::<Arc<MaaState>>() {
                         state.cleanup_all_agent_children();
                     }
+                    log::info!(
+                        "[exit] Window '{}' cleanup finished in {}ms",
+                        window.label(),
+                        start.elapsed().as_millis()
+                    );
                 }
                 _ => {}
             }
@@ -405,19 +444,27 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
 
+    let _ = BUILD_DONE_AT.set(Instant::now());
+    log::info!(
+        "[startup] Tauri 应用构建完成，耗时 {}ms，开始创建主 WebView",
+        build_start.elapsed().as_millis()
+    );
+
     #[cfg(windows)]
     let requested_exit_code = std::rc::Rc::new(std::cell::Cell::new(None));
     #[cfg(windows)]
     let final_exit_code = requested_exit_code.clone();
 
     let on_event = move |_app_handle: &tauri::AppHandle, event: tauri::RunEvent| {
-        #[cfg(windows)]
         if let tauri::RunEvent::ExitRequested { code, .. } = &event {
+            log::info!("[exit] Exit requested, code={:?}", code);
+            #[cfg(windows)]
             requested_exit_code.set(*code);
         }
 
         // 退出前收尾遥测（结束 Session 与悬挂 Transaction 并 flush）
         if matches!(event, tauri::RunEvent::Exit) {
+            log::info!("[exit] Event loop exiting, running final cleanup");
             commands::focus::cancel_all();
             #[cfg(target_os = "macos")]
             commands::notification::shutdown_macos_notifications();
@@ -433,7 +480,12 @@ pub fn run() {
         // tauri-runtime-wry 2.9.3 的 ControlFlow::Exit 丢失请求的退出码。
         // 先让事件循环完成退出回调和框架清理，再向操作系统报告该退出码。
         let runtime_exit_code = app.run_return(on_event);
-        std::process::exit(final_exit_code.get().unwrap_or(runtime_exit_code));
+        let exit_code = final_exit_code.get().unwrap_or(runtime_exit_code);
+        log::info!(
+            "[exit] Event loop returned, exiting process with code {}",
+            exit_code
+        );
+        std::process::exit(exit_code);
     }
     #[cfg(not(windows))]
     app.run(on_event);

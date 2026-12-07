@@ -14,6 +14,7 @@ import {
   Bug,
   Network,
   Clock,
+  FileText,
 } from 'lucide-react';
 import clsx from 'clsx';
 
@@ -26,12 +27,15 @@ import {
   cancelDownload,
   MIRRORCHYAN_ERROR_CODES,
   isDebugVersion,
+  fetchLatestReleaseNote,
+  type LatestReleaseNote,
 } from '@/services/updateService';
 import { createProxySettings, proxySettingsForUpdateDownload } from '@/services/proxyService';
 import { resolveI18nText } from '@/services/contentResolver';
 import { getInterfaceLangKey } from '@/i18n';
 import { loggers } from '@/utils/logger';
 import { SwitchButton, TimeInput } from '../FormControls';
+import { DesktopOnlyWrapper } from '@/components/ui/DesktopOnlyWrapper';
 import { ReleaseNotes, DownloadProgressBar } from '../UpdateInfoCard';
 
 export function UpdateSection() {
@@ -72,6 +76,11 @@ export function UpdateSection() {
   const [proxyError, setProxyError] = useState(false);
   const [checkFailed, setCheckFailed] = useState(false);
   const [, setDebugLog] = useState<string[]>([]);
+  const [currentNote, setCurrentNote] = useState<LatestReleaseNote | null>(null);
+  const [currentNoteVisible, setCurrentNoteVisible] = useState(false);
+  const [currentNoteLoading, setCurrentNoteLoading] = useState(false);
+  const [currentNoteFailed, setCurrentNoteFailed] = useState(false);
+  const [channelChangedSinceCheck, setChannelChangedSinceCheck] = useState(false);
 
   const addDebugLog = useCallback((msg: string) => {
     setDebugLog((prev) => [...prev, `[${new Date().toLocaleTimeString()}] ${msg}`]);
@@ -313,6 +322,49 @@ export function UpdateSection() {
     return cdkErrorCodes.includes(updateInfo.errorCode);
   }, [updateInfo?.errorCode]);
 
+  // 切换频道后已获取的更新日志不再对应当前频道
+  useEffect(() => {
+    setCurrentNote(null);
+    setCurrentNoteVisible(false);
+    setCurrentNoteFailed(false);
+    setChannelChangedSinceCheck(true);
+  }, [mirrorChyanSettings.channel]);
+
+  // 检查结果更新后才对应当前频道（需在上方频道 effect 之后声明，保证挂载时结果为 false）
+  useEffect(() => {
+    setChannelChangedSinceCheck(false);
+  }, [updateInfo]);
+
+  // 查看 / 收起当前频道最新版本的更新日志
+  const handleToggleCurrentNote = async () => {
+    if (currentNoteVisible) {
+      setCurrentNoteVisible(false);
+      return;
+    }
+    setCurrentNoteVisible(true);
+    if (currentNote || currentNoteLoading || !projectInterface?.mirrorchyan_rid) return;
+
+    setCurrentNoteFailed(false);
+    setCurrentNoteLoading(true);
+    try {
+      const result = await fetchLatestReleaseNote({
+        resourceId: projectInterface.mirrorchyan_rid,
+        channel: mirrorChyanSettings.channel,
+        userAgent: 'MXU',
+      });
+      if (result) {
+        setCurrentNote(result);
+      } else {
+        setCurrentNoteFailed(true);
+      }
+    } catch (err) {
+      loggers.ui.error('获取更新日志失败:', err);
+      setCurrentNoteFailed(true);
+    } finally {
+      setCurrentNoteLoading(false);
+    }
+  };
+
   // 检查更新
   const handleCheckUpdate = async () => {
     if (useAppStore.getState().updateCheckLoading) return;
@@ -526,160 +578,220 @@ export function UpdateSection() {
               </div>
             )}
 
-            {/* 检查更新按钮 */}
-            <div className="pt-4 border-t border-border space-y-4">
-              {downloadStatus === 'downloading' ? (
-                <div className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium bg-bg-tertiary text-text-muted">
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  {t('mirrorChyan.downloading')}
-                </div>
-              ) : downloadStatus === 'completed' && installStatus === 'idle' ? (
-                <button
-                  onClick={handleInstallNow}
-                  className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium bg-accent text-white hover:bg-accent-hover transition-colors"
-                >
-                  <PackageCheck className="w-4 h-4" />
-                  {t('mirrorChyan.installNow')}
-                </button>
-              ) : (
-                <button
-                  onClick={handleCheckUpdate}
-                  disabled={updateCheckLoading}
-                  className={clsx(
-                    'w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium transition-colors',
-                    updateCheckLoading
-                      ? 'bg-bg-tertiary text-text-muted cursor-not-allowed'
-                      : 'bg-accent text-white hover:bg-accent-hover',
-                  )}
-                >
-                  {updateCheckLoading ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      {t('mirrorChyan.checking')}
-                    </>
-                  ) : (
-                    <>
-                      <RefreshCw className="w-4 h-4" />
-                      {t('mirrorChyan.checkUpdate')}
-                    </>
-                  )}
-                </button>
-              )}
-
-              {/* 更新状态显示 */}
-              {updateInfo && !updateInfo.hasUpdate && !updateInfo.errorCode && (
-                <p className="text-xs text-center text-text-muted">
-                  {t('mirrorChyan.upToDate', { version: updateInfo.versionName })}
-                </p>
-              )}
-
-              {/* 网络异常导致检查失败 */}
-              {checkFailed && !updateCheckLoading && (
-                <div className="flex items-start gap-2 p-3 rounded-lg text-sm bg-error/10 text-error border border-error/30">
-                  <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
-                  <div className="space-y-1">
-                    <p>{t('mirrorChyan.checkFailed')}</p>
-                    <p className="text-xs opacity-80">{t('mirrorChyan.checkFailedHint')}</p>
+            {/* 检查更新按钮（依赖桌面端 IPC，WebUI 下禁用） */}
+            <DesktopOnlyWrapper>
+              <div className="pt-4 border-t border-border space-y-4">
+                {downloadStatus === 'downloading' ? (
+                  <div className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium bg-bg-tertiary text-text-muted">
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    {t('mirrorChyan.downloading')}
                   </div>
-                </div>
-              )}
+                ) : downloadStatus === 'completed' && installStatus === 'idle' ? (
+                  <button
+                    onClick={handleInstallNow}
+                    className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium bg-accent text-white hover:bg-accent-hover transition-colors"
+                  >
+                    <PackageCheck className="w-4 h-4" />
+                    {t('mirrorChyan.installNow')}
+                  </button>
+                ) : (
+                  <button
+                    onClick={handleCheckUpdate}
+                    disabled={updateCheckLoading}
+                    className={clsx(
+                      'w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium transition-colors',
+                      updateCheckLoading
+                        ? 'bg-bg-tertiary text-text-muted cursor-not-allowed'
+                        : 'bg-accent text-white hover:bg-accent-hover',
+                    )}
+                  >
+                    {updateCheckLoading ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        {t('mirrorChyan.checking')}
+                      </>
+                    ) : (
+                      <>
+                        <RefreshCw className="w-4 h-4" />
+                        {t('mirrorChyan.checkUpdate')}
+                      </>
+                    )}
+                  </button>
+                )}
 
-              {/* 有更新时显示更新内容和下载进度 */}
-              {updateInfo?.hasUpdate && (
-                <div className="space-y-4 p-4 bg-bg-tertiary rounded-lg border border-border">
-                  {/* 新版本标题 */}
-                  <div className="flex items-center gap-2">
-                    <Download className="w-4 h-4 text-accent" />
-                    <span className="text-sm font-medium text-text-primary">
-                      {t('mirrorChyan.newVersion')}
-                    </span>
-                    <span className="font-mono text-sm text-accent font-semibold">
-                      {updateInfo.versionName}
-                    </span>
-                    {updateInfo.channel && updateInfo.channel !== 'stable' && (
-                      <span className="px-1.5 py-0.5 bg-warning/20 text-warning text-xs rounded font-medium">
-                        {updateInfo.channel}
+                {/* 更新状态显示 */}
+                {updateInfo && !updateInfo.hasUpdate && !updateInfo.errorCode && (
+                  <p className="text-xs text-center text-text-muted">
+                    {t('mirrorChyan.upToDate', { version: updateInfo.versionName })}
+                  </p>
+                )}
+
+                {/* 检查结果为已是最新版本时可查看当前频道最新版本的更新日志 */}
+                {updateInfo &&
+                  !updateInfo.hasUpdate &&
+                  !updateInfo.errorCode &&
+                  !channelChangedSinceCheck && (
+                    <div className="space-y-3">
+                      <button
+                        onClick={handleToggleCurrentNote}
+                        className="mx-auto flex items-center gap-1.5 text-xs text-accent hover:underline"
+                      >
+                        <FileText className="w-3.5 h-3.5" />
+                        {currentNoteVisible
+                          ? t('mirrorChyan.hideReleaseNotes')
+                          : t('mirrorChyan.viewReleaseNotes')}
+                      </button>
+                      {currentNoteVisible &&
+                        (currentNoteLoading ? (
+                          <div className="flex items-center justify-center gap-2 text-xs text-text-muted">
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            <span>{t('mirrorChyan.loadingReleaseNotes')}</span>
+                          </div>
+                        ) : currentNoteFailed ? (
+                          <div className="flex items-center justify-center gap-2 text-xs text-error">
+                            <AlertCircle className="w-3.5 h-3.5" />
+                            <span>{t('mirrorChyan.loadReleaseNotesFailed')}</span>
+                          </div>
+                        ) : (
+                          currentNote && (
+                            <div className="space-y-2 p-4 bg-bg-tertiary rounded-lg border border-border">
+                              <div className="flex items-center gap-2">
+                                <FileText className="w-4 h-4 text-accent" />
+                                <span className="text-sm font-medium text-text-primary">
+                                  {t('mirrorChyan.releaseNotes')}
+                                </span>
+                                <span className="font-mono text-sm text-accent font-semibold">
+                                  {currentNote.versionName}
+                                </span>
+                                {currentNote.channel && currentNote.channel !== 'stable' && (
+                                  <span className="px-1.5 py-0.5 bg-warning/20 text-warning text-xs rounded font-medium">
+                                    {currentNote.channel}
+                                  </span>
+                                )}
+                              </div>
+                              <ReleaseNotes
+                                releaseNote={currentNote.releaseNote}
+                                showTitle={false}
+                                maxHeightClass="max-h-64"
+                                bgClass="bg-bg-secondary"
+                                textSizeClass="text-xs"
+                              />
+                            </div>
+                          )
+                        ))}
+                    </div>
+                  )}
+
+                {/* 网络异常导致检查失败 */}
+                {checkFailed && !updateCheckLoading && (
+                  <div className="flex items-start gap-2 p-3 rounded-lg text-sm bg-error/10 text-error border border-error/30">
+                    <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
+                    <div className="space-y-1">
+                      <p>{t('mirrorChyan.checkFailed')}</p>
+                      <p className="text-xs opacity-80">{t('mirrorChyan.checkFailedHint')}</p>
+                    </div>
+                  </div>
+                )}
+
+                {/* 有更新时显示更新内容和下载进度 */}
+                {updateInfo?.hasUpdate && (
+                  <div className="space-y-4 p-4 bg-bg-tertiary rounded-lg border border-border">
+                    {/* 新版本标题 */}
+                    <div className="flex items-center gap-2">
+                      <Download className="w-4 h-4 text-accent" />
+                      <span className="text-sm font-medium text-text-primary">
+                        {t('mirrorChyan.newVersion')}
                       </span>
+                      <span className="font-mono text-sm text-accent font-semibold">
+                        {updateInfo.versionName}
+                      </span>
+                      {updateInfo.channel && updateInfo.channel !== 'stable' && (
+                        <span className="px-1.5 py-0.5 bg-warning/20 text-warning text-xs rounded font-medium">
+                          {updateInfo.channel}
+                        </span>
+                      )}
+                    </div>
+
+                    {/* 更新日志 */}
+                    {updateInfo.releaseNote && (
+                      <ReleaseNotes
+                        releaseNote={updateInfo.releaseNote}
+                        collapsibleTitle
+                        maxHeightClass="max-h-32"
+                        bgClass="bg-bg-secondary"
+                        textSizeClass="text-xs"
+                      />
+                    )}
+
+                    {/* API 错误提示 */}
+                    {updateInfo.errorCode && errorText && (
+                      <div
+                        className={clsx(
+                          'flex items-start gap-2 p-2 rounded-lg text-xs',
+                          isCdkError ? 'bg-warning/10 text-warning' : 'bg-error/10 text-error',
+                        )}
+                      >
+                        <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+                        <span>{errorText}</span>
+                      </div>
+                    )}
+
+                    {/* 没有下载链接的提示 */}
+                    {!updateInfo.downloadUrl && !updateInfo.errorCode && (
+                      <div className="flex items-center gap-2 text-xs text-text-muted">
+                        <AlertCircle className="w-3.5 h-3.5 text-warning" />
+                        <span>{t('mirrorChyan.noDownloadUrl')}</span>
+                      </div>
+                    )}
+
+                    {/* 下载进度 */}
+                    {updateInfo.downloadUrl && downloadStatus !== 'idle' && (
+                      <DownloadProgressBar
+                        downloadStatus={downloadStatus}
+                        downloadProgress={downloadProgress}
+                        fileSize={updateInfo.fileSize}
+                        downloadSource={updateInfo.downloadSource}
+                        onInstallClick={handleInstallNow}
+                        onRetryClick={() => {
+                          resetDownloadState();
+                          startDownload();
+                        }}
+                        progressBgClass="bg-bg-secondary"
+                        onSlowDownloadHintClick={handleScrollToCdkInput}
+                      />
+                    )}
+
+                    {/* 等待下载 */}
+                    {updateInfo.downloadUrl && downloadStatus === 'idle' && (
+                      <div className="flex items-center gap-2 text-xs text-text-muted">
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                        <span>{t('mirrorChyan.preparingDownload')}</span>
+                      </div>
                     )}
                   </div>
+                )}
 
-                  {/* 更新日志 */}
-                  {updateInfo.releaseNote && (
-                    <ReleaseNotes
-                      releaseNote={updateInfo.releaseNote}
-                      collapsibleTitle
-                      maxHeightClass="max-h-32"
-                      bgClass="bg-bg-secondary"
-                      textSizeClass="text-xs"
-                    />
-                  )}
-
-                  {/* API 错误提示 */}
-                  {updateInfo.errorCode && errorText && (
-                    <div
-                      className={clsx(
-                        'flex items-start gap-2 p-2 rounded-lg text-xs',
-                        isCdkError ? 'bg-warning/10 text-warning' : 'bg-error/10 text-error',
+                {/* 只有错误没有更新时显示错误 */}
+                {updateInfo && !updateInfo.hasUpdate && updateInfo.errorCode && errorText && (
+                  <div
+                    className={clsx(
+                      'flex items-start gap-2 p-3 rounded-lg text-sm',
+                      isCdkError
+                        ? 'bg-warning/10 text-warning border border-warning/30'
+                        : 'bg-error/10 text-error border border-error/30',
+                    )}
+                  >
+                    <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
+                    <div className="space-y-1">
+                      <p>{errorText}</p>
+                      {isCdkError && (
+                        <p className="text-xs opacity-80">{t('mirrorChyan.cdkHint')}</p>
                       )}
-                    >
-                      <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
-                      <span>{errorText}</span>
                     </div>
-                  )}
-
-                  {/* 没有下载链接的提示 */}
-                  {!updateInfo.downloadUrl && !updateInfo.errorCode && (
-                    <div className="flex items-center gap-2 text-xs text-text-muted">
-                      <AlertCircle className="w-3.5 h-3.5 text-warning" />
-                      <span>{t('mirrorChyan.noDownloadUrl')}</span>
-                    </div>
-                  )}
-
-                  {/* 下载进度 */}
-                  {updateInfo.downloadUrl && downloadStatus !== 'idle' && (
-                    <DownloadProgressBar
-                      downloadStatus={downloadStatus}
-                      downloadProgress={downloadProgress}
-                      fileSize={updateInfo.fileSize}
-                      downloadSource={updateInfo.downloadSource}
-                      onInstallClick={handleInstallNow}
-                      onRetryClick={() => {
-                        resetDownloadState();
-                        startDownload();
-                      }}
-                      progressBgClass="bg-bg-secondary"
-                      onSlowDownloadHintClick={handleScrollToCdkInput}
-                    />
-                  )}
-
-                  {/* 等待下载 */}
-                  {updateInfo.downloadUrl && downloadStatus === 'idle' && (
-                    <div className="flex items-center gap-2 text-xs text-text-muted">
-                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                      <span>{t('mirrorChyan.preparingDownload')}</span>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* 只有错误没有更新时显示错误 */}
-              {updateInfo && !updateInfo.hasUpdate && updateInfo.errorCode && errorText && (
-                <div
-                  className={clsx(
-                    'flex items-start gap-2 p-3 rounded-lg text-sm',
-                    isCdkError
-                      ? 'bg-warning/10 text-warning border border-warning/30'
-                      : 'bg-error/10 text-error border border-error/30',
-                  )}
-                >
-                  <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
-                  <div className="space-y-1">
-                    <p>{errorText}</p>
-                    {isCdkError && <p className="text-xs opacity-80">{t('mirrorChyan.cdkHint')}</p>}
                   </div>
-                </div>
-              )}
-            </div>
+                )}
+              </div>
+            </DesktopOnlyWrapper>
           </>
         )}
       </div>

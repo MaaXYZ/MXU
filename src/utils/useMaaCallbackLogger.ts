@@ -12,7 +12,12 @@ import { maaService, type MaaCallbackDetails } from '@/services/maaService';
 import { useAppStore, type LogType } from '@/stores/appStore';
 import { loggers } from '@/utils/logger';
 import i18n, { getInterfaceLangKey } from '@/i18n';
-import { getMxuSpecialTask } from '@/types/specialTasks';
+import { getMxuSpecialTask, MXU_POWER_ENTRY } from '@/types/specialTasks';
+import {
+  flushRunHistory,
+  markRunTaskFinished,
+  markRunTaskStarted,
+} from '@/services/runHistoryService';
 import { isTauri } from '@/utils/paths';
 import { isDesktopWindowControllerType, getLinuxDeviceName } from '@/utils/controller';
 import * as wsService from '@/services/wsService';
@@ -501,12 +506,19 @@ function handleCallback(
       }
       // 使用改进的任务名查找逻辑，避免 entry 覆盖和竞态问题
       const taskName = getTaskDisplayName(instanceId, details.task_id, details.entry);
+      if (details.task_id !== undefined) {
+        markRunTaskStarted(instanceId, details.task_id, taskName);
+      }
       addLog(instanceId, {
         type: 'info',
         message: t('logs.messages.taskStarting', {
           name: taskName || details.entry || '',
         }),
       });
+      // 电源操作（如关机）会直接结束进程，提前写入运行历史避免丢失
+      if (details.entry === MXU_POWER_ENTRY) {
+        flushRunHistory(instanceId);
+      }
       break;
     }
 
@@ -526,6 +538,9 @@ function handleCallback(
           name: taskName || details.entry || '',
         }),
       });
+      if (details.task_id !== undefined) {
+        markRunTaskFinished(instanceId, details.task_id, true);
+      }
       break;
     }
 
@@ -545,6 +560,9 @@ function handleCallback(
           name: taskName || details.entry || '',
         }),
       });
+      if (details.task_id !== undefined) {
+        markRunTaskFinished(instanceId, details.task_id, false);
+      }
       break;
     }
 

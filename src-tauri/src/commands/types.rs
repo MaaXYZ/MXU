@@ -2,7 +2,7 @@
 //!
 //! 包含 Tauri 命令使用的数据结构和枚举
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::process::Child;
 use std::sync::{Arc, Mutex};
@@ -367,6 +367,41 @@ mod tests {
     }
 
     #[test]
+    fn abandoned_queue_cannot_be_reset_and_stays_idle_after_stop_flag_is_cleared() {
+        let mut instance = InstanceRuntime::default();
+        instance.prepare_submission(false).unwrap();
+        instance.task_run_state.pending_task_ids = vec![1, 2];
+        instance.task_run_state.overall_status = Some("Running".into());
+        instance.task_results.insert(1, true);
+        let generation = instance.run_completion.generation();
+        assert!(
+            instance.is_running(),
+            "native idle does not finish abandoned accepted IDs"
+        );
+        assert_eq!(
+            instance.prepare_submission(false).unwrap_err(),
+            "TASK_QUEUE_ABANDONED"
+        );
+        assert_eq!(instance.run_completion.generation(), generation);
+        assert_eq!(instance.task_run_state.pending_task_ids, [1, 2]);
+
+        let (_, finishing) = instance.begin_stop().unwrap();
+        finishing.finish_when_idle(|| false, || {}, || {});
+        for _ in 0..3 {
+            assert!(!instance.is_running());
+            // The desktop and HTTP snapshot handlers clear this transient flag.
+            instance.stop_in_progress = false;
+            instance.stop_started_at = None;
+        }
+        assert_eq!(
+            instance.task_run_state.overall_status.as_deref(),
+            Some("Failed")
+        );
+        assert!(instance.prepare_submission(false).unwrap());
+        assert_ne!(instance.run_completion.generation(), generation);
+    }
+
+    #[test]
     fn cancellation_before_tasker_setup_is_not_cleared_by_preparation() {
         let mut instance = InstanceRuntime::default();
         let completion = std::sync::Arc::clone(&instance.run_completion);
@@ -591,6 +626,9 @@ impl InstanceRuntime {
         if self.run_completion.submission_cancelled() {
             return Err("TASKER_STOPPING".to_string());
         }
+        if !running && self.has_unfinished_queue() {
+            return Err("TASK_QUEUE_ABANDONED".to_string());
+        }
         if running {
             if self.stop_in_progress {
                 return Err("TASKER_STOPPING".to_string());
@@ -622,6 +660,41 @@ impl InstanceRuntime {
         .map(|succeeded| succeeded && !self.submission_failed && !self.stop_in_progress)
     }
 
+    /// A native Stop can discard accepted IDs without delivering a last callback.
+    pub(super) fn has_unfinished_queue(&self) -> bool {
+        self.task_run_state.overall_status.as_deref() == Some("Running")
+            && !self.stop_in_progress
+            && self.queue_result().is_none()
+    }
+
+    pub(super) fn has_abandoned_queue(&self) -> bool {
+        self.has_unfinished_queue() && !self.tasker.as_ref().is_some_and(|tasker| tasker.running())
+    }
+
+    /// A late marker from an older Tasker must not stop the current queue.
+    pub(super) fn begin_framework_stop(
+        &mut self,
+    ) -> Option<(Option<Tasker>, Arc<super::run_completion::RunCompletion>)> {
+        if self.stop_in_progress || !self.tasker.as_ref().is_some_and(|t| t.stopping()) {
+            return None;
+        }
+        self.run_completion.cancel_submission();
+        self.begin_stop()
+    }
+
+    pub(super) fn begin_stop(
+        &mut self,
+    ) -> Option<(Option<Tasker>, Arc<super::run_completion::RunCompletion>)> {
+        self.stop_in_progress = true;
+        self.stop_started_at = Some(Instant::now());
+        for status in self.task_run_state.statuses.values_mut() {
+            if status == "pending" || status == "running" {
+                *status = "failed".to_string();
+            }
+        }
+        self.begin_completion(false)
+    }
+
     /// Record the terminal result even when no Tasker callback can arrive (an
     /// empty/rejected submission or cancellation before the first task starts).
     pub fn begin_completion(
@@ -641,6 +714,7 @@ impl InstanceRuntime {
     pub fn is_running(&self) -> bool {
         self.tasker.as_ref().is_some_and(|tasker| tasker.running())
             || self.run_completion.is_pending()
+            || self.has_unfinished_queue()
     }
 }
 
@@ -771,14 +845,23 @@ pub struct ControllerPoolEntry {
     pub connection_id: i64,
 }
 
+#[derive(Default, PartialEq, Eq)]
+pub enum StartupTasks {
+    #[default]
+    Pending,
+    Started,
+    Restarting,
+}
+
 /// MaaFramework 运行时状态
 #[derive(Default)]
 pub struct MaaState {
     pub lib_dir: Mutex<Option<PathBuf>>,
     pub resource_dir: Mutex<Option<PathBuf>>,
     pub instances: Mutex<HashMap<String, InstanceRuntime>>,
+    pub startup_tasks: tokio::sync::Mutex<StartupTasks>,
     /// 前置程序停止请求（用于中断等待退出）
-    pub pre_action_stop_requests: Mutex<HashSet<String>>,
+    pub pre_action_stop_requests: super::pre_action_stops::PreActionStops,
     /// Controller 连接池：相同配置的 Controller 复用同一个 MaaControllerHandle
     pub controller_pool: Mutex<HashMap<ControllerConfig, ControllerPoolEntry>>,
     pub controller_connection_gates: super::callback_lifecycle::ConnectionGates<ControllerConfig>,
@@ -801,7 +884,13 @@ pub struct MaaState {
 impl MaaState {
     /// 清理所有实例的 agent 子进程
     pub fn cleanup_all_agent_children(&self) {
-        if let Ok(mut instances) = self.instances.lock() {
+        let lock_start = std::time::Instant::now();
+        let instances = self.instances.lock();
+        log::info!(
+            "[exit] Acquired instances lock for agent cleanup in {}ms",
+            lock_start.elapsed().as_millis()
+        );
+        if let Ok(mut instances) = instances {
             for (id, instance) in instances.iter_mut() {
                 for mut child in instance.agent_children.drain(..) {
                     log::info!("Killing agent child process for instance: {}", id);

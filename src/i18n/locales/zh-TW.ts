@@ -50,6 +50,21 @@ export default {
   },
 
   // 設定
+  skin: {
+    gugugagaScene: '咕咕嘎嘎雪原',
+    regionLabel: '造型夥伴',
+    state: {
+      idle: '待命中',
+      running: '執行中',
+      success: '已完成',
+      error: '執行失敗',
+    },
+    feed: '餵白飯',
+    poke: '播放大笑',
+    cheer: '舉手打氣',
+    reducedMotion: '已減少動態效果',
+  },
+
   settings: {
     title: '設定',
     appearance: '外觀',
@@ -70,6 +85,16 @@ export default {
     themeDark: '深色',
     accentColor: '強調色',
     themeSystem: '系統',
+    skin: '內建造型',
+    skinHint: '選擇工作區的配色和角色貼圖，也可以在這裡試試角色的動作。',
+    skinAssetLicense: '素材來源與授權',
+    skinDefault: '預設',
+    skinDeepseek: '藍色大肥魚',
+    skinNaiwa: '奶蛙',
+    skinGugugaga: '咕咕嘎嘎',
+    skinReducedMotion: '減少造型動態效果',
+    skinReducedMotionHint: '減少連續動作，同時遵循系統的減少動態效果設定。',
+    skinPreview: '造型預覽',
     showOptionPreview: '顯示選項預覽',
     showOptionPreviewHint: '在任務列表中顯示選項的快捷預覽資訊',
     openLogDir: '開啟日誌目錄',
@@ -464,6 +489,7 @@ export default {
 
   // 截圖預覽
   screenshot: {
+    streamFailed: '截圖連續失敗，已停止',
     title: '即時截圖',
     autoRefresh: '自動重新整理',
     noScreenshot: '暫無截圖',
@@ -496,6 +522,27 @@ export default {
     expand: '展開上方面板',
     collapse: '摺疊上方面板',
     scrollToLogs: '查看日誌',
+    // 运行历史记录
+    history: {
+      title: '歷史記錄',
+      empty: '暫無歷史記錄',
+      loadFailed: '讀取歷史記錄失敗',
+      back: '返回',
+      today: '今天',
+      yesterday: '昨天',
+      stopped: '已停止',
+      notRun: '未執行',
+      prelude: '準備',
+      other: '其他',
+      logCount: '{{count}} 條',
+      expandAll: '全部展開',
+      collapseAll: '全部摺疊',
+      durationHours: '{{h}}小時{{m}}分',
+      durationMinutes: '{{m}}分{{s}}秒',
+      durationSeconds: '{{s}}秒',
+      clear: '清空歷史記錄',
+      clearConfirm: '確定清空目前實例的全部歷史記錄嗎？此操作無法復原。',
+    },
     // 日誌訊息
     messages: {
       // 連接訊息
@@ -627,7 +674,7 @@ export default {
   // 欢迎彈窗
   welcome: {
     dismiss: '我知道了',
-    viewAgain: '查看歡迎資訊',
+    viewAgain: '查看公告資訊',
   },
 
   // 新用戶引導
@@ -716,6 +763,10 @@ export default {
     later: '稍後提醒',
     dismiss: '忽略此版本',
     noReleaseNotes: '暫無更新日誌',
+    viewReleaseNotes: '查看目前版本更新日誌',
+    hideReleaseNotes: '收起更新日誌',
+    loadingReleaseNotes: '正在取得更新日誌...',
+    loadReleaseNotesFailed: '取得更新日誌失敗，請檢查網路連線後重試',
     checkFailed: '檢查更新失敗',
     checkFailedHint: '請檢查網路連線後重試',
     downloading: '下載中',
@@ -733,6 +784,7 @@ export default {
     installComplete: '安裝完成',
     installFailed: '安裝失敗',
     installErrors: {
+      gzipValidationFailed: 'gzip 壓縮檔驗證失敗',
       packageMissing: '更新包不存在，請重新下載',
       packageCorrupt: '更新包已損毀，請重新下載（{{detail}}）',
       extractFailed: '解壓縮更新包失敗，可能遭安全軟體攔截（{{detail}}）',

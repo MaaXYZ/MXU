@@ -298,6 +298,11 @@ pub async fn start_web_server(
             "/logs/:id",
             axum::routing::post(handle_push_log).delete(handle_clear_instance_logs),
         )
+        // 运行历史记录（WebUI 只读取和清空，记录由桌面端写入）
+        .route(
+            "/history/:id",
+            get(handle_get_run_history).delete(handle_clear_run_history),
+        )
         // 心跳
         .route("/heartbeat", get(handle_heartbeat))
         // 系统信息
@@ -1006,6 +1011,7 @@ async fn handle_start_tasks(
         body.pi_envs,
         body.reset_state.unwrap_or(true),
         body.controller_info,
+        false,
     )
     .await
     {
@@ -1191,13 +1197,19 @@ async fn handle_screenshot_subscribe(
         .unwrap_or(1000);
 
     let handle = tokio::runtime::Handle::current();
-    state.maa_state.screenshot_service.subscribe(
+    if let Err(error) = state.maa_state.screenshot_service.subscribe(
         state.maa_state.clone(),
         instance_id,
         subscriber_id,
         interval_ms,
         handle,
-    );
+    ) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": error })),
+        )
+            .into_response();
+    }
     Json(serde_json::json!({ "ok": true })).into_response()
 }
 
@@ -1326,6 +1338,26 @@ async fn handle_clear_instance_logs(
     }
 }
 
+/// GET /api/history/:id — 获取指定实例的运行历史
+async fn handle_get_run_history(
+    axum::extract::Path(instance_id): axum::extract::Path<String>,
+) -> impl IntoResponse {
+    match crate::commands::run_history::load(&instance_id) {
+        Ok(records) => Json(records).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+    }
+}
+
+/// DELETE /api/history/:id — 清空指定实例的运行历史
+async fn handle_clear_run_history(
+    axum::extract::Path(instance_id): axum::extract::Path<String>,
+) -> impl IntoResponse {
+    match crate::commands::run_history::clear(&instance_id) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+    }
+}
+
 /// GET /api/heartbeat
 /// 轻量心跳端点，供 Web 客户端检测后端是否存活
 async fn handle_heartbeat() -> impl IntoResponse {
@@ -1410,16 +1442,10 @@ async fn handle_stop_pretask(
     axum::extract::Path(instance_id): axum::extract::Path<String>,
     Json(body): Json<PretaskStopRequest>,
 ) -> impl IntoResponse {
-    let mut requests = state
+    state
         .maa_state
         .pre_action_stop_requests
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    if body.stop {
-        requests.insert(instance_id);
-    } else {
-        requests.remove(&instance_id);
-    }
+        .set(instance_id, body.stop);
     Json(serde_json::json!({ "ok": true }))
 }
 
