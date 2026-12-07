@@ -46,6 +46,7 @@ pub fn is_webview2_installed() -> bool {
     ];
 
     let mut registry_found = false;
+    let mut runtime_found = false;
     for (root, path) in registry_locations {
         let result = root.RegOpenKeyEx(Some(path), REG_OPTION::NoValue, KEY::READ);
         if let Ok(hkey) = result {
@@ -53,8 +54,11 @@ pub fn is_webview2_installed() -> bool {
             if let Ok(RegistryValue::Sz(version)) = value_result {
                 if !version.is_empty() && version != "0.0.0.0" {
                     registry_found = true;
-                    log_runtime_files(&hkey, *root == HKEY::CURRENT_USER, path, &version);
-                    break;
+                    // 注册表残留但运行时文件已被删除时，继续检查其他位置
+                    if check_runtime_files(&hkey, *root == HKEY::CURRENT_USER, path, &version) {
+                        runtime_found = true;
+                        break;
+                    }
                 }
             }
         }
@@ -62,6 +66,14 @@ pub fn is_webview2_installed() -> bool {
 
     if !registry_found {
         early_log::info(LOG_TARGET, "注册表中未找到 WebView2 Runtime 的 pv");
+        return false;
+    }
+
+    if !runtime_found {
+        early_log::warn(
+            LOG_TARGET,
+            "注册表登记了 WebView2 Runtime，但运行时文件不存在，视为未安装",
+        );
         return false;
     }
 
@@ -84,9 +96,10 @@ pub fn is_webview2_installed() -> bool {
     registry_found
 }
 
-/// 诊断用：记录注册表命中位置，以及 pv 对应版本目录下的 msedgewebview2.exe 是否存在。
-/// 注册表仍在但运行时文件缺失或损坏时，WebView2 创建可能无响应。
-fn log_runtime_files(hkey: &HKEY, per_user: bool, key_path: &str, version: &str) {
+/// 检查 pv 对应版本目录下的 msedgewebview2.exe 是否存在，并记录注册表命中位置。
+/// 注册表仍在但运行时文件缺失时，WebView2 创建会无响应，此时返回 false。
+/// 无法确定安装目录时返回 true，沿用注册表结果。
+fn check_runtime_files(hkey: &HKEY, per_user: bool, key_path: &str, version: &str) -> bool {
     // 优先使用注册表登记的安装目录，未登记时按默认安装位置推断
     let location = match hkey.RegGetValue(None, Some("location"), RRF::RT_REG_SZ) {
         Ok(RegistryValue::Sz(location)) if !location.is_empty() => Some(PathBuf::from(location)),
@@ -105,17 +118,19 @@ fn log_runtime_files(hkey: &HKEY, per_user: bool, key_path: &str, version: &str)
         }
     };
     let runtime_exe = location.map(|dir| dir.join(version).join("msedgewebview2.exe"));
-    let exists = runtime_exe.as_ref().is_some_and(|exe| exe.exists());
+    let exists = runtime_exe.as_ref().map(|exe| exe.exists());
 
     let msg = format!(
-        "系统 WebView2 注册表命中: {} pv={} runtime_exe={:?} exists={}",
+        "系统 WebView2 注册表命中: {} pv={} runtime_exe={:?} exists={:?}",
         key_path, version, runtime_exe, exists
     );
-    if exists {
-        early_log::info(LOG_TARGET, &msg);
-    } else {
+    if exists == Some(false) {
         early_log::warn(LOG_TARGET, &msg);
+    } else {
+        early_log::info(LOG_TARGET, &msg);
     }
+
+    exists != Some(false)
 }
 
 /// 检测 WebView2 是否被用户或组策略禁用
