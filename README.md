@@ -8,7 +8,7 @@
 
 > [!TIP]
 >
-> MXU 已适配 PI v2.11.0 协议，包括多条公告、预设控制器过滤、文件 / 文件夹输入和 Agent 用户数据目录环境变量，并补全多选子选项、截图缩放、前置任务和 focus 展示渠道。
+> MXU 已适配 PI v2.12.0 协议，包括多条公告、预设控制器过滤、文件 / 文件夹输入和 Agent 用户数据目录环境变量，并补全多选子选项、截图缩放、前置任务和 focus 展示渠道。
 
 - 📋 **任务管理** - 可视化配置任务列表，支持拖拽排序
 - 🔧 **多实例支持** - 同时管理多个独立运行的实例（标签页多开）
@@ -29,8 +29,6 @@
 
 - [MaaFramework](https://github.com/MaaXYZ/MaaFramework/releases) 运行库 ( >= `v5.12.1` ) ，将压缩包中的 `bin` 文件夹内容解压到 `maafw` 文件夹中
 - [interface.json](https://github.com/MaaXYZ/MaaFramework/blob/main/sample/interface.json) 及相关资源文件，请参考 [PI 协议文档](https://github.com/MaaXYZ/MaaFramework/blob/main/docs/zh_cn/3.3-ProjectInterfaceV2%E5%8D%8F%E8%AE%AE.md) 编写
-
-使用 MaaFramework 6.0 时，请从同一份 SDK 复制完整的 `bin`，其中包含 `MaaControlUnit` 和各平台后端。Win32 项目若通过 Pipeline 的 `StartApp`、`BindTarget` 冷启动，可在窗口列表中选“任务运行时再绑定窗口”。Linux 项目可在 PI 中指定 `ExtImage` 或 `Weston` 截图。项目提供的 `Custom` 控制器动态库相对于 `interface.json` 定位，连接时加载。iOS 的发现与连接要求 MaaFramework 5.16.0 或更新版本，设备应已通过 xdb 配对。
 
 目录结构如下
 
