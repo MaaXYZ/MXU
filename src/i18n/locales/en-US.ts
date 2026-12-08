@@ -1071,6 +1071,9 @@ export default {
     tempTitle: 'Looks like you ran it directly from the archive',
     tempDescription:
       'The program is running from a temporary folder. It may disappear when closed. Please extract the archive to a folder first, then run the program from there.',
+    missingInterfaceTitle: 'Required files are missing next to the program',
+    missingInterfaceDescription:
+      'interface.json not found. The program may have been copied out on its own. Run it from the extracted folder; for a desktop shortcut, right-click it → "Send to".',
     hint: 'Tip: We recommend extracting to a dedicated folder like "D:\\MaaXXX". Avoid Desktop or Downloads for easier management.',
     exit: 'Exit',
   },

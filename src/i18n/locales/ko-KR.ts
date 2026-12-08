@@ -1051,6 +1051,9 @@ export default {
     tempTitle: '압축 파일에서 직접 실행한 것 같습니다',
     tempDescription:
       '프로그램이 임시 폴더에서 실행 중입니다. 닫으면 사라질 수 있습니다. 먼저 압축 파일을 폴더에 풀고 거기서 프로그램을 실행하세요.',
+    missingInterfaceTitle: '프로그램에 필요한 파일이 없습니다',
+    missingInterfaceDescription:
+      'interface.json을 찾을 수 없습니다. 프로그램만 따로 복사된 것 같습니다. 압축을 푼 폴더에서 실행하세요. 바로 가기는 마우스 오른쪽 클릭 → "보내기"로 만들 수 있습니다.',
     hint: '팁: "D:\\MaaXXX"와 같은 전용 폴더에 압축을 푸는 것이 좋습니다. 관리하기 쉽도록 바탕화면이나 다운로드 폴더는 피하세요.',
     exit: '종료',
   },

@@ -1032,6 +1032,9 @@ export default {
     tempTitle: '你好像直接双击压缩包里的程序了',
     tempDescription:
       '程序现在在临时目录里跑着呢，一关掉可能就没了。先把压缩包解压到一个文件夹里，再打开里面的程序吧。',
+    missingInterfaceTitle: '程序旁边少了必要的文件',
+    missingInterfaceDescription:
+      '找不到 interface.json，程序可能被单独复制出来了。请在解压的文件夹里打开，桌面快捷方式可通过右键程序 →「发送到」创建。',
     hint: '小提示：建议解压到一个专门的文件夹，比如「D:\\MaaXXX」，别放桌面或者下载文件夹，那样更方便管理。',
     exit: '退出程序',
   },

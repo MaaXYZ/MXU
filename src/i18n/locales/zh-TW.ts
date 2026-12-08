@@ -1017,6 +1017,9 @@ export default {
     tempTitle: '你好像直接雙擊壓縮檔裡的程式了',
     tempDescription:
       '程式現在在暫存目錄裡跑著呢，一關掉可能就沒了。先把壓縮檔解壓到一個資料夾裡，再開啟裡面的程式吧。',
+    missingInterfaceTitle: '程式旁邊少了必要的檔案',
+    missingInterfaceDescription:
+      '找不到 interface.json，程式可能被單獨複製出來了。請在解壓的資料夾裡開啟，桌面捷徑可透過右鍵程式 →「傳送到」建立。',
     hint: '小提示：建議解壓到一個專門的資料夾，比如「D:\\MaaXXX」，别放桌面或者下載資料夾，那樣更方便管理。',
     exit: '退出程式',
   },
