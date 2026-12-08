@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createServer, type ViteDevServer } from 'vite';
+import type { MaaCallbackHandler } from '../src/utils/maaCallbackRouting';
 
 const instanceId = 'stop-restart-fixture';
 const stopPath = `/api/maa/instances/${instanceId}/tasks/stop`;
@@ -132,3 +133,41 @@ test(
     assert.equal(reads, 2);
   },
 );
+
+test('terminal callbacks wake subscribed and late task waiters on both framework versions', async (t) => {
+  const { maaService } = await server.ssrLoadModule('/src/services/maaService.ts');
+  const { startGlobalCallbackListener, waitForTaskResult } = await server.ssrLoadModule(
+    '/src/components/connection/callbackCache.ts',
+  );
+  let receive!: MaaCallbackHandler;
+  t.mock.method(maaService, 'onCallback', async (listener: typeof receive) => {
+    receive = listener;
+    return () => {};
+  });
+  await startGlobalCallbackListener();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+
+  const events = [
+    ['Tasker.Task.Succeeded', undefined, 'cancelled', 6000],
+    ['Tasker.Task.Failed', undefined, 'cancelled', 6000],
+    ['Tasker.Task.Succeeded', 'cancelled', 'succeeded', 3000],
+    ['Tasker.Task.Succeeded', 'cancelled', 'cancelled'],
+    ['Tasker.Task.Failed', 'cancelled', 'cancelled'],
+    ['Tasker.Task.Cancelled', undefined, 'cancelled'],
+    ['Tasker.Task.Succeeded', 'completed', 'succeeded'],
+    ['Tasker.Task.Failed', 'recognition_timeout', 'failed'],
+  ] as const;
+  for (const [index, [message, reason, expected, status]] of events.entries()) {
+    const details = { task_id: 100 + index, reason, status };
+    const wait = () => waitForTaskResult(details.task_id, { timeoutMs: 1000 });
+    const first = wait();
+    const second = wait();
+    receive('Tasker.Task.Starting', details);
+    receive('Node.Action.Succeeded', details);
+    receive(message, details);
+    const late = wait();
+    // A missing notification or cache entry must fail this test without hanging.
+    t.mock.timers.tick(1000);
+    assert.deepEqual(await Promise.all([first, second, late]), [expected, expected, expected]);
+  }
+});

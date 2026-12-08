@@ -8,11 +8,11 @@
 
 > [!TIP]
 >
-> MXU 已适配 PI v2.11.0 协议，包括多条公告、预设控制器过滤、文件 / 文件夹输入和 Agent 用户数据目录环境变量，并补全多选子选项、截图缩放、前置任务和 focus 展示渠道。
+> MXU 已适配最新最潮的 PI v2.12.0 协议！
 
 - 📋 **任务管理** - 可视化配置任务列表，支持拖拽排序
 - 🔧 **多实例支持** - 同时管理多个独立运行的实例（标签页多开）
-- 🎮 **多控制器类型** - 支持 Adb、Win32、MacOS、Linux、PlayCover、Gamepad
+- 🎮 **多控制器类型** - 支持 Adb、Win32、MacOS、Linux、PlayCover、Gamepad、IOS、Custom
 - 🌍 **国际化** - 界面内置多种语言，自动加载 `interface.json` 中的翻译
 - 🎨 **明暗主题** - 支持 Light/Dark 主题切换
 - 📱 **实时截图** - 显示设备实时画面，可自定义帧率
@@ -20,6 +20,7 @@
 - ⏰ **定时任务** - 支持配置定时执行策略
 - 🔄 **自动更新** - 支持 MirrorChyan 和 GitHub 自动下载更新
 - 🤖 **Agent 支持** - 支持 MaaAgentClient 实现自定义识别器和动作
+- 🌐 **Web UI** - 用浏览器查看和操作正在运行的 MXU 实例，支持本机和局域网访问
 
 ## 🚀 快速开始
 
@@ -47,7 +48,7 @@ your-project/
 随后运行 `mxu.exe`（Windows）、`./mxu`（Linux）或双击 `mxu.app`（macOS）即可！~
 
 > [!IMPORTANT]
-> macOS 请将 `mxu.app` 放在项目目录中，与 `interface.json`、`maafw` 和 `resource` 并列，而不要单独移动到“应用程序”目录。`mxu.app` 需要保持这个目录结构才能找到项目资源并发送系统通知；如果使用多个项目，请为每个项目目录各放一份。
+> macOS 请将 `mxu.app` 放在项目目录中，与 `interface.json`、`maafw` 和 `resource` 并列，而不要单独移动到“应用程序”目录。`mxu.app` 需要保持这个目录结构才能找到项目资源；如果使用多个项目，请为每个项目目录各放一份。
 
 ### 命令行参数
 
@@ -80,6 +81,8 @@ mxu.exe --autostart -i "日常任务" --quit-after-run
 
 用户配置保存在 `config` 文件夹中，调试日志保存在 `debug` 文件夹中。亦可在 设置 - 调试 中直接打开文件夹。
 
+macOS 上，这两个目录位于 `~/Library/Application Support/MXU/` 下。
+
 ## 📖 开发调试
 
 ### 🧭 开发说明
@@ -99,7 +102,7 @@ _说白了就是：怎么写、合什么，主要看维护者顺不顺眼、普�
 
 ### 安装依赖
 
-**Node.js** (>= 18)
+**Node.js** (20.x >= 20.19.0，或 >= 22.12.0)
 
 ```bash
 # macOS (Homebrew)
@@ -109,13 +112,13 @@ brew install node
 winget install OpenJS.NodeJS
 ```
 
-**pnpm** (>= 8)
+**pnpm**（版本以 `package.json` 的 `packageManager` 为准）
 
 ```bash
-npm install -g pnpm
+npm install -g pnpm@10.28.0
 ```
 
-**Rust** (>= 1.70)
+**Rust**（stable 工具链）
 
 ```bash
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
@@ -146,7 +149,7 @@ pnpm tauri dev
 pnpm tauri build
 ```
 
-构建产物位于 `src-tauri/target/release/` 目录；macOS 应用包位于 `src-tauri/target/release/bundle/macos/mxu.app`。
+构建产物位于 `src-tauri/target/release/` 目录。macOS 使用 `pnpm tauri build --bundles app` 生成应用包，位于 `src-tauri/target/release/bundle/macos/mxu.app`。
 
 ## 🤝 相关项目
 

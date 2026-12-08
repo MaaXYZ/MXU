@@ -15,6 +15,7 @@ import type {
   ControllerTelemetryInfo,
   InstanceRuntimeInfo,
 } from '@/types/maa';
+import type { IOSConfig } from '@/types/interface';
 import { loggers } from '@/utils/logger';
 import { redactSecretsInText } from '@/utils/passwordOptionValues';
 import { localizeTaskError } from '@/utils/taskErrors';
@@ -45,6 +46,23 @@ export function localizeControllerError(error: unknown): unknown {
     if (message.includes(code)) return new Error(i18n.t(`pi.${code}`));
   }
 
+  const controllerErrors = {
+    MAAFW_NOT_INITIALIZED: 'maa.notInitialized',
+    CUSTOM_CONTROLLER_NOT_DECLARED: 'controller.customControllerNotDeclared',
+    CUSTOM_CONTROLLER_CONFIG_INVALID: 'controller.customConfigInvalid',
+    CUSTOM_CONTROLLER_LIBRARY_INVALID: 'controller.customLibraryInvalid',
+    IOS_CAPTURE_METHOD_INVALID: 'controller.iosCaptureMethodInvalid',
+    IOS_TOOLKIT_REQUIRED: 'controller.iosToolkitRequired',
+  } as const;
+  for (const [code, key] of Object.entries(controllerErrors)) {
+    if (message.includes(code)) return new Error(i18n.t(key));
+  }
+
+  const versionRequired = message.match(/CONTROLLER_MAAFW_VERSION_REQUIRED: (v[0-9.]+)/);
+  if (versionRequired)
+    return new Error(
+      i18n.t('controller.frameworkVersionRequired', { version: versionRequired[1] }),
+    );
   if (message.includes('MACOS_PERMISSIONS_REQUIRED')) {
     return new Error(i18n.t('controller.macosPermissionsRequired'));
   }
@@ -71,27 +89,28 @@ export function controllerErrorMessage(error: unknown): string {
   return localized instanceof Error ? localized.message : String(localized);
 }
 
+function pngDataUrlToBlob(dataUrl: string): Blob {
+  const binary = atob(dataUrl.slice(dataUrl.indexOf(',') + 1));
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: 'image/png' });
+}
+
 /**
- * 从后端获取最新缓存截图，转换为 base64 data URL（浏览器专用）
+ * 从后端获取最新缓存截图（浏览器专用）
  *
  * 后端截图循环（ScreenshotService）负责驱动 post_screencap，此处仅读取缓存。
  */
-async function fetchScreenshotDataUrl(instanceId: string): Promise<string> {
+async function fetchScreenshot(instanceId: string): Promise<Blob | null> {
   const resp = await fetch(`${getApiBase()}/maa/instances/${instanceId}/screenshot`);
-  if (!resp.ok) return '';
+  if (!resp.ok) return null;
   const ct = resp.headers.get('content-type') ?? '';
-  if (ct.includes('image/')) {
-    const blob = await resp.blob();
-    return new Promise<string>((resolve) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(reader.result as string);
-      reader.onerror = () => resolve('');
-      reader.readAsDataURL(blob);
-    });
-  }
+  if (ct.includes('image/')) return resp.blob();
   // fallback: JSON { dataUrl: string }
   const json = (await resp.json()) as { dataUrl?: string };
-  return json.dataUrl ?? '';
+  return json.dataUrl ? pngDataUrlToBlob(json.dataUrl) : null;
 }
 
 async function syncMaaVersionToStore(version: string): Promise<void> {
@@ -115,6 +134,9 @@ export interface MaaCallbackEvent {
 
 /** 回调消息详情（通用字段） */
 export interface MaaCallbackDetails {
+  status?: number;
+  errors?: unknown;
+  reason?: string;
   res_id?: number;
   ctrl_id?: number;
   task_id?: number;
@@ -244,6 +266,17 @@ export const maaService = {
     );
     log.info('版本检查结果:', result);
     return result;
+  },
+
+  async findIosDevices(ios?: IOSConfig): Promise<{ udid: string; name: string }[]> {
+    const options = {
+      connection: ios?.connection ?? 'Auto',
+      server_port: ios?.config?.server_port,
+    };
+    if (isTauri()) return invoke('maa_find_ios_devices', { options });
+    const params = new URLSearchParams({ connection: options.connection });
+    if (options.server_port !== undefined) params.set('server_port', String(options.server_port));
+    return apiGet('/maa/ios-devices?' + params);
   },
 
   /**
@@ -634,14 +667,14 @@ export const maaService = {
   /**
    * 获取缓存的截图
    * @param instanceId 实例 ID
-   * @returns base64 编码的图像 data URL
+   * @returns PNG 图像，显示时用 useObjectUrl 转成 URL
    */
-  async getCachedImage(instanceId: string): Promise<string> {
+  async getCachedImage(instanceId: string): Promise<Blob | null> {
     if (!isTauri()) {
       // 浏览器模式：后端截图循环已在运行，直接读取最新缓存
-      return fetchScreenshotDataUrl(instanceId).catch(() => '');
+      return fetchScreenshot(instanceId).catch(() => null);
     }
-    return await invoke<string>('maa_get_cached_image', { instanceId });
+    return pngDataUrlToBlob(await invoke<string>('maa_get_cached_image', { instanceId }));
   },
 
   /**
@@ -780,7 +813,7 @@ export const maaService = {
    * 常见消息类型：
    * - Resource.Loading.Starting/Succeeded/Failed - 资源加载状态，details 包含 res_id
    * - Controller.Action.Starting/Succeeded/Failed - 控制器动作状态，details 包含 ctrl_id
-   * - Tasker.Task.Starting/Succeeded/Failed - 任务执行状态，details 包含 task_id
+   * - Tasker.Task.Starting/Succeeded/Failed/Cancelled - 任务执行状态，details 包含 task_id
    * - Node.Recognition.Starting/Succeeded/Failed - 节点识别状态
    * - Node.Action.Starting/Succeeded/Failed - 节点动作状态
    */

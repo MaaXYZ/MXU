@@ -18,8 +18,24 @@ async function waitFor(predicate) {
 }
 const button = (key) =>
   [...document.querySelectorAll('button')].find((el) => el.title === i18n.t(key));
-const screenshot = () => document.querySelector('img[alt="Screenshot"]')?.getAttribute('src');
+// Maps each unrevoked object URL to the label of the fixture frame it shows.
+const liveUrls = new Map();
+const createObjectURL = URL.createObjectURL.bind(URL);
+const revokeObjectURL = URL.revokeObjectURL.bind(URL);
+URL.createObjectURL = (blob) => {
+  const url = createObjectURL(blob);
+  liveUrls.set(url, blob.label);
+  return url;
+};
+URL.revokeObjectURL = (url) => {
+  liveUrls.delete(url);
+  revokeObjectURL(url);
+};
+const screenshot = () =>
+  liveUrls.get(document.querySelector('img[alt="Screenshot"]')?.getAttribute('src'));
 const pixel = 'data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=';
+const pixelBytes = Uint8Array.from(atob(pixel.split(',')[1]), (c) => c.charCodeAt(0));
+const frame = (label) => Object.assign(new Blob([pixelBytes], { type: 'image/gif' }), { label });
 function deferred() {
   let resolve;
   const promise = new Promise((done) => {
@@ -62,7 +78,7 @@ async function probe() {
         failReads--;
         throw Error('fixture read failure');
       }
-      return holdFrame ? oldFrame.promise : currentFrame;
+      return holdFrame ? oldFrame.promise.then(frame) : frame(currentFrame);
     },
     isRunning: async () => false,
     onCallback: async () => () => {},
@@ -94,6 +110,38 @@ async function probe() {
     'connected card shows Stop and a live frame',
     button('taskList.stopTasks') && screenshot() === pixel,
   );
+  const readsBeforeStreaming = reads;
+  currentFrame = pixel + '#streamed';
+  await settle(1000);
+  check(
+    'replaced Dashboard frames revoke their object URLs',
+    reads > readsBeforeStreaming + 2 && liveUrls.size === 1 && screenshot() === currentFrame,
+  );
+  const anchorClick = HTMLAnchorElement.prototype.click;
+  let savedUrl = null;
+  let savedFrame = null;
+  HTMLAnchorElement.prototype.click = function () {
+    savedUrl = this.href;
+    savedFrame = liveUrls.get(this.href);
+  };
+  const rightClickedFrame = screenshot();
+  document
+    .querySelector('img[alt="Screenshot"]')
+    .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+  currentFrame = pixel + '#after-menu';
+  await settle(1000);
+  [...document.querySelectorAll('button')]
+    .find((el) => el.textContent.includes(i18n.t('contextMenu.saveScreenshot')))
+    ?.click();
+  HTMLAnchorElement.prototype.click = anchorClick;
+  await settle(1100);
+  check(
+    'saving after newer frames arrive saves the right-clicked frame and later revokes its URL',
+    savedFrame === rightClickedFrame &&
+      screenshot() === currentFrame &&
+      savedUrl &&
+      !liveUrls.has(savedUrl),
+  );
   // Hold a frame in flight from this connection until its replacement has painted.
   holdFrame = true;
   const previousReads = reads;
@@ -108,6 +156,7 @@ async function probe() {
     'disconnect releases subscription and clears frame',
     removals === removedBeforeDisconnect + 1 && !screenshot(),
   );
+  check('a cleared frame revokes its object URL', liveUrls.size === 0);
   useAppStore.getState().updateInstance(id, { isRunning: false });
   await settle();
   check('disconnected idle card cannot start tasks', !button('taskList.startTasks'));
@@ -173,8 +222,13 @@ async function probe() {
   delaySubscription = true;
   useAppStore.setState({ screenshotFrameRate: '5' });
   await settle();
+  const urlsBeforeUnmount = liveUrls.size;
   render(null);
   await settle();
+  check(
+    'unmounting a Dashboard revokes its object URL',
+    urlsBeforeUnmount === 1 && liveUrls.size === 0,
+  );
   lateSubscribe.resolve();
   await settle();
   const unmountedCount = subscriptions;
@@ -282,6 +336,10 @@ async function probe() {
   useAppStore.setState({ activeInstanceId: id });
   await settle();
   check("a paused tab does not clear another tab's streaming state", leaseIsLive());
+  check(
+    'the screenshot panel keeps only its displayed object URL',
+    liveUrls.size === 1 && screenshot() === currentFrame,
+  );
 }
 
 probe()

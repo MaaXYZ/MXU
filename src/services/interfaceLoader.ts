@@ -362,8 +362,7 @@ function getPlatformFlags(os: string) {
  */
 function getUnsupportedControllerTypes(os: string): Set<ControllerType> {
   const { isWindows, isMacOS, isLinux } = getPlatformFlags(os);
-  // 当前 Rust 绑定尚未提供 IOS 控制器，所有平台均暂不支持。
-  const unsupported = new Set<ControllerType>(['IOS']);
+  const unsupported = new Set<ControllerType>();
   // 非 Windows 系统不支持 Win32 和 Gamepad
   if (!isWindows) {
     unsupported.add('Win32');

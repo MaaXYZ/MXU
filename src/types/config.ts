@@ -38,10 +38,12 @@ export interface SavedDeviceInfo {
   adbDeviceAddress?: string;
   // Win32/MacOS/Gamepad：保存窗口名称
   windowName?: string;
+  deferredWin32Target?: boolean;
   // WlRoots：保存 Wayland socket 路径
   wlrSocketPath?: string;
   // PlayCover：保存地址
   playcoverAddress?: string;
+  iosUdid?: string;
   /** Win32 连接窗口对应的进程可执行文件路径 */
   connectedProgramPath?: string;
 }

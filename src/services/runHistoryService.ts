@@ -9,12 +9,13 @@ import { invoke } from '@tauri-apps/api/core';
 import { isTauri } from '@/utils/paths';
 import { apiDelete, apiGet } from '@/utils/backendApi';
 import { loggers } from '@/utils/logger';
+import type { TaskCallbackResult } from '@/utils/maaCallbackRouting';
 import type { AppState, LogEntry, LogType, TaskRunStatus } from '@/stores/types';
 
 const log = loggers.task;
 
 export type RunHistoryResult = 'succeeded' | 'failed' | 'stopped';
-export type RunHistoryTaskStatus = 'succeeded' | 'failed' | 'running' | 'pending';
+export type RunHistoryTaskStatus = TaskCallbackResult | 'running' | 'pending';
 
 export interface RunHistoryTask {
   maaTaskId: number;
@@ -54,7 +55,7 @@ interface ActiveRun {
   startedAt: Date;
   currentTaskId: number | null;
   taskNames: Map<number, string>;
-  taskStatus: Map<number, 'running' | 'succeeded' | 'failed'>;
+  taskStatus: Map<number, 'running' | TaskCallbackResult>;
   logs: RunHistoryLog[];
   mapping: Record<number, string>;
   statuses: Record<string, TaskRunStatus>;
@@ -91,8 +92,7 @@ function ensureRun(instanceId: string): ActiveRun | null {
 }
 
 function toTaskStatus(status: TaskRunStatus | undefined): RunHistoryTaskStatus {
-  if (status === 'succeeded' || status === 'failed' || status === 'running') return status;
-  return 'pending';
+  return status && status !== 'idle' ? status : 'pending';
 }
 
 function buildRecord(
@@ -126,7 +126,7 @@ function buildRecord(
     });
 
   let result: RunHistoryResult;
-  if (run.stopRequested) {
+  if (run.stopRequested || tasks.some((task) => task.status === 'cancelled')) {
     result = 'stopped';
   } else if (
     tasks.length > 0 &&
@@ -217,13 +217,14 @@ export function initRunHistoryRecorder(store: RecorderStore) {
 export function captureRunLog(instanceId: string, entry: LogEntry) {
   const run = activeRuns.get(instanceId);
   if (!run) return;
+  const taskId = entry.taskId ?? run.currentTaskId;
   run.logs.push({
     id: entry.id,
     timestamp: entry.timestamp.toISOString(),
     type: entry.type,
     message: entry.message,
     ...(entry.html && { html: entry.html }),
-    ...(run.currentTaskId !== null && { taskId: run.currentTaskId }),
+    ...(taskId !== null && { taskId }),
   });
   if (run.logs.length > MAX_LOGS_PER_RUN) run.logs.splice(0, run.logs.length - MAX_LOGS_PER_RUN);
 }
@@ -238,10 +239,14 @@ export function markRunTaskStarted(instanceId: string, maaTaskId: number, name?:
 }
 
 /** 任务结束回调：需在写入"任务完成/失败"日志之后调用 */
-export function markRunTaskFinished(instanceId: string, maaTaskId: number, succeeded: boolean) {
+export function markRunTaskFinished(
+  instanceId: string,
+  maaTaskId: number,
+  result: TaskCallbackResult,
+) {
   const run = activeRuns.get(instanceId);
   if (!run) return;
-  run.taskStatus.set(maaTaskId, succeeded ? 'succeeded' : 'failed');
+  run.taskStatus.set(maaTaskId, result);
   if (run.currentTaskId === maaTaskId) run.currentTaskId = null;
 }
 

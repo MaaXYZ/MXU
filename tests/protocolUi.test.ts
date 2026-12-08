@@ -131,11 +131,19 @@ test('PI UI ignores private fields while retaining standard options and Linux co
       }),
     );
     assert.match(gridHtml, /\*\*Grid\*\*/);
-    for (const value of ['Adb', 'IOS', 'Win32', 'MacOS', 'Linux', 'PlayCover', 'Gamepad']) {
+    for (const value of [
+      'Adb',
+      'IOS',
+      'Win32',
+      'MacOS',
+      'Linux',
+      'PlayCover',
+      'Gamepad',
+      'Custom',
+    ]) {
       assert.equal(isControllerType(value), true);
     }
-    for (const value of ['WlRoots', 'Custom', '', undefined])
-      assert.equal(isControllerType(value), false);
+    for (const value of ['WlRoots', '', undefined]) assert.equal(isControllerType(value), false);
     const linuxConfig = buildLinuxControllerConfig(projectInterface.controller[0], {
       wlrSocketPath: '/run/user/test-wayland',
     });
@@ -154,7 +162,33 @@ test('PI UI ignores private fields while retaining standard options and Linux co
   }
 });
 
-test('PI loader filters unsupported IOS and deprecated controllers on every host platform', async (t) => {
+test('IOS passes the selected UDID and xdb options through controller creation', async () => {
+  const { buildIosControllerConfig } = await import('../src/utils/iosController');
+  const ios = {
+    connection: 'WiFi' as const,
+    screencap: 'ScreenshotService',
+    config: { server_port: 19222, shared_control: false },
+  };
+  const actual = buildIosControllerConfig(
+    { name: 'phone', type: 'IOS', ios, display_raw: true },
+    'selected',
+  );
+  assert.deepEqual(JSON.parse(JSON.stringify(actual)), {
+    type: 'IOS',
+    udid: 'selected',
+    ...ios,
+    display_raw: true,
+  });
+  const defaults = buildIosControllerConfig({ name: 'tablet', type: 'IOS' }, 'usb-device');
+  assert.deepEqual(JSON.parse(JSON.stringify(defaults)), {
+    type: 'IOS',
+    udid: 'usb-device',
+    connection: 'Auto',
+    config: {},
+  });
+});
+
+test('PI loader keeps IOS and filters deprecated controllers on every host platform', async (t) => {
   const server = await createServer({
     server: { middlewareMode: true, hmr: false },
     optimizeDeps: { noDiscovery: true, include: [] },
@@ -189,15 +223,15 @@ test('PI loader filters unsupported IOS and deprecated controllers on every host
       const result = await autoLoadInterface();
       assert.deepEqual(
         result.interface.controller.map((controller: { name: string }) => controller.name),
-        backendOS === 'linux' ? ['adb', 'linux'] : ['adb'],
+        backendOS === 'linux' ? ['adb', 'iphone', 'ipad', 'linux'] : ['adb', 'iphone', 'ipad'],
       );
       const filterLogs = info.mock.calls
         .map((call) => String(call.arguments[0]))
         .filter((message) => message.startsWith('平台过滤:'));
       assert.deepEqual(filterLogs, [
         backendOS === 'linux'
-          ? '平台过滤: 移除了 3 个不支持的控制器 (不支持的类型: IOS, WlRoots)'
-          : '平台过滤: 移除了 4 个不支持的控制器 (不支持的类型: IOS, WlRoots, Linux)',
+          ? '平台过滤: 移除了 1 个不支持的控制器 (不支持的类型: WlRoots)'
+          : '平台过滤: 移除了 2 个不支持的控制器 (不支持的类型: WlRoots, Linux)',
       ]);
     }
     assert.equal(fetch.mock.callCount(), 3);

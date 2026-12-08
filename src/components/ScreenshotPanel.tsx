@@ -21,6 +21,7 @@ import { ContextMenu, useContextMenu, type MenuItem } from './ContextMenu';
 import { getFrameInterval } from './FrameRateSelector';
 import { loggers } from '@/utils/logger';
 import { useIsMobile } from '@/hooks/useIsMobile';
+import { useObjectUrl } from '@/hooks/useObjectUrl';
 import { useScreenshotStream } from '@/hooks/useScreenshotStream';
 
 const log = loggers.ui;
@@ -57,7 +58,8 @@ export function ScreenshotPanel() {
   // 在移动端单列布局中，截图面板始终可见，不受 sidePanelExpanded 影响
   const isPanelVisible = isMobile || sidePanelExpanded;
 
-  const [screenshotUrl, setScreenshotUrl] = useState<string | null>(null);
+  const [screenshot, setScreenshot] = useState<Blob | null>(null);
+  const screenshotUrl = useObjectUrl(screenshot);
   const [captureFailed, setCaptureFailed] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
@@ -84,12 +86,12 @@ export function ScreenshotPanel() {
   );
 
   // 获取最新缓存截图（后端截图循环负责更新缓存，前端无需主动触发 postScreencap）
-  const captureFrame = useCallback(async (): Promise<string | null> => {
+  const captureFrame = useCallback(async (): Promise<Blob | null> => {
     if (!instanceId || !connected) return null;
     const version = connectionVersion.current;
     try {
       const imageData = await withTimeout(maaService.getCachedImage(instanceId), API_TIMEOUT);
-      return version === connectionVersion.current ? imageData || null : null;
+      return version === connectionVersion.current ? imageData : null;
     } catch (err) {
       if (version !== connectionVersion.current) return null;
       log.warn('获取截图失败:', err);
@@ -120,8 +122,8 @@ export function ScreenshotPanel() {
     };
   }, [isFullscreen]);
 
-  const displayFrame = useCallback((frame: string) => {
-    setScreenshotUrl(frame);
+  const displayFrame = useCallback((frame: Blob) => {
+    setScreenshot(frame);
     setCaptureFailed(false);
   }, []);
 
@@ -166,7 +168,7 @@ export function ScreenshotPanel() {
   );
 
   useEffect(() => {
-    setScreenshotUrl(null);
+    setScreenshot(null);
     setCaptureFailed(false);
     return () => {
       connectionVersion.current++;
@@ -196,33 +198,35 @@ export function ScreenshotPanel() {
 
   // 保存截图
   const saveScreenshot = useCallback(async () => {
-    if (!screenshotUrl) return;
+    if (!screenshot) return;
 
+    // 显示用的 URL 会在下一帧撤销，菜单点击时可能已失效，所以单独创建
+    const url = URL.createObjectURL(screenshot);
     try {
-      // 创建下载链接
       const link = document.createElement('a');
-      link.href = screenshotUrl;
+      link.href = url;
       link.download = `screenshot_${Date.now()}.png`;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
     } catch (err) {
       log.warn('保存截图失败:', err);
+    } finally {
+      // WebView 可能在 click 返回后才读取下载 URL
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
-  }, [screenshotUrl]);
+  }, [screenshot]);
 
   // 复制截图到剪贴板
   const copyScreenshot = useCallback(async () => {
-    if (!screenshotUrl) return;
+    if (!screenshot) return;
 
     try {
-      const response = await fetch(screenshotUrl);
-      const blob = await response.blob();
-      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': screenshot })]);
     } catch (err) {
       log.warn('复制截图失败:', err);
     }
-  }, [screenshotUrl]);
+  }, [screenshot]);
 
   // 强制刷新截图
   const forceRefresh = useCallback(async () => {
@@ -231,7 +235,7 @@ export function ScreenshotPanel() {
     try {
       const imageData = await captureFrame();
       if (imageData) {
-        setScreenshotUrl(imageData);
+        setScreenshot(imageData);
         setCaptureFailed(false);
       }
     } catch (err) {
@@ -247,7 +251,7 @@ export function ScreenshotPanel() {
       await maaService.destroyInstance(instanceId);
       useAppStore.getState().setInstanceConnectionStatus(instanceId, 'Disconnected');
       useAppStore.getState().setInstanceResourceLoaded(instanceId, false);
-      setScreenshotUrl(null);
+      setScreenshot(null);
       setIsStreaming(false);
     } catch (err) {
       log.warn('断开连接失败:', err);

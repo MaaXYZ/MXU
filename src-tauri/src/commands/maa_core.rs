@@ -18,6 +18,7 @@ use maa_framework::toolkit::Toolkit;
 use maa_framework::MaaStatus;
 
 use super::callback_lifecycle::CallbackGuard;
+use super::run_completion::TaskOutcome;
 use super::types::{
     AdbDevice, ConnectionStatus, ControllerConfig, GamescopeInstance, MaaState, TaskStatus,
     VersionCheckResult, Win32Window,
@@ -295,6 +296,7 @@ fn build_linux_controller_config(
     screencap_method: u64,
     input_method: u64,
     wlr_socket_path: Option<&str>,
+    weston_socket_path: Option<&str>,
     pw_socket_fd: Option<i32>,
     pw_node_id: Option<u32>,
     uinput_path: Option<&str>,
@@ -307,6 +309,7 @@ fn build_linux_controller_config(
         screencap_method,
         input_method,
         wlr_socket_path: wlr_socket_path.map(str::to_owned),
+        weston_socket_path: weston_socket_path.map(str::to_owned),
         pw_socket_fd,
         pw_node_id,
         uinput_screen_width,
@@ -387,6 +390,20 @@ fn begin_controller_connection(
     Ok(request)
 }
 
+pub(super) fn require_controller_version(minimum: semver::Version) -> Result<(), String> {
+    let _ = maa_framework::sys::loaded_library().ok_or("MAAFW_NOT_INITIALIZED")?;
+    let current = maa_framework::maa_version();
+    if semver::Version::parse(current.trim_start_matches('v')).is_ok_and(|v| v >= minimum) {
+        Ok(())
+    } else {
+        Err(format!("CONTROLLER_MAAFW_VERSION_REQUIRED: v{minimum}"))
+    }
+}
+
+fn supports_win32_rebinding() -> bool {
+    require_controller_version(semver::Version::new(6, 0, 0)).is_ok()
+}
+
 fn publish_controller_connection(
     state: &MaaState,
     instance_id: &str,
@@ -403,6 +420,11 @@ fn publish_controller_connection(
         .ok_or("CONTROLLER_CONNECTION_SUPERSEDED")?;
     if !instance.controller_request.is_current(request) {
         return Err("CONTROLLER_CONNECTION_SUPERSEDED".to_string());
+    }
+    // In v6 BindTarget mutates the HWND of the native controller. Sharing it would
+    // redirect another instance's input and screenshots after either pipeline switches targets.
+    if matches!(config, ControllerConfig::Win32 { .. }) && supports_win32_rebinding() {
+        return Ok(());
     }
     let mut pool = state.controller_pool.lock().map_err(|e| e.to_string())?;
     pool.insert(
@@ -879,6 +901,7 @@ pub fn maa_destroy_instance(
 /// `on_event(message, details)` 用于向客户端推送 Maa 回调事件。
 pub async fn connect_controller_impl(
     state_arc: Arc<MaaState>,
+    app_config: Arc<super::AppConfigState>,
     instance_id: String,
     config: ControllerConfig,
     on_event: Arc<dyn Fn(&str, &str) + Send + Sync + 'static>,
@@ -1005,6 +1028,9 @@ pub async fn connect_controller_impl(
                 keyboard_method,
                 ..
             } => {
+                if *handle == 0 && !supports_win32_rebinding() {
+                    return Err("CONTROLLER_MAAFW_VERSION_REQUIRED: v6.0.0".into());
+                }
                 let hwnd = *handle as *mut std::ffi::c_void;
                 Controller::new_win32(
                     hwnd,
@@ -1025,6 +1051,13 @@ pub async fn connect_controller_impl(
                 input_method,
                 ..
             } => create_macos_controller(*handle, *screencap_method, *input_method)?,
+            ControllerConfig::Ios {
+                udid,
+                connection,
+                screencap,
+                config,
+                ..
+            } => super::ios::create(udid, *connection, screencap.as_deref(), config)?,
             ControllerConfig::PlayCover { address, uuid, .. } => {
                 let uuid_str = uuid.as_deref().unwrap_or("");
                 Controller::new_playcover(address, uuid_str).map_err(|e| e.to_string())?
@@ -1048,11 +1081,20 @@ pub async fn connect_controller_impl(
 
                 Controller::new_gamepad(hwnd, gp_type, screencap).map_err(|e| e.to_string())?
             }
+            ControllerConfig::Custom { name, .. } => {
+                require_controller_version(semver::Version::new(6, 0, 0))?;
+                let (path, options) = super::custom_controller::resolve(&app_config, name)?;
+                // The user selected this installed project. Only its local PI declaration
+                // supplies the bundled library and its settings, including for Web clients.
+                unsafe { Controller::new_custom_from_library(&path, &options) }
+                    .map_err(|e| e.to_string())?
+            }
             ControllerConfig::Linux {
                 screencap_method,
                 input_method,
                 pipewire_source,
                 wlr_socket_path,
+                weston_socket_path,
                 pw_socket_fd,
                 pw_node_id,
                 uinput_path,
@@ -1063,11 +1105,20 @@ pub async fn connect_controller_impl(
                 ..
             } => {
                 ensure_linux_maafw_version()?;
+                if *screencap_method
+                    == maa_framework::common::LinuxScreencapMethod::EXT_IMAGE.bits()
+                    || *screencap_method
+                        == maa_framework::common::LinuxScreencapMethod::WESTON.bits()
+                {
+                    require_controller_version(semver::Version::new(6, 0, 0))?;
+                }
                 let mut pw_fd = *pw_socket_fd;
                 let mut pw_node = *pw_node_id;
 
                 // Portal 截图：在后端打开 ScreenCast 门户，FD 不离开后端进程
-                if pipewire_source.as_deref() == Some("Portal") {
+                if *screencap_method == maa_framework::common::LinuxScreencapMethod::PIPEWIRE.bits()
+                    && pipewire_source.as_deref() == Some("Portal")
+                {
                     let token = {
                         let guard = state_arc
                             .portal_restore_token
@@ -1102,6 +1153,7 @@ pub async fn connect_controller_impl(
                     *screencap_method,
                     *input_method,
                     wlr_socket_path.as_deref(),
+                    weston_socket_path.as_deref(),
                     pw_fd,
                     pw_node,
                     uinput_path.as_deref(),
@@ -1284,6 +1336,7 @@ mod tests {
 #[tauri::command]
 pub async fn maa_connect_controller(
     app: tauri::AppHandle,
+    app_config: State<'_, Arc<super::AppConfigState>>,
     state: State<'_, Arc<MaaState>>,
     instance_id: String,
     config: ControllerConfig,
@@ -1297,6 +1350,7 @@ pub async fn maa_connect_controller(
     let callback_instance_id = instance_id.clone();
     let result = connect_controller_impl(
         state.inner().clone(),
+        app_config.inner().clone(),
         instance_id.clone(),
         config,
         Arc::new(move |msg, detail| emit_callback_event(&app, &callback_instance_id, msg, detail)),
@@ -1554,7 +1608,7 @@ pub fn run_task_impl(
                     if !lifetime.is_active() {
                         return;
                     }
-                    handle_task_callback(
+                    let normalized = handle_task_callback(
                         &maa_state_for_sink,
                         &app_for_sink,
                         &instance_id_for_sink,
@@ -1562,7 +1616,12 @@ pub fn run_task_impl(
                         msg,
                         detail,
                     );
-                    emit_callback_event(&app_for_sink, &instance_id_for_sink, msg, detail);
+                    emit_callback_event(
+                        &app_for_sink,
+                        &instance_id_for_sink,
+                        msg,
+                        normalized.as_deref().unwrap_or(detail),
+                    );
                 })
                 .map_err(|e| e.to_string())?;
 
@@ -1673,6 +1732,10 @@ pub fn maa_get_task_status(
     let instance = instances.get(&instance_id).ok_or("Instance not found")?;
     let tasker = instance.tasker.as_ref().ok_or("Tasker not created")?;
 
+    // Older libraries report a cancelled task as Succeeded in get_task_detail.
+    if instance.task_results.get(&task_id) == Some(&TaskOutcome::Cancelled) {
+        return Ok(TaskStatus::Cancelled);
+    }
     let status = tasker
         .get_task_detail(task_id)
         .map_err(|e| e.to_string())?
@@ -1683,6 +1746,7 @@ pub fn maa_get_task_status(
         MaaStatus::PENDING => TaskStatus::Pending,
         MaaStatus::RUNNING => TaskStatus::Running,
         MaaStatus::SUCCEEDED => TaskStatus::Succeeded,
+        MaaStatus::CANCELLED => TaskStatus::Cancelled,
         _ => TaskStatus::Failed,
     };
 

@@ -47,6 +47,8 @@ function TaskStatusIcon({ status }: { status: RunHistoryTaskStatus }) {
   switch (status) {
     case 'succeeded':
       return <CheckCircle2 className="w-3.5 h-3.5 text-success shrink-0" />;
+    case 'cancelled':
+      return <CircleStop className="w-3.5 h-3.5 text-text-muted shrink-0" />;
     case 'failed':
       return <XCircle className="w-3.5 h-3.5 text-error shrink-0" />;
     case 'running':
