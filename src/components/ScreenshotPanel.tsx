@@ -212,7 +212,8 @@ export function ScreenshotPanel() {
     } catch (err) {
       log.warn('保存截图失败:', err);
     } finally {
-      URL.revokeObjectURL(url);
+      // WebView 可能在 click 返回后才读取下载 URL
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
   }, [screenshot]);
 

@@ -528,7 +528,8 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
     } catch {
       // 静默处理
     } finally {
-      URL.revokeObjectURL(url);
+      // WebView 可能在 click 返回后才读取下载 URL
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
   }, [screenshot, instanceName]);
 

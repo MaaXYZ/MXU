@@ -111,25 +111,37 @@ async function probe() {
     button('taskList.stopTasks') && screenshot() === pixel,
   );
   const readsBeforeStreaming = reads;
+  currentFrame = pixel + '#streamed';
   await settle(1000);
   check(
     'replaced Dashboard frames revoke their object URLs',
-    reads > readsBeforeStreaming + 2 && liveUrls.size === 1 && screenshot() === pixel,
+    reads > readsBeforeStreaming + 2 && liveUrls.size === 1 && screenshot() === currentFrame,
   );
   const anchorClick = HTMLAnchorElement.prototype.click;
-  let savedUrlLive = null;
+  let savedUrl = null;
+  let savedFrame = null;
   HTMLAnchorElement.prototype.click = function () {
-    savedUrlLive = liveUrls.has(this.href);
+    savedUrl = this.href;
+    savedFrame = liveUrls.get(this.href);
   };
+  const rightClickedFrame = screenshot();
   document
     .querySelector('img[alt="Screenshot"]')
     .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+  currentFrame = pixel + '#after-menu';
   await settle(1000);
   [...document.querySelectorAll('button')]
     .find((el) => el.textContent.includes(i18n.t('contextMenu.saveScreenshot')))
     ?.click();
   HTMLAnchorElement.prototype.click = anchorClick;
-  check('saving after newer frames arrive uses a live object URL', savedUrlLive === true);
+  await settle(1100);
+  check(
+    'saving after newer frames arrive saves the right-clicked frame and later revokes its URL',
+    savedFrame === rightClickedFrame &&
+      screenshot() === currentFrame &&
+      savedUrl &&
+      !liveUrls.has(savedUrl),
+  );
   // Hold a frame in flight from this connection until its replacement has painted.
   holdFrame = true;
   const previousReads = reads;
@@ -324,7 +336,10 @@ async function probe() {
   useAppStore.setState({ activeInstanceId: id });
   await settle();
   check("a paused tab does not clear another tab's streaming state", leaseIsLive());
-  check('the screenshot panel keeps only its displayed object URL', liveUrls.size === 1);
+  check(
+    'the screenshot panel keeps only its displayed object URL',
+    liveUrls.size === 1 && screenshot() === currentFrame,
+  );
 }
 
 probe()
