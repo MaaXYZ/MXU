@@ -89,27 +89,28 @@ export function controllerErrorMessage(error: unknown): string {
   return localized instanceof Error ? localized.message : String(localized);
 }
 
+function pngDataUrlToBlob(dataUrl: string): Blob {
+  const binary = atob(dataUrl.slice(dataUrl.indexOf(',') + 1));
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: 'image/png' });
+}
+
 /**
- * 从后端获取最新缓存截图，转换为 base64 data URL（浏览器专用）
+ * 从后端获取最新缓存截图（浏览器专用）
  *
  * 后端截图循环（ScreenshotService）负责驱动 post_screencap，此处仅读取缓存。
  */
-async function fetchScreenshotDataUrl(instanceId: string): Promise<string> {
+async function fetchScreenshot(instanceId: string): Promise<Blob | null> {
   const resp = await fetch(`${getApiBase()}/maa/instances/${instanceId}/screenshot`);
-  if (!resp.ok) return '';
+  if (!resp.ok) return null;
   const ct = resp.headers.get('content-type') ?? '';
-  if (ct.includes('image/')) {
-    const blob = await resp.blob();
-    return new Promise<string>((resolve) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(reader.result as string);
-      reader.onerror = () => resolve('');
-      reader.readAsDataURL(blob);
-    });
-  }
+  if (ct.includes('image/')) return resp.blob();
   // fallback: JSON { dataUrl: string }
   const json = (await resp.json()) as { dataUrl?: string };
-  return json.dataUrl ?? '';
+  return json.dataUrl ? pngDataUrlToBlob(json.dataUrl) : null;
 }
 
 async function syncMaaVersionToStore(version: string): Promise<void> {
@@ -666,14 +667,14 @@ export const maaService = {
   /**
    * 获取缓存的截图
    * @param instanceId 实例 ID
-   * @returns base64 编码的图像 data URL
+   * @returns PNG 图像，显示时用 useObjectUrl 转成 URL
    */
-  async getCachedImage(instanceId: string): Promise<string> {
+  async getCachedImage(instanceId: string): Promise<Blob | null> {
     if (!isTauri()) {
       // 浏览器模式：后端截图循环已在运行，直接读取最新缓存
-      return fetchScreenshotDataUrl(instanceId).catch(() => '');
+      return fetchScreenshot(instanceId).catch(() => null);
     }
-    return await invoke<string>('maa_get_cached_image', { instanceId });
+    return pngDataUrlToBlob(await invoke<string>('maa_get_cached_image', { instanceId }));
   },
 
   /**

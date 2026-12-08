@@ -39,6 +39,7 @@ import { getLinuxDeviceName } from '@/utils/controller';
 import { getInterfaceLangKey } from '@/i18n';
 import { getMxuSpecialTask } from '@/types/specialTasks';
 import { isTaskCompatible } from '@/stores/helpers';
+import { useObjectUrl } from '@/hooks/useObjectUrl';
 import { useScreenshotStream } from '@/hooks/useScreenshotStream';
 import { isPretaskName, getPretaskItem, buildPretaskArgs, buildPretaskDef } from '@/types/pretasks';
 import { startGlobalCallbackListener } from '@/components/connection/callbackCache';
@@ -95,7 +96,8 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
 
   const { state: menuState, show: showMenu, hide: hideMenu } = useContextMenu();
 
-  const [screenshotUrl, setScreenshotUrl] = useState<string | null>(null);
+  const [screenshot, setScreenshot] = useState<Blob | null>(null);
+  const screenshotUrl = useObjectUrl(screenshot);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isStarting, setIsStarting] = useState(false);
   const [isStopping, setIsStopping] = useState(false);
@@ -457,12 +459,12 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
   );
 
   // 获取最新缓存截图（后端截图循环负责更新缓存，前端无需主动触发 postScreencap）
-  const captureFrame = useCallback(async (): Promise<string | null> => {
+  const captureFrame = useCallback(async (): Promise<Blob | null> => {
     if (!isConnected) return null;
     const version = connectionVersion.current;
     try {
       const imageData = await maaService.getCachedImage(instanceId);
-      return version === connectionVersion.current ? imageData || null : null;
+      return version === connectionVersion.current ? imageData : null;
     } catch {
       return null;
     }
@@ -471,7 +473,7 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
   // A new connection starts live view. A pause lasts until the next connection.
   useEffect(() => {
     setInstanceScreenshotStreaming(instanceId, isConnected);
-    if (!isConnected) setScreenshotUrl(null);
+    if (!isConnected) setScreenshot(null);
     return () => {
       connectionVersion.current++;
     };
@@ -482,7 +484,7 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
     isConnected && isStreaming,
     getFrameInterval(screenshotFrameRate),
     captureFrame,
-    setScreenshotUrl,
+    setScreenshot,
   );
 
   // 全屏模式切换
@@ -513,30 +515,32 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
 
   // 保存截图
   const saveScreenshot = useCallback(async () => {
-    if (!screenshotUrl) return;
+    if (!screenshot) return;
+    // 显示用的 URL 会在下一帧撤销，菜单点击时可能已失效，所以单独创建
+    const url = URL.createObjectURL(screenshot);
     try {
       const link = document.createElement('a');
-      link.href = screenshotUrl;
+      link.href = url;
       link.download = `screenshot_${instanceName}_${Date.now()}.png`;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
     } catch {
       // 静默处理
+    } finally {
+      URL.revokeObjectURL(url);
     }
-  }, [screenshotUrl, instanceName]);
+  }, [screenshot, instanceName]);
 
   // 复制截图到剪贴板
   const copyScreenshot = useCallback(async () => {
-    if (!screenshotUrl) return;
+    if (!screenshot) return;
     try {
-      const response = await fetch(screenshotUrl);
-      const blob = await response.blob();
-      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': screenshot })]);
     } catch (err) {
       log.warn('复制截图失败:', err);
     }
-  }, [screenshotUrl]);
+  }, [screenshot]);
 
   // 断开连接
   const disconnect = useCallback(async () => {
@@ -544,7 +548,7 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
       await maaService.destroyInstance(instanceId);
       setInstanceConnectionStatus(instanceId, 'Disconnected');
       useAppStore.getState().setInstanceResourceLoaded(instanceId, false);
-      setScreenshotUrl(null);
+      setScreenshot(null);
     } catch {
       // 静默处理
     }
@@ -554,7 +558,7 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
   const forceRefresh = useCallback(async () => {
     const imageData = await captureFrame();
     if (imageData) {
-      setScreenshotUrl(imageData);
+      setScreenshot(imageData);
     }
   }, [captureFrame]);
 

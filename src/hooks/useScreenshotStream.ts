@@ -10,8 +10,8 @@ export function useScreenshotStream(
   instanceId: string,
   enabled: boolean,
   intervalMs: number,
-  captureFrame: () => Promise<string | null>,
-  onFrame: (frame: string) => void,
+  captureFrame: () => Promise<Blob | null>,
+  onFrame: (frame: Blob) => void,
   onError?: (error: unknown, consecutiveFailures: number) => void,
 ) {
   useEffect(() => {
