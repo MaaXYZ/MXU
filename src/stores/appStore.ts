@@ -82,6 +82,7 @@ import {
 } from './helpers';
 import { captureRunLog } from '@/services/runHistoryService';
 import { cacheTaskEnabledForController } from '@/utils/taskControllerCache';
+import { TaskViewStateSync } from '@/utils/taskViewStateSync';
 import { isPresetCompatible } from '@/utils/presetCompatibility';
 import { setLogSecretProvider, redactLogText } from '@/utils/logSecrets';
 // 从独立模块导入类型和辅助函数
@@ -228,6 +229,9 @@ export type {
 
 // 最近关闭列表最大条目数
 const MAX_RECENTLY_CLOSED = 30;
+
+// 任务折叠状态：本端视图与写回共享配置的值分开管理，见 TaskViewStateSync
+const taskViewSync = new TaskViewStateSync();
 
 export const useAppStore = create<AppState>()(
   subscribeWithSelector((set, get) => ({
@@ -895,7 +899,8 @@ export const useAppStore = create<AppState>()(
         ),
       })),
 
-    toggleTaskExpanded: (instanceId, taskId) =>
+    toggleTaskExpanded: (instanceId, taskId) => {
+      taskViewSync.markChanged(taskId);
       set((state) => ({
         instances: state.instances.map((i) =>
           i.id === instanceId
@@ -907,9 +912,11 @@ export const useAppStore = create<AppState>()(
               }
             : i,
         ),
-      })),
+      }));
+    },
 
-    toggleOptionCollapsed: (instanceId, taskId, optionKey) =>
+    toggleOptionCollapsed: (instanceId, taskId, optionKey) => {
+      taskViewSync.markChanged(taskId);
       set((state) => ({
         instances: state.instances.map((i) =>
           i.id === instanceId
@@ -929,11 +936,13 @@ export const useAppStore = create<AppState>()(
               }
             : i,
         ),
-      })),
+      }));
+    },
 
     // 显式设置折叠状态：顶层分组缺省折叠（不落库），
     // 若沿用 toggle 语义，首次点击会因「缺省值未存储」而算反。
-    setOptionCollapsed: (instanceId, taskId, optionKey, collapsed) =>
+    setOptionCollapsed: (instanceId, taskId, optionKey, collapsed) => {
+      taskViewSync.markChanged(taskId);
       set((state) => ({
         instances: state.instances.map((i) =>
           i.id === instanceId
@@ -953,7 +962,8 @@ export const useAppStore = create<AppState>()(
               }
             : i,
         ),
-      })),
+      }));
+    },
 
     setTaskOptionValue: (instanceId, taskId, optionKey, value) => {
       const pi = get().projectInterface;
@@ -1075,7 +1085,10 @@ export const useAppStore = create<AppState>()(
         };
       }),
 
-    collapseAllTasks: (instanceId, expanded) =>
+    collapseAllTasks: (instanceId, expanded) => {
+      get()
+        .instances.find((i) => i.id === instanceId)
+        ?.selectedTasks.forEach((t) => taskViewSync.markChanged(t.id));
       set((state) => ({
         instances: state.instances.map((i) =>
           i.id === instanceId
@@ -1085,7 +1098,8 @@ export const useAppStore = create<AppState>()(
               }
             : i,
         ),
-      })),
+      }));
+    },
 
     renameTask: (instanceId, taskId, newName) =>
       set((state) => ({
@@ -1345,7 +1359,9 @@ export const useAppStore = create<AppState>()(
 
       // 折叠状态本地优先：其他客户端修改配置触发 importConfig 时沿用内存中的值，
       // 只有冷启动（内存为空）才回落到配置里持久化的值，避免别的端把当前正在看的面板收起来。
+      // 写回配置时仍沿用快照中的值（见 taskViewSync），否则视图不同的客户端会互相覆盖。
       // 运行状态则纯属本地，不随配置同步。
+      taskViewSync.adopt(config.instances.flatMap((inst) => inst.tasks));
       const prevRunningByInstance = new Map<string, boolean>();
       const prevExpandedByTask = new Map<string, boolean>();
       const prevCollapsedByTask = new Map<string, Record<string, boolean> | undefined>();
@@ -2602,8 +2618,10 @@ function generateConfig(): MxuConfig {
             t.enabled,
           ),
           optionValues: t.optionValues,
-          expanded: t.expanded,
-          collapsedOptions: t.collapsedOptions,
+          ...taskViewSync.resolve(t.id, {
+            expanded: t.expanded,
+            collapsedOptions: t.collapsedOptions,
+          }),
         })),
       ),
       schedulePolicies: inst.schedulePolicies,
