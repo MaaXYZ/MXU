@@ -2,7 +2,7 @@
 
 **MXU** 是一个基于 [MaaFramework PI V2](https://github.com/MaaXYZ/MaaFramework/blob/main/docs/zh_cn/3.3-ProjectInterfaceV2%E5%8D%8F%E8%AE%AE.md) 协议的通用 GUI 客户端，使用 Tauri + React + TypeScript 构建。
 
-MXU 读取项目的 `interface.json`（`interface_version: 2`），按项目声明加载任务、控制器、资源和翻译，为 MaaFramework 生态中的自动化项目提供图形界面。
+它可以解析任何符合 PI V2 标准的 `interface.json` 文件，为 MaaFramework 生态中的自动化项目提供开箱即用的图形界面。
 
 ## ✨ 特性
 
@@ -12,49 +12,42 @@ MXU 读取项目的 `interface.json`（`interface_version: 2`），按项目声�
 
 - 📋 **任务管理** - 可视化配置任务列表，支持拖拽排序
 - 🔧 **多实例支持** - 同时管理多个独立运行的实例（标签页多开）
-- 🎮 **多控制器类型** - 支持 `Adb`、`IOS`、`Win32`、`MacOS`、`Linux`、`PlayCover`、`Gamepad`、`Custom`，可用类型取决于主机系统和 MaaFramework 版本
+- 🎮 **多控制器类型** - 支持 Adb、Win32、MacOS、Linux、PlayCover、Gamepad、IOS、Custom（IOS 和 Custom 分别需要 MaaFramework `v5.16.0` 和 `v6.0.0` 或更新版本）
 - 🌍 **国际化** - 界面内置多种语言，自动加载 `interface.json` 中的翻译
-- 🎨 **明暗主题** - 支持浅色、深色和跟随系统
+- 🎨 **明暗主题** - 支持 Light/Dark 主题切换
 - 📱 **实时截图** - 显示设备实时画面，可自定义帧率
-- 📝 **运行日志与历史** - 查看任务执行日志、Agent 输出和各实例的运行历史
+- 📝 **运行日志** - 查看任务执行日志和 Agent 输出
 - ⏰ **定时任务** - 支持配置定时执行策略
-- 🔄 **自动更新** - 桌面端通过 MirrorChyan 检查项目更新，可根据项目配置从 MirrorChyan 或 GitHub 下载
+- 🔄 **自动更新** - 支持 MirrorChyan 和 GitHub 自动下载更新
 - 🤖 **Agent 支持** - 支持 MaaAgentClient 实现自定义识别器和动作
-- 🌐 **Web UI（测试版）** - 用浏览器查看和操作正在运行的 MXU 实例，支持本机和可选的局域网访问
 
 ## 🚀 快速开始
 
-### 下载与部署
+### 依赖文件
 
-从 [MXU Releases](https://github.com/MaaXYZ/MXU/releases) 下载与操作系统和 CPU 架构匹配的压缩包（`x86_64` 或 `aarch64`，Apple 芯片选 `aarch64`）。发布包不包含 MaaFramework 运行库或项目资源。
+[MXU Releases](https://github.com/MistEO/MXU/releases) 中提供了 Windows/Linux 单可执行文件和 macOS 应用包（`mxu.app`），您需要配置以下依赖：
 
-| 平台    | 发布包               | 启动方式       |
-| ------- | -------------------- | -------------- |
-| Windows | `MXU-win-*.zip`      | `mxu.exe`      |
-| Linux   | `MXU-linux-*.tar.gz` | `./mxu`        |
-| macOS   | `MXU-macos-*.tar.gz` | 双击 `mxu.app` |
+- [MaaFramework](https://github.com/MaaXYZ/MaaFramework/releases) 运行库 ( >= `v5.12.1` ) ，将压缩包中的 `bin` 文件夹内容解压到 `maafw` 文件夹中
+- [interface.json](https://github.com/MaaXYZ/MaaFramework/blob/main/sample/interface.json) 及相关资源文件，请参考 [PI 协议文档](https://github.com/MaaXYZ/MaaFramework/blob/main/docs/zh_cn/3.3-ProjectInterfaceV2%E5%8D%8F%E8%AE%AE.md) 编写
 
-Windows 依赖 WebView2，系统运行时不可用时 MXU 会尝试下载独立运行时。Linux 需要发行版提供的 WebKitGTK 4.1 运行库。
-
-1. 从 [MaaFramework Releases](https://github.com/MaaXYZ/MaaFramework/releases) 下载同平台、同架构的运行库，将同一压缩包中 `bin/` 的**全部内容**复制到项目的 `maafw/`，不要保留一层 `bin/`。基础版本要求是 `v5.12.1`，但个别控制器的最低要求更高，例如 `IOS` 需要 `v5.16.0`，`Custom` 需要 `v6.0.0`。
-2. 把项目的 `interface.json` 和它引用的文件放到项目目录，保持相对路径不变。编写项目时可以参考 MaaFramework 的 [`interface.json` 示例](https://github.com/MaaXYZ/MaaFramework/blob/main/sample/interface.json)。
-
-准备好后，目录结构如下（启动文件按平台三选一，资源目录名以项目配置为准）。
+目录结构如下
 
 ```text
 your-project/
-├── mxu.exe (Windows) / mxu (Linux) / mxu.app (macOS)
+├── mxu.exe (Windows) / mxu (Linux)
+├── mxu.app (macOS)
 ├── maafw/
-│   ├── MaaFramework.dll / libMaaFramework.so / libMaaFramework.dylib
-│   └── … 同一 SDK 中 bin/ 的其他文件
+│   ├── MaaFramework.dll (Windows)
+│   ├── MaaToolkit.dll
+│   └── ... 其他依赖库
 ├── interface.json
 └── resource/
 ```
 
-> [!IMPORTANT]
-> macOS 独立部署时，请将 `mxu.app` 与 `interface.json`、`maafw/` 和项目资源放在同一目录，不要只把应用包移到“应用程序”目录。若把 MXU 嵌入其他 `.app`，请参考 [macOS 宿主应用部署](https://github.com/MaaXYZ/MXU/blob/main/docs/macos-deployment.md)。应用内更新不会覆盖 `.app` 包内文件。
+随后运行 `mxu.exe`（Windows）、`./mxu`（Linux）或双击 `mxu.app`（macOS）即可！~
 
-项目要启用自动更新检查，需在 `interface.json` 中设置 `mirrorchyan_rid` 和 `version`。要使用 GitHub 作为备用下载源，还需设置 `github`。
+> [!IMPORTANT]
+> macOS 请将 `mxu.app` 放在项目目录中，与 `interface.json`、`maafw` 和 `resource` 并列，而不要单独移动到“应用程序”目录。`mxu.app` 需要保持这个目录结构才能找到项目资源；如果使用多个项目，请为每个项目目录各放一份。
 
 ### 命令行参数
 
@@ -65,29 +58,29 @@ MXU 支持以下启动参数：
 | `-h` / `--help`                       | 显示帮助信息           | 输出 MXU 当前支持的命令行参数说明并退出，不启动图形界面。                                                                                                   |
 | `--autostart`                         | 标记为“开机自启动”启动 | 进入开机自启动模式，并触发自动执行逻辑。该参数主要由 MXU 创建的系统自启动任务自动传入，通常无需手动设置。                                                   |
 | `-i <实例名>` / `--instance <实例名>` | 指定要自动启动的实例   | 仅在 `--autostart` 模式下生效。若指定的实例名存在，则优先使用该实例，而不是设置中配置的默认自动执行实例。也支持 `-i=<实例名>`、`--instance=<实例名>` 写法。 |
-| `-q` / `--quit-after-run`             | 自动执行完成后退出程序 | 仅当本次启动实际触发了自动执行时生效。也适用于已启用“手动启动时也自动执行”的手动启动。                                                                      |
+| `-q` / `--quit-after-run`             | 自动执行完成后退出程序 | 当本次启动实际触发了自动执行后，等待任务结束并自动关闭 MXU，适合配合自启动场景做“一次性后台执行”。                                                          |
 
-Windows PowerShell 示例
+示例：
 
-```powershell
+```bash
 # 查看命令行帮助
-.\mxu.exe --help
+mxu.exe --help
 
-# 以开机自启动模式运行指定实例，自动执行结束后退出
-.\mxu.exe --autostart --instance "日常任务" --quit-after-run
+# macOS 命令行启动时直接调用应用包内的可执行文件
+./mxu.app/Contents/MacOS/mxu --help
+
+# 使用系统自启动模式，并指定自动执行的实例名
+mxu.exe --autostart --instance "日常任务"
+
+# 自动执行完成后自动退出
+mxu.exe --autostart -i "日常任务" --quit-after-run
 ```
-
-Linux 可用 `./mxu --help`。macOS 从命令行传入参数时，直接调用应用包内的可执行文件，例如 `./mxu.app/Contents/MacOS/mxu --help`。
-
-### Web UI（测试版）
-
-保持 MXU 桌面端运行后，可以在同一台机器的浏览器打开 `http://127.0.0.1:12701`。如果端口已被占用或手动修改过，以桌面端 **设置 → Web 服务** 显示的地址为准。
-
-如需从其他设备访问，在该设置页打开“允许局域网访问”，重启 MXU 后使用显示的局域网地址。Web UI 没有登录验证，请只在可信局域网内开启访问。检查更新仍需在桌面端操作。
 
 ### 用户文件
 
-用户配置保存在 `config/`，调试日志保存在 `debug/`。Windows 和 Linux 上这两个目录位于可执行文件旁，macOS 上位于 `~/Library/Application Support/MXU/` 下。可在桌面端的 **设置 → 调试** 直接打开。
+用户配置保存在 `config` 文件夹中，调试日志保存在 `debug` 文件夹中。亦可在 设置 - 调试 中直接打开文件夹。
+
+macOS 上，这两个目录位于 `~/Library/Application Support/MXU/` 下。
 
 ## 📖 开发调试
 
@@ -108,16 +101,37 @@ _说白了就是：怎么写、合什么，主要看维护者顺不顺眼、普�
 
 ### 安装依赖
 
-- **Node.js** 使用 Vite 7 支持的版本，即 `20.19.0` 及以上的 20.x，或 `22.12.0` 及以上版本。
-- **pnpm** 使用 [`package.json`](https://github.com/MaaXYZ/MXU/blob/main/package.json) 中 `packageManager` 指定的版本。可以用 Corepack，也可以通过 npm 安装对应版本。
-- **Rust** 使用 [rustup](https://rustup.rs/) 安装 stable 工具链，与 CI 一致。
-
-按 [Tauri 2 平台依赖](https://v2.tauri.app/start/prerequisites/) 安装 Windows 的 C++ 构建工具和 WebView2、macOS 的 Xcode 命令行工具或 Linux 的系统依赖。Ubuntu 上可参考 [构建工作流](https://github.com/MaaXYZ/MXU/blob/main/.github/workflows/build.yml) 中的 Linux 依赖安装步骤。
-
-在仓库根目录安装项目依赖。
+**Node.js** (20.x >= 20.19.0，或 >= 22.12.0)
 
 ```bash
-pnpm install --frozen-lockfile
+# macOS (Homebrew)
+brew install node
+
+# Windows (winget)
+winget install OpenJS.NodeJS
+```
+
+**pnpm**（版本以 `package.json` 的 `packageManager` 为准）
+
+```bash
+npm install -g pnpm@10.28.0
+```
+
+**Rust**（stable 工具链）
+
+```bash
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+source $HOME/.cargo/env
+```
+
+<!-- markdownlint-disable MD036 -->
+
+**项目依赖**
+
+<!-- markdownlint-enable MD036 -->
+
+```bash
+pnpm install
 ```
 
 ### 开发调试
@@ -126,26 +140,15 @@ pnpm install --frozen-lockfile
 pnpm tauri dev
 ```
 
-启动前端开发服务器和 Tauri 桌面应用，支持热重载。需要加载实际项目时，将 `interface.json`、资源和 `maafw/` 按快速开始中的目录结构放到调试可执行文件旁，默认是 `src-tauri/target/debug/`。
-
-### 本地检查
-
-```bash
-pnpm test
-pnpm format:check
-```
+启动前端开发服务器和 Tauri 桌面应用，支持热重载。
 
 ### 生产构建
 
 ```bash
-# Windows / Linux
-pnpm tauri build --no-bundle
-
-# macOS 应用包
-pnpm tauri build --bundles app
+pnpm tauri build
 ```
 
-默认构建产物位于 `src-tauri/target/release/`，macOS 应用包位于 `src-tauri/target/release/bundle/macos/mxu.app`。若使用 `--target <目标三元组>`，对应产物位于 `src-tauri/target/<目标三元组>/release/` 下。
+构建产物位于 `src-tauri/target/release/` 目录。macOS 使用 `pnpm tauri build --bundles app` 生成应用包，位于 `src-tauri/target/release/bundle/macos/mxu.app`。
 
 ## 🤝 相关项目
 
@@ -159,7 +162,7 @@ pnpm tauri build --bundles app
 
 感谢以下开发者对 MXU 作出的贡献：
 
-[![贡献者](https://contrib.rocks/image?repo=MaaXYZ/MXU&max=1000)](https://github.com/MaaXYZ/MXU/graphs/contributors)
+[![贡献者](https://contrib.rocks/image?repo=MistEO/MXU&max=1000)](https://github.com/MistEO/MXU/graphs/contributors)
 
 ## ☕ 赞助
 
