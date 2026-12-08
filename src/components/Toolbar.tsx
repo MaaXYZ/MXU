@@ -40,12 +40,14 @@ import { normalizeAgentConfigs } from '@/types/interface';
 import {
   buildDesktopWindowControllerConfig,
   buildLinuxControllerConfig,
+  buildCustomControllerConfig,
   getDesktopWindowFilters,
   findMatchingAdbDevice,
   getLinuxDeviceName,
   getLinuxDiscoveryNeeds,
   isDesktopWindowControllerType,
 } from '@/utils/controller';
+import { buildIosControllerConfig } from '@/utils/iosController';
 import { buildPlayCoverControllerConfig } from '@/utils/playCoverController';
 import { SchedulePanel } from './SchedulePanel';
 import type {
@@ -454,6 +456,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
         (savedDevice.adbDeviceName ||
           savedDevice.windowName ||
           savedDevice.wlrSocketPath ||
+          savedDevice.iosUdid ||
           savedDevice.playcoverAddress),
       );
       if (!controller) {
@@ -612,7 +615,10 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
             }
 
             // 所有前置程序执行完毕后，等待设备/窗口就绪再连接
-            const shouldWaitAfterPreActions = preActionExecuted && !!controller;
+            const shouldWaitAfterPreActions =
+              preActionExecuted &&
+              !!controller &&
+              !(controller.type === 'Win32' && savedDevice?.deferredWin32Target);
             if (shouldWaitAfterPreActions && controller) {
               const controllerType = controller.type;
               const isWindowType = isDesktopWindowControllerType(controllerType);
@@ -777,7 +783,22 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
           let deviceName = '';
           let targetType: 'device' | 'window' = 'device';
 
-          if (canUseSavedDevice && savedDevice && controllerType) {
+          if (controller?.type === 'IOS') {
+            const udid =
+              controller.ios?.udid ||
+              savedDevice?.iosUdid ||
+              (await maaService.findIosDevices(controller.ios))[0]?.udid;
+            if (!udid) return failStart(t('taskList.autoConnect.noDeviceFound'));
+            config = buildIosControllerConfig(controller, udid);
+            deviceName = udid;
+          } else if (controller?.type === 'Win32' && savedDevice?.deferredWin32Target) {
+            config = buildDesktopWindowControllerConfig(controller, 0);
+            deviceName = t('controller.deferredWindow');
+            targetType = 'window';
+          } else if (controller?.type === 'Custom') {
+            config = buildCustomControllerConfig(controller);
+            deviceName = controller.name;
+          } else if (canUseSavedDevice && savedDevice && controllerType) {
             // 有保存的设备配置，地址优先匹配，兼容旧配置按名称匹配
             log.info(`实例 ${targetInstance.name}: 自动连接已保存的设备...`);
             onPhaseChange?.('searching');
@@ -934,6 +955,8 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
             // Only this globally unique action ID can complete this connection.
             connectResult = (await waitForCtrlResult(ctrlId)) === 'succeeded';
             if (connectResult) {
+              if (config.type === 'IOS')
+                useAppStore.getState().setInstanceSavedDevice(targetId, { iosUdid: config.udid });
               setInstanceConnectionStatus(targetId, 'Connected');
             }
           }

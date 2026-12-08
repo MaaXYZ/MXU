@@ -15,6 +15,7 @@ import type {
   ControllerTelemetryInfo,
   InstanceRuntimeInfo,
 } from '@/types/maa';
+import type { IOSConfig } from '@/types/interface';
 import { loggers } from '@/utils/logger';
 import { redactSecretsInText } from '@/utils/passwordOptionValues';
 import { localizeTaskError } from '@/utils/taskErrors';
@@ -45,6 +46,23 @@ export function localizeControllerError(error: unknown): unknown {
     if (message.includes(code)) return new Error(i18n.t(`pi.${code}`));
   }
 
+  const controllerErrors = {
+    MAAFW_NOT_INITIALIZED: 'maa.notInitialized',
+    CUSTOM_CONTROLLER_NOT_DECLARED: 'controller.customControllerNotDeclared',
+    CUSTOM_CONTROLLER_CONFIG_INVALID: 'controller.customConfigInvalid',
+    CUSTOM_CONTROLLER_LIBRARY_INVALID: 'controller.customLibraryInvalid',
+    IOS_CAPTURE_METHOD_INVALID: 'controller.iosCaptureMethodInvalid',
+    IOS_TOOLKIT_REQUIRED: 'controller.iosToolkitRequired',
+  } as const;
+  for (const [code, key] of Object.entries(controllerErrors)) {
+    if (message.includes(code)) return new Error(i18n.t(key));
+  }
+
+  const versionRequired = message.match(/CONTROLLER_MAAFW_VERSION_REQUIRED: (v[0-9.]+)/);
+  if (versionRequired)
+    return new Error(
+      i18n.t('controller.frameworkVersionRequired', { version: versionRequired[1] }),
+    );
   if (message.includes('MACOS_PERMISSIONS_REQUIRED')) {
     return new Error(i18n.t('controller.macosPermissionsRequired'));
   }
@@ -115,6 +133,9 @@ export interface MaaCallbackEvent {
 
 /** 回调消息详情（通用字段） */
 export interface MaaCallbackDetails {
+  status?: number;
+  errors?: unknown;
+  reason?: string;
   res_id?: number;
   ctrl_id?: number;
   task_id?: number;
@@ -244,6 +265,17 @@ export const maaService = {
     );
     log.info('版本检查结果:', result);
     return result;
+  },
+
+  async findIosDevices(ios?: IOSConfig): Promise<{ udid: string; name: string }[]> {
+    const options = {
+      connection: ios?.connection ?? 'Auto',
+      server_port: ios?.config?.server_port,
+    };
+    if (isTauri()) return invoke('maa_find_ios_devices', { options });
+    const params = new URLSearchParams({ connection: options.connection });
+    if (options.server_port !== undefined) params.set('server_port', String(options.server_port));
+    return apiGet('/maa/ios-devices?' + params);
   },
 
   /**
@@ -780,7 +812,7 @@ export const maaService = {
    * 常见消息类型：
    * - Resource.Loading.Starting/Succeeded/Failed - 资源加载状态，details 包含 res_id
    * - Controller.Action.Starting/Succeeded/Failed - 控制器动作状态，details 包含 ctrl_id
-   * - Tasker.Task.Starting/Succeeded/Failed - 任务执行状态，details 包含 task_id
+   * - Tasker.Task.Starting/Succeeded/Failed/Cancelled - 任务执行状态，details 包含 task_id
    * - Node.Recognition.Starting/Succeeded/Failed - 节点识别状态
    * - Node.Action.Starting/Succeeded/Failed - 节点动作状态
    */

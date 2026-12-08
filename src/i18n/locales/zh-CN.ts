@@ -323,6 +323,7 @@ export default {
       pending: '等待中',
       running: '执行中',
       succeeded: '已完成',
+      cancelled: '已取消',
       failed: '执行失败',
     },
     // 任务兼容性
@@ -458,6 +459,14 @@ export default {
     connect: '连接',
     disconnect: '断开连接',
     selectDevice: '请选择设备',
+    frameworkVersionRequired: '此连接需要 MaaFramework {{version}} 或更高版本',
+    deferredWindowDescription: '用 StartApp 启动程序，再用 BindTarget 选择窗口。',
+    customControllerNotDeclared: '当前项目未声明所选的自定义控制器。',
+    customConfigInvalid: '请检查 interface.json 中自定义控制器的 library 和 config 字段。',
+    customLibraryInvalid: '自定义控制器动态库必须是项目目录中可读取的文件。',
+    iosCaptureMethodInvalid: 'iOS 截图方式支持 Stream 和 ScreenshotService，可用 | 或逗号组合。',
+    iosToolkitRequired: '请在 MaaFramework 运行库目录安装 MaaToolkit，以发现 iOS 设备。',
+    deferredWindow: '任务运行时再绑定窗口',
     selectWindow: '请选择窗口',
     noDevices: '未找到设备',
     noWindows: '未找到窗口',
@@ -563,6 +572,7 @@ export default {
       // 任务消息
       taskStarting: '任务开始: {{name}}',
       taskSucceeded: '任务完成: {{name}}',
+      taskCancelled: '任务已取消: {{name}}',
       taskFailed: '任务失败: {{name}}',
       stopTask: '停止任务',
       // 定时任务消息

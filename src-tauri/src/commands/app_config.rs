@@ -148,10 +148,16 @@ impl AppConfigState {
         // 加载翻译文件
         let translations = load_translations(&interface, exe_dir);
 
-        *self.project_interface.lock().unwrap() = Some(interface);
+        // Publish the declaration and its path together. Readers that need both
+        // take these locks in the same order, including the Web interface endpoint.
+        {
+            let mut project = self.project_interface.lock().unwrap();
+            let mut base = self.base_path.lock().unwrap();
+            *project = Some(interface);
+            *base = exe_dir.to_string_lossy().into_owned();
+        }
         *self.translations.lock().unwrap() = translations;
         *self.project_name.lock().unwrap() = project_name;
-        *self.base_path.lock().unwrap() = exe_dir.to_string_lossy().to_string();
     }
 
     /// 从数据目录加载配置文件，写入内存

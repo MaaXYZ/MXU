@@ -327,6 +327,7 @@ export default {
       pending: '대기 중',
       running: '실행 중',
       succeeded: '완료',
+      cancelled: '취소됨',
       failed: '실패',
     },
     // 작업 호환성
@@ -467,6 +468,17 @@ export default {
     connect: '연결',
     disconnect: '연결 해제',
     selectDevice: '기기를 선택하세요',
+    frameworkVersionRequired: '이 연결에는 MaaFramework {{version}} 이상이 필요합니다',
+    deferredWindowDescription: 'StartApp으로 앱을 실행한 후 BindTarget으로 창을 선택합니다.',
+    customControllerNotDeclared: '선택한 사용자 지정 컨트롤러가 프로젝트에 정의되어 있지 않습니다.',
+    customConfigInvalid:
+      'interface.json에서 사용자 지정 컨트롤러의 library와 config 필드를 확인하세요.',
+    customLibraryInvalid:
+      '사용자 지정 컨트롤러 라이브러리는 프로젝트 디렉터리 안에서 읽을 수 있는 파일이어야 합니다.',
+    iosCaptureMethodInvalid:
+      'iOS 화면 캡처에는 Stream 또는 ScreenshotService를 사용하세요. | 또는 쉼표로 조합할 수 있습니다.',
+    iosToolkitRequired: 'iOS 기기를 검색하려면 MaaFramework와 같은 위치에 MaaToolkit을 설치하세요.',
+    deferredWindow: '창을 나중에 연결',
     selectWindow: '윈도우를 선택하세요',
     noDevices: '기기를 찾을 수 없습니다',
     noWindows: '윈도우를 찾을 수 없습니다',
@@ -574,6 +586,7 @@ export default {
       // 작업 메시지
       taskStarting: '작업 시작: {{name}}',
       taskSucceeded: '작업 완료: {{name}}',
+      taskCancelled: '작업 취소됨: {{name}}',
       taskFailed: '작업 실패: {{name}}',
       stopTask: '작업 중지',
       // 예약 메시지

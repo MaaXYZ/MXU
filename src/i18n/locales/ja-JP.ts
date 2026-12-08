@@ -334,6 +334,7 @@ export default {
       pending: '待機中',
       running: '実行中',
       succeeded: '完了',
+      cancelled: 'キャンセル済み',
       failed: '失敗',
     },
     // タスクの互換性
@@ -476,6 +477,19 @@ export default {
     connect: '接続',
     disconnect: '切断',
     selectDevice: 'デバイスを選択してください',
+    frameworkVersionRequired: 'この接続には MaaFramework {{version}} 以降が必要です',
+    deferredWindowDescription: 'StartApp でアプリを起動し、BindTarget でウィンドウを選択します。',
+    customControllerNotDeclared:
+      '選択したカスタムコントローラーはプロジェクトに定義されていません。',
+    customConfigInvalid:
+      'interface.json のカスタムコントローラーの library と config を確認してください。',
+    customLibraryInvalid:
+      'カスタムコントローラーには、プロジェクト内の読み取り可能なライブラリファイルを指定してください。',
+    iosCaptureMethodInvalid:
+      'iOS の画面取得には Stream または ScreenshotService を指定します。| またはコンマで組み合わせられます。',
+    iosToolkitRequired:
+      'iOS デバイスを検索するには、MaaFramework と同じ場所に MaaToolkit をインストールしてください。',
+    deferredWindow: 'ウィンドウを後でバインド',
     selectWindow: 'ウィンドウを選択してください',
     noDevices: 'デバイスが見つかりません',
     noWindows: 'ウィンドウが見つかりません',
@@ -585,6 +599,7 @@ export default {
       // タスクメッセージ
       taskStarting: 'タスクを開始: {{name}}',
       taskSucceeded: 'タスクが完了しました: {{name}}',
+      taskCancelled: 'タスクをキャンセルしました: {{name}}',
       taskFailed: 'タスクが失敗しました: {{name}}',
       stopTask: 'タスクを停止',
       // スケジュールメッセージ

@@ -26,11 +26,14 @@ import { LinuxInputMethod, parseLinuxInputMethod } from '@/types/maa';
 import type { AdbDevice, Win32Window, GamescopeInstance, ControllerConfig } from '@/types/maa';
 import type { ControllerItem, ResourceItem } from '@/types/interface';
 import { computeResourcePaths } from '@/utils/resourcePath';
+import { buildIosControllerConfig } from '@/utils/iosController';
 import { buildPlayCoverControllerConfig } from '@/utils/playCoverController';
 import { hasValidUinputDimensions, parseUinputDimension } from '@/utils/linuxUinput';
 import {
   buildDesktopWindowControllerConfig,
   buildLinuxControllerConfig,
+  buildCustomControllerConfig,
+  supportsDeferredWin32Target,
   getDesktopWindowFilters,
   findMatchingAdbDevice,
   getLinuxDeviceName,
@@ -54,6 +57,7 @@ export function ConnectionPanel() {
     interfaceTranslations,
     activeInstanceId,
     instances,
+    maaVersion,
     cachedAdbDevices,
     cachedWin32Windows,
     cachedWlrootsSockets,
@@ -205,7 +209,25 @@ export function ConnectionPanel() {
   const currentController =
     controllers.find((c) => c.name === currentControllerName) || controllers[0];
   const controllerType = currentController?.type;
+  const [iosDevices, setIosDevices] = useState<{ name: string; udid: string }[]>([]);
+  const iosSearchGeneration = useRef(0);
+  useEffect(() => {
+    setIosDevices([]);
+    return () => {
+      iosSearchGeneration.current++;
+    };
+  }, [instanceId, currentControllerName]);
+  const iosUdid = currentController?.ios?.udid || activeInstance?.savedDevice?.iosUdid;
+  const findIosDevice = controllerType === 'IOS' && !currentController?.ios?.udid;
   const isDesktopWindowController = isDesktopWindowControllerType(controllerType);
+  const deferredWindowLabel = t('controller.deferredWindow');
+  const supportsDeferredWindow =
+    controllerType === 'Win32' && supportsDeferredWin32Target(maaVersion);
+  const deferredWindow: Win32Window = {
+    handle: 0,
+    window_name: deferredWindowLabel,
+    class_name: '',
+  };
   const { classRegex: desktopWindowClassRegex, titleRegex: desktopWindowTitleRegex } =
     getDesktopWindowFilters(currentController);
   const linuxNeeds = controllerType === 'Linux' ? getLinuxDiscoveryNeeds(currentController) : null;
@@ -277,7 +299,9 @@ export function ConnectionPanel() {
       setSelectedAdbDevice(null);
     }
 
-    if (savedDevice?.windowName && cachedWin32Windows.length > 0) {
+    if (supportsDeferredWindow && savedDevice?.deferredWin32Target) {
+      setSelectedWindow(deferredWindow);
+    } else if (savedDevice?.windowName && cachedWin32Windows.length > 0) {
       // 从缓存中找到匹配的窗口
       const matchedWindow = cachedWin32Windows.find(
         (w) => w.window_name === savedDevice.windowName,
@@ -350,7 +374,10 @@ export function ConnectionPanel() {
 
   // 判断是否需要搜索设备（PlayCover 不需要搜索）
   const needsDeviceSearch =
-    controllerType === 'Adb' || isDesktopWindowController || controllerType === 'Linux';
+    findIosDevice ||
+    controllerType === 'Adb' ||
+    isDesktopWindowController ||
+    controllerType === 'Linux';
 
   // 记录上一次的控制器名称，用于检测切换
   const prevControllerNameRef = useRef<string | undefined>(currentControllerName);
@@ -382,8 +409,10 @@ export function ConnectionPanel() {
     const savedDevice = activeInstance.savedDevice;
     const hasHistoricalDevice =
       savedDevice &&
-      ((controllerType === 'Adb' && savedDevice.adbDeviceName) ||
-        (isDesktopWindowController && savedDevice.windowName) ||
+      ((controllerType === 'IOS' && savedDevice.iosUdid) ||
+        (controllerType === 'Adb' && savedDevice.adbDeviceName) ||
+        (isDesktopWindowController &&
+          (savedDevice.windowName || savedDevice.deferredWin32Target)) ||
         (controllerType === 'Linux' &&
           ((savedDevice.gamescopeDisplayNo !== undefined &&
             (linuxNeeds?.needGamescopeNode || linuxNeeds?.needEisSocket)) ||
@@ -395,7 +424,10 @@ export function ConnectionPanel() {
       autoReconnectAttempted.add(instanceId);
       // 触发搜索并自动连接（handleSearch 内部已有匹配+自动连接逻辑）
       handleSearch();
-    } else if (hasHistoricalDevice && controllerType === 'PlayCover') {
+    } else if (
+      hasHistoricalDevice &&
+      (controllerType === 'PlayCover' || controllerType === 'IOS')
+    ) {
       // PlayCover 不需要搜索，直接连接
       autoReconnectAttempted.add(instanceId);
       handleConnect();
@@ -418,6 +450,7 @@ export function ConnectionPanel() {
   const handleSearch = async () => {
     if (!currentController) return;
 
+    const searchGeneration = ++iosSearchGeneration.current;
     setIsSearching(true);
     setDeviceError(null);
 
@@ -429,7 +462,22 @@ export function ConnectionPanel() {
 
       const savedDevice = activeInstance?.savedDevice;
 
-      if (controllerType === 'Adb') {
+      if (controllerType === 'IOS') {
+        const devices = await maaService.findIosDevices(currentController.ios);
+        if (searchGeneration !== iosSearchGeneration.current) return;
+        setIosDevices(devices);
+        const selected = savedDevice?.iosUdid
+          ? devices.find((d) => d.udid === savedDevice.iosUdid)
+          : devices.length === 1
+            ? devices[0]
+            : undefined;
+        if (selected) await handleConnect(selected.udid);
+        else if (!devices.length) setDeviceError(t('controller.noDevices'));
+        else {
+          setDeviceDropdownPos(calcDropdownPosition(deviceDropdownRef));
+          setShowDeviceDropdown(true);
+        }
+      } else if (controllerType === 'Adb') {
         const devices = await maaService.findAdbDevices();
         setCachedAdbDevices(devices);
 
@@ -469,7 +517,9 @@ export function ConnectionPanel() {
 
         // 自动连接策略（与 Adb 一致）
         let autoSelected: Win32Window | null = null;
-        if (savedDevice?.windowName) {
+        if (controllerType === 'Win32' && savedDevice?.deferredWin32Target) {
+          autoSelected = deferredWindow;
+        } else if (savedDevice?.windowName) {
           const matched = windows.filter((w) => w.window_name === savedDevice.windowName);
           if (matched.length === 1) {
             autoSelected = matched[0];
@@ -592,7 +642,7 @@ export function ConnectionPanel() {
   };
 
   // 连接设备
-  const handleConnect = async () => {
+  const handleConnect = async (selectedIosUdid = iosUdid) => {
     if (!currentController) return;
 
     setIsConnecting(true);
@@ -633,6 +683,14 @@ export function ConnectionPanel() {
         config = desktopConfig;
         deviceName = selectedWindow.window_name || selectedWindow.class_name;
         targetType = 'window';
+      } else if (controllerType === 'IOS' && selectedIosUdid) {
+        config = buildIosControllerConfig(currentController, selectedIosUdid);
+        deviceName = selectedIosUdid;
+        setInstanceSavedDevice(instanceId, { iosUdid: selectedIosUdid });
+        setShowDeviceDropdown(false);
+      } else if (controllerType === 'Custom') {
+        config = buildCustomControllerConfig(currentController);
+        deviceName = getControllerDisplayName(currentController);
       } else if (controllerType === 'PlayCover') {
         // 保存 PlayCover 地址到实例配置
         setInstanceSavedDevice(instanceId, { playcoverAddress });
@@ -784,6 +842,10 @@ export function ConnectionPanel() {
 
   // 获取选中设备的显示文本
   const getSelectedDeviceText = () => {
+    if (controllerType === 'IOS')
+      return (
+        iosDevices.find((d) => d.udid === iosUdid)?.name || iosUdid || t('controller.selectDevice')
+      );
     const savedDevice = activeInstance?.savedDevice;
 
     if (controllerType === 'Adb') {
@@ -797,6 +859,8 @@ export function ConnectionPanel() {
       return t('controller.selectDevice');
     }
     if (isDesktopWindowController) {
+      if (controllerType === 'Win32' && savedDevice?.deferredWin32Target)
+        return deferredWindowLabel;
       if (selectedWindow) {
         return selectedWindow.window_name || selectedWindow.class_name;
       }
@@ -896,7 +960,12 @@ export function ConnectionPanel() {
     setShowDeviceDropdown(false);
 
     // 保存窗口名称到实例配置
-    setInstanceSavedDevice(instanceId, { windowName: win.window_name });
+    setInstanceSavedDevice(
+      instanceId,
+      controllerType === 'Win32' && win.handle === 0
+        ? { deferredWin32Target: true }
+        : { windowName: win.window_name },
+    );
 
     // 自动连接
     setIsConnecting(true);
@@ -925,7 +994,7 @@ export function ConnectionPanel() {
       await connectControllerInternal(config, win.window_name || win.class_name, 'window');
 
       // 仅 Windows 窗口句柄支持进程路径查询。
-      if (controllerType === 'Win32' || controllerType === 'Gamepad') {
+      if (win.handle !== 0 && (controllerType === 'Win32' || controllerType === 'Gamepad')) {
         void fetchAndStoreProcessPath(win.handle);
       }
     } catch (err) {
@@ -1123,6 +1192,15 @@ export function ConnectionPanel() {
 
   // 获取设备列表
   const getDeviceList = () => {
+    if (controllerType === 'IOS')
+      return iosDevices.map((d) => ({
+        id: d.udid,
+        name: d.name || d.udid,
+        description: d.udid,
+        selected: d.udid === iosUdid,
+        isHistorical: false,
+        onClick: () => handleConnect(d.udid),
+      }));
     const savedDevice = activeInstance?.savedDevice;
 
     if (controllerType === 'Adb') {
@@ -1155,16 +1233,31 @@ export function ConnectionPanel() {
       return [];
     }
     if (isDesktopWindowController) {
+      const deferredItem = supportsDeferredWindow
+        ? [
+            {
+              id: 'deferred-win32-target',
+              name: deferredWindowLabel,
+              description: t('controller.deferredWindowDescription'),
+              selected: Boolean(savedDevice?.deferredWin32Target),
+              onClick: () => handleSelectWindow(deferredWindow),
+              isHistorical: false,
+            },
+          ]
+        : [];
       // 如果缓存中有窗口，使用缓存列表
       if (cachedWin32Windows.length > 0) {
-        return cachedWin32Windows.map((window) => ({
-          id: String(window.handle),
-          name: window.window_name || '(无标题)',
-          description: window.class_name,
-          selected: selectedWindow?.handle === window.handle,
-          onClick: () => handleSelectWindow(window),
-          isHistorical: false,
-        }));
+        return [
+          ...cachedWin32Windows.map((window) => ({
+            id: String(window.handle),
+            name: window.window_name || '(无标题)',
+            description: window.class_name,
+            selected: selectedWindow?.handle === window.handle,
+            onClick: () => handleSelectWindow(window),
+            isHistorical: false,
+          })),
+          ...deferredItem,
+        ];
       }
 
       // 缓存为空但有历史窗口名称，显示历史窗口条目
@@ -1178,10 +1271,11 @@ export function ConnectionPanel() {
             onClick: handleSearchAndConnectHistorical,
             isHistorical: true,
           },
+          ...deferredItem,
         ];
       }
 
-      return [];
+      return deferredItem;
     }
 
     if (controllerType === 'Linux' && linuxNeeds) {
@@ -1231,6 +1325,8 @@ export function ConnectionPanel() {
     if (controllerType === 'Linux') {
       return isLinuxReadyWith(selectedGamescopeInstance, selectedWlrootsSocket);
     }
+    if (controllerType === 'IOS') return !!iosUdid;
+    if (controllerType === 'Custom') return true;
     if (controllerType === 'PlayCover') return playcoverAddress.trim().length > 0;
     return false;
   };
@@ -1257,10 +1353,13 @@ export function ConnectionPanel() {
 
     // 获取设备显示文本（优先显示具体设备名）
     const getDeviceStatusText = () => {
+      if (controllerType === 'IOS' && iosUdid) return truncateText(iosUdid, 12);
       const savedDevice = activeInstance?.savedDevice;
       if (savedDevice?.adbDeviceName) {
         return truncateText(savedDevice.adbDeviceName, 6);
       }
+      if (controllerType === 'Win32' && savedDevice?.deferredWin32Target)
+        return deferredWindowLabel;
       if (savedDevice?.windowName) {
         return truncateText(savedDevice.windowName, 6);
       }
@@ -1301,10 +1400,12 @@ export function ConnectionPanel() {
       return (
         s.adbDeviceName ||
         s.windowName ||
+        s.deferredWin32Target ||
         (controllerType === 'Linux' &&
           ((s.gamescopeDisplayNo !== undefined &&
             (linuxNeeds?.needGamescopeNode || linuxNeeds?.needEisSocket)) ||
             (s.wlrSocketPath && linuxNeeds?.needWlrSocket))) ||
+        s.iosUdid ||
         s.playcoverAddress
       );
     };
@@ -1518,23 +1619,27 @@ export function ConnectionPanel() {
             )}
 
             {/* PlayCover 地址输入和连接按钮 */}
-            {controllerType === 'PlayCover' && (
+            {(controllerType === 'PlayCover' ||
+              controllerType === 'Custom' ||
+              (controllerType === 'IOS' && !findIosDevice)) && (
               <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={playcoverAddress}
-                  onChange={(e) => setPlaycoverAddress(e.target.value)}
-                  placeholder="127.0.0.1:1717"
-                  disabled={isConnected || isConnecting || isRunning}
-                  className={clsx(
-                    'flex-1 min-w-0 px-2.5 py-1.5 rounded-md border bg-bg-tertiary border-border text-sm',
-                    'text-text-primary placeholder:text-text-muted',
-                    'focus:outline-none focus:border-accent transition-colors',
-                    (isConnected || isRunning) && 'opacity-60 cursor-not-allowed',
-                  )}
-                />
+                {controllerType === 'PlayCover' && (
+                  <input
+                    type="text"
+                    value={playcoverAddress}
+                    onChange={(e) => setPlaycoverAddress(e.target.value)}
+                    placeholder="127.0.0.1:1717"
+                    disabled={isConnected || isConnecting || isRunning}
+                    className={clsx(
+                      'flex-1 min-w-0 px-2.5 py-1.5 rounded-md border bg-bg-tertiary border-border text-sm',
+                      'text-text-primary placeholder:text-text-muted',
+                      'focus:outline-none focus:border-accent transition-colors',
+                      (isConnected || isRunning) && 'opacity-60 cursor-not-allowed',
+                    )}
+                  />
+                )}
                 <button
-                  onClick={handleConnect}
+                  onClick={() => handleConnect()}
                   disabled={isConnecting || isConnected || !canConnect() || isRunning}
                   className={clsx(
                     'flex items-center justify-center px-3 py-1.5 rounded-md border transition-colors',
@@ -1552,6 +1657,9 @@ export function ConnectionPanel() {
                     <Check className="w-3.5 h-3.5 text-success" />
                   ) : (
                     <Wifi className="w-3.5 h-3.5" />
+                  )}
+                  {controllerType === 'Custom' && (
+                    <span className="ms-1">{t('controller.connect')}</span>
                   )}
                 </button>
               </div>

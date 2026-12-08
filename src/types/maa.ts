@@ -1,4 +1,4 @@
-import type { ControllerDisplayOptions } from './interface';
+import type { ControllerDisplayOptions, IOSConfig } from './interface';
 // MaaFramework 类型定义
 
 import { loggers } from '@/utils/logger';
@@ -61,6 +61,7 @@ export interface LinuxControllerConfig extends ControllerDisplayOptions {
   input_method: number;
   pipewire_source?: 'Gamescope' | 'Portal';
   wlr_socket_path?: string;
+  weston_socket_path?: string;
   pw_socket_fd?: number;
   pw_node_id?: number;
   uinput_path?: string;
@@ -91,14 +92,22 @@ export type ControllerConfig =
   | Win32ControllerConfig
   | MacOSControllerConfig
   | LinuxControllerConfig
+  | (ControllerDisplayOptions & {
+      type: 'IOS';
+      udid: string;
+      connection: NonNullable<IOSConfig['connection']>;
+      screencap?: string;
+      config: NonNullable<IOSConfig['config']>;
+    })
   | PlayCoverControllerConfig
-  | GamepadControllerConfig;
+  | GamepadControllerConfig
+  | ({ type: 'Custom'; name: string } & ControllerDisplayOptions);
 
 /** 连接状态 */
 export type ConnectionStatus = 'Disconnected' | 'Connecting' | 'Connected' | { Failed: string };
 
 /** 任务状态 */
-export type TaskStatus = 'Pending' | 'Running' | 'Succeeded' | 'Failed';
+export type TaskStatus = 'Pending' | 'Running' | 'Succeeded' | 'Failed' | 'Cancelled';
 
 /** MaaFramework 初始化状态 */
 export interface MaaInitState {
@@ -240,7 +249,9 @@ export function parseMacOSInputMethod(name: string): number {
 export const LinuxScreencapMethod = {
   None: 0,
   Wlr: 1,
+  ExtImage: 2,
   PipeWire: 4,
+  Weston: 8,
 } as const;
 
 /** Linux 输入方法 */
@@ -254,6 +265,8 @@ export const LinuxInputMethod = {
 /** Linux 截图方法名称映射 */
 export const LinuxScreencapMethodNames: Record<string, number> = {
   Wlr: LinuxScreencapMethod.Wlr,
+  ExtImage: LinuxScreencapMethod.ExtImage,
+  Weston: LinuxScreencapMethod.Weston,
   PipeWire: LinuxScreencapMethod.PipeWire,
 };
 

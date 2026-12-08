@@ -2,6 +2,7 @@
 //!
 //! 提供路径处理和其他通用工具函数
 
+use super::run_completion::TaskOutcome;
 use super::types::{MaaCallbackEvent, MaaState, StateChangedEvent};
 use crate::ws_broadcast::{WsBroadcast, WsEvent};
 use std::path::PathBuf;
@@ -63,8 +64,9 @@ pub fn emit_state_changed(app: &AppHandle, instance_id: &str, kind: &str) {
 /// 处理 MaaFramework 任务回调，在 Rust 侧更新 TaskRunState（单一真相来源）
 ///
 /// 应在 tasker sink 中调用，在 `emit_callback_event` 之前处理任务状态变更。
-/// 负责跟踪 Tasker.Task.Starting / Succeeded / Failed，并在所有任务完成后
+/// 负责跟踪 Tasker.Task.Starting / Succeeded / Failed / Cancelled，并在所有任务完成后
 /// 更新 `overall_status` 并发射 `tasks-completed` 事件。
+/// 旧版 StopTask 回调需要修正时，返回供前端转发的详情。
 pub fn handle_task_callback(
     maa_state: &Arc<MaaState>,
     app: &AppHandle,
@@ -72,44 +74,50 @@ pub fn handle_task_callback(
     lifetime: &super::callback_lifecycle::CallbackGuard,
     message: &str,
     details: &str,
-) {
-    let is_started = message == "Tasker.Task.Starting";
-    let is_succeeded = message == "Tasker.Task.Succeeded";
-    let is_failed = message == "Tasker.Task.Failed";
-
-    if !is_started && !is_succeeded && !is_failed {
-        return;
+) -> Option<String> {
+    if !message.starts_with("Tasker.Task.") {
+        return None;
     }
 
-    // 解析 task_id 与 entry
-    let detail_json = serde_json::from_str::<serde_json::Value>(details).ok();
-    let task_id: i64 = match detail_json
-        .as_ref()
-        .and_then(|v| v.get("task_id").and_then(|id| id.as_i64()))
-    {
-        Some(id) => id,
-        None => return,
+    let Ok(mut detail) = serde_json::from_str::<serde_json::Value>(details) else {
+        return None;
     };
-    let entry = detail_json
-        .as_ref()
-        .and_then(|v| v.get("entry").and_then(|e| e.as_str()));
+    let Some(task_id) = detail["task_id"].as_i64() else {
+        return None;
+    };
+    let entry = detail["entry"].as_str();
+    let reason = detail["reason"].as_str();
+    let outcome;
+    let mut forwarded_details = None;
     let mut completion = None;
     {
         let mut instances = match maa_state.instances.lock() {
             Ok(g) => g,
-            Err(_) => return,
+            Err(_) => return None,
         };
         let instance = match instances.get_mut(instance_id) {
             Some(i) => i,
-            None => return,
+            None => return None,
         };
         if !instance.callback_lifetime.is_current(lifetime) {
-            return;
+            return None;
+        }
+        let state = &instance.task_run_state;
+        outcome = TaskOutcome::from_callback(message, detail["status"].as_i64(), reason, || {
+            state.pending_task_ids.get(state.current_task_index) == Some(&task_id)
+                && !instance.stop_in_progress
+                && instance
+                    .tasker
+                    .as_ref()
+                    .is_some_and(|t| t.running() && !t.stopping())
+        });
+        if outcome.is_none() && message != "Tasker.Task.Starting" {
+            return None;
         }
         // Old/duplicate events from a removed queue must not mutate a new run.
         if !instance.task_run_state.pending_task_ids.contains(&task_id) {
             // The synthetic stop task was posted by the framework, not by MXU.
-            if !is_started
+            if outcome.is_some()
                 && entry == Some("MaaTaskerPostStop")
                 && instance.queue_result().is_none()
             {
@@ -119,27 +127,25 @@ pub fn handle_task_callback(
                     schedule_run_completion(maa_state, app, instance_id, tasker, completion);
                 }
             }
-            return;
+            return None;
         }
-        if !is_started {
-            instance.task_results.insert(task_id, is_succeeded);
+        if detail["status"].is_null()
+            && outcome == Some(TaskOutcome::Succeeded)
+            && reason == Some("cancelled")
+        {
+            detail["reason"] = "completed".into();
+            forwarded_details = Some(detail.to_string());
         }
-
+        if instance.task_results.contains_key(&task_id) {
+            return forwarded_details; // One terminal outcome per submitted task.
+        }
         let state = &mut instance.task_run_state;
-
-        if is_started {
-            // 任务开始：定位该任务在队列中的索引，更新当前索引和状态
-            if let Some(idx) = state.pending_task_ids.iter().position(|&id| id == task_id) {
-                state.current_task_index = idx;
-            }
+        if let Some(outcome) = outcome {
+            instance.task_results.insert(task_id, outcome);
             if let Some(selected_id) = state.mappings.get(&task_id).cloned() {
-                state.statuses.insert(selected_id, "running".to_string());
-            }
-        } else {
-            // 任务成功或失败
-            let status_str = if is_succeeded { "succeeded" } else { "failed" };
-            if let Some(selected_id) = state.mappings.get(&task_id).cloned() {
-                state.statuses.insert(selected_id, status_str.to_string());
+                state
+                    .statuses
+                    .insert(selected_id, outcome.as_str().to_string());
             }
 
             // selected_task_id is optional in both HTTP APIs. Framework task IDs,
@@ -153,20 +159,28 @@ pub fn handle_task_callback(
                 // This normal terminal event then owns cleanup of the discarded queue.
                 completion = instance.begin_framework_stop();
             }
+        } else {
+            if let Some(idx) = state.pending_task_ids.iter().position(|&id| id == task_id) {
+                state.current_task_index = idx;
+            }
+            if let Some(selected_id) = state.mappings.get(&task_id).cloned() {
+                state.statuses.insert(selected_id, "running".to_string());
+            }
         }
     }; // 锁在此处释放
 
     // 遥测埋点（锁外调用，仅操作 telemetry 内部的 RUNS 锁）
-    if is_started {
-        super::telemetry::on_task_start(instance_id, task_id);
+    if let Some(outcome) = outcome {
+        super::telemetry::on_task_finished(instance_id, task_id, outcome);
     } else {
-        super::telemetry::on_task_finished(instance_id, task_id, is_succeeded);
+        super::telemetry::on_task_start(instance_id, task_id);
     }
     // 通知前端刷新状态
     emit_state_changed(app, instance_id, "task-progress");
     if let Some((tasker, completion)) = completion {
         schedule_run_completion(maa_state, app, instance_id, tasker, completion);
     }
+    forwarded_details
 }
 
 /// Reconcile an abandoned native queue before a new run can reset its state.
@@ -298,7 +312,11 @@ pub(super) fn schedule_run_completion(
                             (
                                 std::mem::take(&mut instance.agent_clients),
                                 std::mem::take(&mut instance.agent_children),
-                                instance.stop_in_progress,
+                                instance.stop_in_progress
+                                    || instance
+                                        .task_results
+                                        .values()
+                                        .any(|outcome| *outcome == TaskOutcome::Cancelled),
                                 instance.queue_result() == Some(true),
                             )
                         })

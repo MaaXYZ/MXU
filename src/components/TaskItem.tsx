@@ -1070,6 +1070,7 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
   // 状态指示器颜色
   const getStatusIndicatorClass = (): string => {
     switch (taskRunStatus) {
+      case 'cancelled':
       case 'pending':
         return 'bg-text-muted';
       case 'running':

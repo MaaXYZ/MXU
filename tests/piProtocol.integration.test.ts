@@ -209,3 +209,53 @@ test('密码在日志和 JSON 转义文本中脱敏，预任务调用仍收到�
     globalThis.fetch = originalFetch;
   }
 });
+
+test('PI controller configuration reaches the v6 native controller interfaces', () => {
+  for (const version of [null, 'unknown', 'v5.16.1', 'v6.0.0-beta.4']) {
+    assert.equal(controllers.supportsDeferredWin32Target(version), false);
+  }
+  assert.equal(controllers.supportsDeferredWin32Target('v6.0.0'), true);
+  const linux = (screencap: string, wlr_socket_path?: string) => ({
+    name: 'Linux',
+    type: 'Linux' as const,
+    linux: { screencap, input: 'Wlr', wlr_socket_path },
+  });
+  const socket = { wlrSocketPath: 'wayland-2' };
+  for (const [method, bit] of [
+    ['ExtImage', 2],
+    ['Weston', 8],
+  ] as const) {
+    const item = linux(method);
+    assert.equal(controllers.getLinuxDiscoveryNeeds(item).needWlrSocket, true);
+    assert.equal(controllers.getLinuxDiscoveryNeeds(item).needGamescopeNode, false);
+    const config = controllers.buildLinuxControllerConfig(item, socket);
+    assert.ok(config.type === 'Linux');
+    assert.equal(config.screencap_method, bit);
+    assert.equal(config.wlr_socket_path, 'wayland-2');
+    assert.equal(config.weston_socket_path, method === 'Weston' ? 'wayland-2' : undefined);
+    assert.equal(controllers.getLinuxDeviceName(item, socket), 'wayland-2');
+  }
+  const fixedSocket = '/run/user/1000/wayland-1';
+  for (const method of ['ExtImage', 'Weston']) {
+    const fixed = linux(method, fixedSocket);
+    assert.equal(controllers.getLinuxDiscoveryNeeds(fixed).needWlrSocket, false);
+    for (const discovery of [{}, socket]) {
+      const config = controllers.buildLinuxControllerConfig(fixed, discovery);
+      assert.ok(config.type === 'Linux');
+      assert.equal(config.wlr_socket_path, fixedSocket);
+      assert.equal(config.weston_socket_path, method === 'Weston' ? fixedSocket : undefined);
+      assert.equal(controllers.getLinuxDeviceName(fixed, discovery), 'wayland-1');
+    }
+  }
+  const win = controllers.buildDesktopWindowControllerConfig({ name: 'Win32', type: 'Win32' }, 0);
+  assert.ok(win?.type === 'Win32');
+  assert.equal(win.handle, 0);
+  const custom = controllers.buildCustomControllerConfig({
+    type: 'Custom',
+    name: 'Device',
+    custom: { library: 'controllers/libdemo.so', config: { brightness: 1 } },
+  });
+  assert.ok(custom.type === 'Custom');
+  assert.equal(custom.name, 'Device');
+  assert.ok(!('library' in custom) && !('config' in custom));
+});

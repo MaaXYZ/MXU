@@ -1,3 +1,4 @@
+import { gte, parse } from 'semver';
 import { getControllerDisplayOptions } from '@/utils/controllerDisplay';
 import type { ControllerItem, ControllerType, SavedDeviceInfo } from '@/types/interface';
 import type { AdbDevice, ControllerConfig } from '@/types/maa';
@@ -12,6 +13,11 @@ import {
   parseWin32InputMethod,
   parseWin32ScreencapMethod,
 } from '@/types/maa';
+
+export function supportsDeferredWin32Target(version: string | null): boolean {
+  const parsed = parse(version ?? '');
+  return parsed !== null && gte(parsed, '6.0.0');
+}
 
 export type DesktopWindowControllerType = Extract<ControllerType, 'Win32' | 'MacOS' | 'Gamepad'>;
 
@@ -118,6 +124,11 @@ export function buildDesktopWindowControllerConfig(
   return null;
 }
 
+/** Send only the PI controller name. The host resolves the native library from its local manifest. */
+export function buildCustomControllerConfig(controller: ControllerItem): ControllerConfig {
+  return { type: 'Custom', name: controller.name, ...getControllerDisplayOptions(controller) };
+}
+
 const WORKSTATION_UNLOCK_REQUIREMENT: Record<ControllerType, boolean> = {
   Adb: false,
   IOS: false,
@@ -125,6 +136,7 @@ const WORKSTATION_UNLOCK_REQUIREMENT: Record<ControllerType, boolean> = {
   MacOS: false,
   Linux: false,
   PlayCover: false,
+  Custom: false,
   Gamepad: true,
 };
 
@@ -158,7 +170,12 @@ export function getLinuxDiscoveryNeeds(
   const pipewireSource = linux?.pipewire_source ?? 'Gamescope';
 
   return {
-    needWlrSocket: screencap === LinuxScreencapMethod.Wlr || input === LinuxInputMethod.Wlr,
+    needWlrSocket:
+      !linux?.wlr_socket_path &&
+      (screencap === LinuxScreencapMethod.Weston ||
+        screencap === LinuxScreencapMethod.ExtImage ||
+        screencap === LinuxScreencapMethod.Wlr ||
+        input === LinuxInputMethod.Wlr),
     needGamescopeNode:
       screencap === LinuxScreencapMethod.PipeWire && pipewireSource === 'Gamescope',
     needEisSocket: input === LinuxInputMethod.Libei,
@@ -193,12 +210,17 @@ export function getLinuxDeviceName(
   const screencap = parseLinuxScreencapMethod(linux?.screencap);
   const input = parseLinuxInputMethod(linux?.input);
   const pipewireSource = linux?.pipewire_source ?? 'Gamescope';
-  const { wlrSocketPath, gamescopeDisplayNo } = source;
+  const { gamescopeDisplayNo } = source;
+  const socket = linux?.wlr_socket_path || source.wlrSocketPath;
   const tokens: string[] = [];
 
   // 截图设备（在前）
-  if (screencap === LinuxScreencapMethod.Wlr) {
-    if (wlrSocketPath) tokens.push(linuxWaylandToken(wlrSocketPath));
+  if (
+    screencap === LinuxScreencapMethod.Weston ||
+    screencap === LinuxScreencapMethod.Wlr ||
+    screencap === LinuxScreencapMethod.ExtImage
+  ) {
+    if (socket) tokens.push(linuxWaylandToken(socket));
   } else if (screencap === LinuxScreencapMethod.PipeWire) {
     if (pipewireSource === 'Portal') {
       tokens.push(labels.portal);
@@ -209,7 +231,7 @@ export function getLinuxDeviceName(
 
   // 输入设备（在后）
   if (input === LinuxInputMethod.Wlr) {
-    if (wlrSocketPath) tokens.push(linuxWaylandToken(wlrSocketPath));
+    if (socket) tokens.push(linuxWaylandToken(socket));
   } else if (input === LinuxInputMethod.Libei) {
     if (gamescopeDisplayNo !== undefined) tokens.push(`gamescope-${gamescopeDisplayNo}`);
   } else if (input === LinuxInputMethod.UInput) {
@@ -264,12 +286,14 @@ export function buildLinuxControllerConfig(
     throw new Error(uinputDimensionsError);
   }
 
+  const socket = linux?.wlr_socket_path || discovery.wlrSocketPath;
   return {
     type: 'Linux',
     screencap_method: parseLinuxScreencapMethod(linux?.screencap),
     input_method: parseLinuxInputMethod(linux?.input),
     pipewire_source: linux?.pipewire_source ?? 'Gamescope',
-    wlr_socket_path: discovery.wlrSocketPath,
+    wlr_socket_path: socket,
+    weston_socket_path: linux?.screencap === 'Weston' ? socket : undefined,
     pw_node_id: discovery.pwNodeId,
     eis_socket_path: discovery.eisSocketPath,
     uinput_screen_width: discovery.uinputScreenWidth,

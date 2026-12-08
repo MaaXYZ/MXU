@@ -319,6 +319,7 @@ export default {
       pending: '等待中',
       running: '執行中',
       succeeded: '已完成',
+      cancelled: '已取消',
       failed: '執行失敗',
     },
     // 任務相容性
@@ -454,6 +455,14 @@ export default {
     connect: '連接',
     disconnect: '中斷連接',
     selectDevice: '請選擇裝置',
+    frameworkVersionRequired: '此連線需要 MaaFramework {{version}} 或更新版本',
+    deferredWindowDescription: '用 StartApp 啟動程式，再用 BindTarget 選擇視窗。',
+    customControllerNotDeclared: '目前專案未宣告所選的自訂控制器。',
+    customConfigInvalid: '請檢查 interface.json 中自訂控制器的 library 和 config 欄位。',
+    customLibraryInvalid: '自訂控制器動態程式庫必須是專案目錄中可讀取的檔案。',
+    iosCaptureMethodInvalid: 'iOS 截圖方式支援 Stream 和 ScreenshotService，可用 | 或逗號組合。',
+    iosToolkitRequired: '請將 MaaToolkit 安裝至 MaaFramework 執行階段目錄，以搜尋 iOS 裝置。',
+    deferredWindow: '任務執行時再綁定視窗',
     selectWindow: '請選擇視窗',
     noDevices: '未找到裝置',
     noWindows: '未找到視窗',
@@ -559,6 +568,7 @@ export default {
       // 任務訊息
       taskStarting: '任務開始: {{name}}',
       taskSucceeded: '任務完成: {{name}}',
+      taskCancelled: '任務已取消: {{name}}',
       taskFailed: '任務失敗: {{name}}',
       stopTask: '停止任務',
       // 定時任務訊息
