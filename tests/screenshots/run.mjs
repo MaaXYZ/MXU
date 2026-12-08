@@ -49,7 +49,7 @@ try {
   writeFileSync(
     html,
     `<!doctype html>
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; img-src data:; style-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; img-src data: blob:; style-src 'unsafe-inline'">
 <div id="root"></div><pre id="result"></pre><script src="./test.js"></script>`,
   );
   const result = spawnSync(
