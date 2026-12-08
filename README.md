@@ -12,7 +12,7 @@
 
 - 📋 **任务管理** - 可视化配置任务列表，支持拖拽排序
 - 🔧 **多实例支持** - 同时管理多个独立运行的实例（标签页多开）
-- 🎮 **多控制器类型** - 支持 Adb、Win32、MacOS、Linux、PlayCover、Gamepad、IOS、Custom（IOS 和 Custom 分别需要 MaaFramework `v5.16.0` 和 `v6.0.0` 或更新版本）
+- 🎮 **多控制器类型** - 支持 Adb、Win32、MacOS、Linux、PlayCover、Gamepad、IOS、Custom
 - 🌍 **国际化** - 界面内置多种语言，自动加载 `interface.json` 中的翻译
 - 🎨 **明暗主题** - 支持 Light/Dark 主题切换
 - 📱 **实时截图** - 显示设备实时画面，可自定义帧率
@@ -20,6 +20,7 @@
 - ⏰ **定时任务** - 支持配置定时执行策略
 - 🔄 **自动更新** - 支持 MirrorChyan 和 GitHub 自动下载更新
 - 🤖 **Agent 支持** - 支持 MaaAgentClient 实现自定义识别器和动作
+- 🌐 **Web UI** - 用浏览器查看和操作正在运行的 MXU 实例，支持本机和局域网访问
 
 ## 🚀 快速开始
 
