@@ -275,9 +275,19 @@ export interface AppState {
   maaInitialized: boolean;
   maaVersion: string | null;
   setMaaInitialized: (initialized: boolean, version?: string) => void;
+  localControllerAccess: boolean;
+  setLocalControllerAccess: (allowed: boolean) => void;
 
   // 实例运行时状态
   instanceConnectionStatus: Record<string, ConnectionStatus>;
+  localConnectionAttempts: Record<string, symbol>;
+  beginLocalConnectionAttempt: (instanceId: string) => symbol | undefined;
+  finishLocalConnectionAttempt: (
+    instanceId: string,
+    attempt: symbol,
+    status: 'Connected' | 'Disconnected',
+  ) => boolean;
+  cancelLocalConnectionAttempt: (instanceId: string) => void;
   instanceResourceLoaded: Record<string, boolean>;
   instanceCurrentTaskId: Record<string, number | null>;
   instanceTaskStatus: Record<string, TaskStatus | null>;

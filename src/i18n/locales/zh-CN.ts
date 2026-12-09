@@ -439,7 +439,13 @@ export default {
     harmonyOSSerialInvalid: '请输入有效的 HDC 设备序列号，序列号不能含空格。',
     harmonyOSUnavailable: '已安装的 MaaFramework 无法创建 HarmonyOS 控制器。',
     win32ChildSession: 'Windows 子桌面（RDP）',
-    win32ChildSessionDescription: '控制整个子桌面，不使用主桌面的窗口。Windows 可能会要求登录。',
+    localControllerHostAccessRequired:
+      '请在运行 MXU 的主机上使用桌面应用，或通过 localhost 打开的 Web UI 发起连接。',
+    win32ChildSessionBusy:
+      '另一个 Windows 子桌面连接正在启动。请先完成或关闭 Windows 登录窗口，再重试。',
+    win32ChildSessionConnectTimeout: 'Windows 子桌面的 Provider 响应超时。请重新连接。',
+    win32ChildSessionDescription:
+      '控制整个子桌面，不使用主桌面的窗口。如果 Windows 弹出登录窗口，请在系统窗口中完成或取消登录。',
     win32ChildSessionUnsupportedPlatform: '仅 Windows 主机支持 Windows 子桌面。',
     win32ChildSessionStartFailed:
       '无法启动 Windows 子桌面。请确认当前 Windows 版本支持子会话、已安装 MaaFramework Provider 且子会话未被占用。',

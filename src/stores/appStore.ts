@@ -1,5 +1,6 @@
 import i18n, { getInterfaceLangKey, setLanguage as setI18nLanguage } from '@/i18n';
 import { saveConfig } from '@/services/configService';
+import { normalizeSavedLocalConnection } from '@/utils/localControllerConnection';
 import { maaService } from '@/services/maaService';
 import { isTelemetryBlockedByBuild, setTelemetryEnabled } from '@/services/telemetryService';
 import {
@@ -1532,7 +1533,7 @@ export const useAppStore = create<AppState>()(
           resourceId: inst.resourceId,
           controllerName: inst.controllerName,
           resourceName: inst.resourceName,
-          savedDevice: inst.savedDevice,
+          savedDevice: normalizeSavedLocalConnection(inst.savedDevice),
           selectedTasks: savedTasks,
           isRunning: prevRunningByInstance.get(inst.id) ?? false,
           schedulePolicies: normalizeSchedulePolicies(inst),
@@ -1700,6 +1701,7 @@ export const useAppStore = create<AppState>()(
         },
         recentlyClosed: (config.recentlyClosed || []).map((rc) => ({
           ...rc,
+          savedDevice: normalizeSavedLocalConnection(rc.savedDevice),
           tasks: rc.tasks.map((t) =>
             isMxuSpecialTask(t.taskName)
               ? t
@@ -1751,6 +1753,8 @@ export const useAppStore = create<AppState>()(
     // MaaFramework 状态
     maaInitialized: false,
     maaVersion: null,
+    localControllerAccess: isTauri(),
+    setLocalControllerAccess: (allowed) => set({ localControllerAccess: allowed }),
     setMaaInitialized: (initialized, version) =>
       set({
         maaInitialized: initialized,
@@ -1759,6 +1763,36 @@ export const useAppStore = create<AppState>()(
 
     // 实例运行时状态
     instanceConnectionStatus: {},
+    localConnectionAttempts: {},
+    beginLocalConnectionAttempt: (instanceId) => {
+      const state = get();
+      if (
+        state.localConnectionAttempts[instanceId] ||
+        !state.instances.some((i) => i.id === instanceId)
+      ) {
+        return undefined;
+      }
+      const attempt = Symbol();
+      set({
+        localConnectionAttempts: { ...state.localConnectionAttempts, [instanceId]: attempt },
+        instanceConnectionStatus: { ...state.instanceConnectionStatus, [instanceId]: 'Connecting' },
+      });
+      return attempt;
+    },
+    finishLocalConnectionAttempt: (instanceId, attempt, status) => {
+      const state = get();
+      if (state.localConnectionAttempts[instanceId] !== attempt) return false;
+      const { [instanceId]: _finished, ...remaining } = state.localConnectionAttempts;
+      set({
+        localConnectionAttempts: remaining,
+        instanceConnectionStatus: { ...state.instanceConnectionStatus, [instanceId]: status },
+      });
+      return true;
+    },
+    cancelLocalConnectionAttempt: (instanceId) => {
+      const attempt = get().localConnectionAttempts[instanceId];
+      if (attempt) get().finishLocalConnectionAttempt(instanceId, attempt, 'Disconnected');
+    },
     instanceResourceLoaded: {},
     instanceCurrentTaskId: {},
     instanceTaskStatus: {},
@@ -1912,7 +1946,11 @@ export const useAppStore = create<AppState>()(
     // 保存设备信息到实例
     setInstanceSavedDevice: (instanceId, savedDevice) =>
       set((state) => ({
-        instances: state.instances.map((i) => (i.id === instanceId ? { ...i, savedDevice } : i)),
+        instances: state.instances.map((i) =>
+          i.id === instanceId
+            ? { ...i, savedDevice: normalizeSavedLocalConnection(savedDevice) }
+            : i,
+        ),
       })),
 
     addPreAction: (
@@ -2025,7 +2063,11 @@ export const useAppStore = create<AppState>()(
     restoreBackendStates: (states, options) =>
       set((currentState) => {
         const skipRunning = options?.skipRunningState ?? false;
-        const connectionStatus: Record<string, ConnectionStatus> = {};
+        // Login and handshake are pending in this client, including before PUT
+        // creates the backend instance. A snapshot cannot finish our request.
+        const connectionStatus: Record<string, ConnectionStatus> = Object.fromEntries(
+          Object.keys(currentState.localConnectionAttempts).map((id) => [id, 'Connecting']),
+        );
         const resourceLoaded: Record<string, boolean> = {};
         const taskStatus: Record<string, TaskStatus | null> = {};
         const instanceTaskRunStatus: Record<string, Record<string, TaskRunStatus>> = {};
@@ -2044,7 +2086,9 @@ export const useAppStore = create<AppState>()(
         });
 
         for (const [instanceId, state] of Object.entries(states.instances)) {
-          connectionStatus[instanceId] = state.connected ? 'Connected' : 'Disconnected';
+          if (!currentState.localConnectionAttempts[instanceId]) {
+            connectionStatus[instanceId] = state.connected ? 'Connected' : 'Disconnected';
+          }
           resourceLoaded[instanceId] = state.resourceLoaded;
 
           // 从后端 task_run_state 恢复任务运行状态
@@ -2461,6 +2505,8 @@ export const useAppStore = create<AppState>()(
         const { [instanceId]: _removedCtrlIds, ...restInstanceCtrlIds } = state.instanceCtrlIds;
         const { [instanceId]: _removedConnectionStatus, ...restConnectionStatus } =
           state.instanceConnectionStatus;
+        const { [instanceId]: _removedAttempt, ...restConnectionAttempts } =
+          state.localConnectionAttempts;
         const { [instanceId]: _removedResourceLoaded, ...restResourceLoaded } =
           state.instanceResourceLoaded;
         const { [instanceId]: _removedCurrentTaskId, ...restCurrentTaskId } =
@@ -2472,6 +2518,7 @@ export const useAppStore = create<AppState>()(
           ctrlIdToType: nextCtrlIdToType,
           instanceCtrlIds: restInstanceCtrlIds,
           instanceConnectionStatus: restConnectionStatus,
+          localConnectionAttempts: restConnectionAttempts,
           instanceResourceLoaded: restResourceLoaded,
           instanceCurrentTaskId: restCurrentTaskId,
           instanceTaskStatus: restTaskStatus,

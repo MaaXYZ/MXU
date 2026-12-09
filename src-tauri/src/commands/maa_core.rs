@@ -5,11 +5,11 @@
 use log::{debug, error, info, warn};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tauri::State;
 
-use maa_framework::controller::{AdbControllerBuilder, Controller};
+use maa_framework::controller::{AdbControllerBuilder, Controller, HarmonyOSControllerBuilder};
 use maa_framework::resource::Resource;
 use maa_framework::tasker::Tasker;
 #[cfg(target_os = "macos")]
@@ -480,6 +480,31 @@ fn prepare_win32_child_session(
     drop(old_tasker);
     drop(old_controller);
     Ok(None)
+}
+
+fn wait_for_win32_child_connection(
+    request: &CallbackGuard,
+    timeout: Duration,
+    mut status: impl FnMut() -> MaaStatus,
+) -> Result<MaaStatus, String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if !request.is_active() {
+            return Err("CONTROLLER_CONNECTION_SUPERSEDED".into());
+        }
+        let current = status();
+        match current {
+            MaaStatus::SUCCEEDED | MaaStatus::FAILED => return Ok(current),
+            MaaStatus::PENDING | MaaStatus::RUNNING => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err("WIN32_CHILD_SESSION_CONNECT_TIMEOUT".into());
+                }
+                std::thread::sleep(remaining.min(Duration::from_millis(25)));
+            }
+            _ => return Err("WIN32_CHILD_SESSION_START_FAILED".into()),
+        }
+    }
 }
 
 fn report_reused_connection(on_event: &super::types::ControllerEventCallback) -> i64 {
@@ -1012,14 +1037,28 @@ pub async fn connect_controller_impl(
     config: ControllerConfig,
     on_event: Arc<dyn Fn(&str, &str) + Send + Sync + 'static>,
 ) -> Result<i64, String> {
+    let is_child_session = matches!(config, ControllerConfig::Win32ChildSession { .. });
+    let child_session_guard = if is_child_session {
+        if !cfg!(windows) {
+            return Err("WIN32_CHILD_SESSION_UNSUPPORTED_PLATFORM".into());
+        }
+        // StartProvider owns its Windows sign-in dialog. Do not queue more
+        // attempts behind it or cancel the active request when this one is busy.
+        Some(
+            Arc::clone(&state_arc.win32_child_session_gate)
+                .try_lock_owned()
+                .map_err(|_| "WIN32_CHILD_SESSION_BUSY")?,
+        )
+    } else {
+        None
+    };
     // Establish identity before spawning: destroy/recreate or a later request must
     // invalidate this attempt even if its blocking worker has not started yet.
     let request = begin_controller_connection(&state_arc, &instance_id)?;
-    let is_child_session = matches!(config, ControllerConfig::Win32ChildSession { .. });
     let connection_gate = if is_child_session {
-        Arc::clone(&state_arc.win32_child_session_gate)
+        None
     } else {
-        state_arc.controller_connection_gates.for_config(&config)?
+        Some(state_arc.controller_connection_gates.for_config(&config)?)
     };
     let callback_request = request.clone();
     let on_event: super::types::ControllerEventCallback = Arc::new(move |message, details| {
@@ -1031,14 +1070,16 @@ pub async fn connect_controller_impl(
     let cleanup_instance_id = instance_id.clone();
     let cleanup_request = request.clone();
     let result = tokio::task::spawn_blocking(move || {
-        let _connection = connection_gate.lock().map_err(|e| e.to_string())?;
+        let _child_session = child_session_guard;
+        let _connection = connection_gate
+            .as_ref()
+            .map(|gate| gate.lock())
+            .transpose()
+            .map_err(|e| e.to_string())?;
         if !request.is_active() {
             return Err("CONTROLLER_CONNECTION_SUPERSEDED".to_string());
         }
         if is_child_session {
-            if !cfg!(windows) {
-                return Err("WIN32_CHILD_SESSION_UNSUPPORTED_PLATFORM".into());
-            }
             require_maafw_61_controller()?;
             config.display_options().validate()?;
             if let Some((controller, subscribers)) =
@@ -1168,15 +1209,10 @@ pub async fn connect_controller_impl(
                     .and_then(resolve_hdc_in_path)
                     .ok_or("HARMONYOS_HDC_NOT_FOUND")?;
                 let hdc = hdc.to_str().ok_or("HARMONYOS_HDC_NOT_FOUND")?;
-                Controller::new_harmonyos(
-                    hdc,
-                    serial,
-                    Default::default(),
-                    Default::default(),
-                    "{}",
-                    "",
-                )
-                .map_err(|e| format!("HARMONYOS_CONTROLLER_UNAVAILABLE: {e}"))?
+                HarmonyOSControllerBuilder::new(hdc)
+                    .serial(serial)
+                    .build()
+                    .map_err(|e| format!("HARMONYOS_CONTROLLER_UNAVAILABLE: {e}"))?
             }
             ControllerConfig::Win32 {
                 handle,
@@ -1355,7 +1391,14 @@ pub async fn connect_controller_impl(
             // must drop the Provider before the next attempt acquires the session gate.
             subscribers.subscribe(&instance_id, on_event.clone());
             let conn_id = controller.post_connection().map_err(|e| e.to_string())?;
-            if controller.wait(conn_id) == MaaStatus::SUCCEEDED {
+            // The transport itself bounds its connect exchange to five seconds.
+            // Poll the native job so instance closure can cancel this wait as well.
+            // Toolkit's earlier modal sign-in has no cancellation handle until StartProvider returns.
+            let status =
+                wait_for_win32_child_connection(&request, Duration::from_secs(10), || {
+                    controller.status(conn_id)
+                })?;
+            if status == MaaStatus::SUCCEEDED {
                 update_instance_controller(
                     &state_arc,
                     &instance_id,
@@ -1417,7 +1460,7 @@ mod tests {
     use super::{
         begin_controller_connection, controller_is_poolable, destroy_instance_impl,
         macos_maafw_version_supported, macos_system_version_supported, macos_window_id,
-        resolve_hdc_in_path,
+        resolve_hdc_in_path, wait_for_win32_child_connection, CallbackGuard, Duration, MaaStatus,
     };
     use crate::commands::types::{
         ControllerConfig, ControllerEventSubscribers, InstanceRuntime, MaaState,
@@ -1476,6 +1519,26 @@ mod tests {
             &config(serde_json::json!({ "type": "Win32ChildSession" })),
             true
         ));
+    }
+
+    #[test]
+    fn win32_child_handshake_reports_completion_timeout_and_cancellation() {
+        let request = CallbackGuard::default();
+        assert_eq!(
+            wait_for_win32_child_connection(&request, Duration::ZERO, || MaaStatus::FAILED),
+            Ok(MaaStatus::FAILED)
+        );
+        assert_eq!(
+            wait_for_win32_child_connection(&request, Duration::ZERO, || MaaStatus::RUNNING),
+            Err("WIN32_CHILD_SESSION_CONNECT_TIMEOUT".into())
+        );
+        request.cancel();
+        assert_eq!(
+            wait_for_win32_child_connection(&request, Duration::ZERO, || panic!(
+                "cancelled request must not poll the controller"
+            )),
+            Err("CONTROLLER_CONNECTION_SUPERSEDED".into())
+        );
     }
 
     #[test]

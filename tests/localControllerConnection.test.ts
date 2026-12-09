@@ -39,16 +39,22 @@ test('runtime configs keep display options and never contain a client-provided e
     display_short_side: undefined,
     display_raw: true,
   });
-  assert.deepEqual(
-    buildLocalControllerConfig(adb, { type: 'HarmonyOS', serial: '  192.168.0.4:8710  ' }),
-    {
-      type: 'HarmonyOS',
-      serial: '192.168.0.4:8710',
-      display_short_side: undefined,
-      display_raw: true,
-    },
-  );
-  assert.deepEqual(buildLocalControllerConfig(win32, { type: 'Win32ChildSession' }), {
+  const injectedHdc = {
+    type: 'HarmonyOS' as const,
+    serial: '  192.168.0.4:8710  ',
+    hdc_path: '/ignored/hdc',
+  };
+  assert.deepEqual(buildLocalControllerConfig(adb, injectedHdc), {
+    type: 'HarmonyOS',
+    serial: '192.168.0.4:8710',
+    display_short_side: undefined,
+    display_raw: true,
+  });
+  const injectedProvider = {
+    type: 'Win32ChildSession' as const,
+    connection: 'sentinel-provider-descriptor',
+  };
+  assert.deepEqual(buildLocalControllerConfig(win32, injectedProvider), {
     type: 'Win32ChildSession',
     display_short_side: undefined,
     display_long_side: 1920,

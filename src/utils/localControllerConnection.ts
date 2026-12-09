@@ -30,6 +30,28 @@ export function getLocalControllerConnection(
   return undefined;
 }
 
+/** Keep config import/export compatible without persisting unrecognized provider inputs. */
+export function normalizeSavedLocalConnection(
+  savedDevice: SavedDeviceInfo | undefined,
+): SavedDeviceInfo | undefined {
+  if (!savedDevice || !Object.prototype.hasOwnProperty.call(savedDevice, 'localConnection'))
+    return savedDevice;
+  const { localConnection, ...nativeDevice } = savedDevice;
+  if (localConnection?.type === 'HarmonyOS') {
+    return {
+      ...nativeDevice,
+      localConnection: {
+        type: 'HarmonyOS',
+        serial: typeof localConnection.serial === 'string' ? localConnection.serial : '',
+      },
+    };
+  }
+  if (localConnection?.type === 'Win32ChildSession') {
+    return { ...nativeDevice, localConnection: { type: 'Win32ChildSession' } };
+  }
+  return nativeDevice;
+}
+
 export function buildLocalControllerConfig(
   controller: ControllerItem,
   connection: LocalControllerConnection,

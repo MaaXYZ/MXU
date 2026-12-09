@@ -58,6 +58,9 @@ export function localizeControllerError(error: unknown): unknown {
     HARMONYOS_CONTROLLER_UNAVAILABLE: 'controller.harmonyOSUnavailable',
     WIN32_CHILD_SESSION_UNSUPPORTED_PLATFORM: 'controller.win32ChildSessionUnsupportedPlatform',
     WIN32_CHILD_SESSION_START_FAILED: 'controller.win32ChildSessionStartFailed',
+    WIN32_CHILD_SESSION_BUSY: 'controller.win32ChildSessionBusy',
+    WIN32_CHILD_SESSION_CONNECT_TIMEOUT: 'controller.win32ChildSessionConnectTimeout',
+    LOCAL_CONTROLLER_HOST_ACCESS_REQUIRED: 'controller.localControllerHostAccessRequired',
   } as const;
   for (const [code, key] of Object.entries(controllerErrors)) {
     if (message.includes(code)) return new Error(i18n.t(key));
@@ -118,10 +121,12 @@ async function fetchScreenshot(instanceId: string): Promise<Blob | null> {
   return json.dataUrl ? pngDataUrlToBlob(json.dataUrl) : null;
 }
 
-async function syncMaaVersionToStore(version: string): Promise<void> {
+async function syncMaaVersionToStore(version: string, localControllerAccess = true): Promise<void> {
   try {
     const { useAppStore } = await import('@/stores/appStore');
-    useAppStore.getState().setMaaInitialized(true, version);
+    const state = useAppStore.getState();
+    state.setMaaInitialized(true, version);
+    state.setLocalControllerAccess(localControllerAccess);
   } catch (err) {
     log.debug('同步 MaaFramework 版本到 store 失败:', err);
   }
@@ -201,12 +206,14 @@ export const maaService = {
 
     if (!isTauri()) {
       // 浏览器模式：查询后端是否已初始化，直接复用 Tauri WebView 的初始化结果
-      const result = await apiGet<{ initialized: boolean; version: string | null }>(
-        '/maa/initialized',
-      );
+      const result = await apiGet<{
+        initialized: boolean;
+        version: string | null;
+        local_controller_access?: boolean;
+      }>('/maa/initialized');
       const version = result.version ?? '';
       if (result.initialized) {
-        await syncMaaVersionToStore(version || 'unknown');
+        await syncMaaVersionToStore(version || 'unknown', result.local_controller_access === true);
         log.info('MaaFramework 已初始化 (HTTP)，版本:', version || '(未知)');
       } else {
         log.warn('MaaFramework 后端尚未初始化');
@@ -237,11 +244,13 @@ export const maaService = {
   async getVersion(): Promise<string> {
     log.debug('获取 MaaFramework 版本...');
     if (!isTauri()) {
-      const result = await apiGet<{ initialized: boolean; version: string | null }>(
-        '/maa/initialized',
-      );
+      const result = await apiGet<{
+        initialized: boolean;
+        version: string | null;
+        local_controller_access?: boolean;
+      }>('/maa/initialized');
       const version = result.version ?? '';
-      if (version) await syncMaaVersionToStore(version);
+      if (version) await syncMaaVersionToStore(version, result.local_controller_access === true);
       return version;
     }
     const version = await invoke<string>('maa_get_version');

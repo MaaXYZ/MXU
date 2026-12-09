@@ -67,6 +67,7 @@ export function ConnectionPanel() {
     activeInstanceId,
     instances,
     maaVersion,
+    localControllerAccess,
     cachedAdbDevices,
     cachedWin32Windows,
     cachedWlrootsSockets,
@@ -82,6 +83,9 @@ export function ConnectionPanel() {
     instanceConnectionStatus,
     instanceResourceLoaded,
     setInstanceConnectionStatus,
+    beginLocalConnectionAttempt,
+    finishLocalConnectionAttempt,
+    cancelLocalConnectionAttempt,
     setInstanceResourceLoaded,
     setInstanceSavedDevice,
     connectionPanelExpanded,
@@ -103,8 +107,9 @@ export function ConnectionPanel() {
 
   // 设备相关状态
   const [isSearching, setIsSearching] = useState(false);
-  const [isConnecting, setIsConnecting] = useState(false);
-  const [isConnected, setIsConnected] = useState(false);
+  const [isConnectionBusy, setIsConnecting] = useState(false);
+  const [isChangingLocalConnection, setIsChangingLocalConnection] = useState(false);
+  const [isNativeConnected, setIsConnected] = useState(false);
   const [deviceError, setDeviceError] = useState<string | null>(null);
   const [selectedAdbDevice, setSelectedAdbDevice] = useState<AdbDevice | null>(null);
   const [selectedWindow, setSelectedWindow] = useState<Win32Window | null>(null);
@@ -223,10 +228,14 @@ export function ConnectionPanel() {
     currentController,
     activeInstance?.savedDevice,
   );
-  const canUseLocalConnection = supportsLocalControllerConnections(maaVersion);
-  const localConnectionVersionError = t('controller.frameworkVersionRequired', {
-    version: `v${MIN_LOCAL_CONTROLLER_VERSION}`,
-  });
+  const localConnecting = !!localConnection && storedConnectionStatus === 'Connecting';
+  const isConnecting = isConnectionBusy || isChangingLocalConnection || localConnecting;
+  const isConnected = localConnection ? storedConnectionStatus === 'Connected' : isNativeConnected;
+  const canUseLocalConnection =
+    localControllerAccess && supportsLocalControllerConnections(maaVersion);
+  const localConnectionUnavailable = localControllerAccess
+    ? t('controller.frameworkVersionRequired', { version: `v${MIN_LOCAL_CONTROLLER_VERSION}` })
+    : t('controller.localControllerHostAccessRequired');
   const [iosDevices, setIosDevices] = useState<{ name: string; udid: string }[]>([]);
   const iosSearchGeneration = useRef(0);
   useEffect(() => {
@@ -300,7 +309,8 @@ export function ConnectionPanel() {
 
     // 重置临时状态
     setIsSearching(false);
-    setIsConnecting(storedConnectionStatus === 'Connecting');
+    setIsConnecting(false);
+    setIsChangingLocalConnection(false);
     setIsLoadingResource(false);
     setDeviceError(null);
     setResourceError(null);
@@ -362,17 +372,18 @@ export function ConnectionPanel() {
     }
   }, [activeInstanceId]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // 监听 store 中连接状态变化（当 Toolbar 自动连接时同步状态）
+  // Local connections render their shared (possibly long-running) request state
+  // directly. Only the legacy native controls keep a panel-local busy flag.
   useEffect(() => {
     const isInstanceConnected = storedConnectionStatus === 'Connected';
     // 只在状态从非连接变为已连接时更新，避免覆盖正在连接中的状态
-    if (isInstanceConnected && !isConnecting) {
+    if (isInstanceConnected && !isConnectionBusy) {
       setIsConnected(true);
       setIsConnecting(false);
-    } else if (storedConnectionStatus === 'Disconnected' && !isConnecting) {
+    } else if (storedConnectionStatus === 'Disconnected' && !isConnectionBusy) {
       setIsConnected(false);
     }
-  }, [storedConnectionStatus, isConnecting]);
+  }, [storedConnectionStatus, isConnectionBusy]);
 
   // 监听 store 中资源加载状态变化
   useEffect(() => {
@@ -426,8 +437,7 @@ export function ConnectionPanel() {
     if (autoReconnectAttempted.has(instanceId)) return;
 
     if (localConnection) {
-      if (!canUseLocalConnection) return;
-      autoReconnectAttempted.add(instanceId);
+      if (!canUseLocalConnection || isLoadingResource) return;
       void handleConnect();
       return;
     }
@@ -465,6 +475,7 @@ export function ConnectionPanel() {
     isConnected,
     isConnecting,
     isSearching,
+    isLoadingResource,
     canUseLocalConnection,
   ]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -643,9 +654,14 @@ export function ConnectionPanel() {
     config: ControllerConfig,
     deviceName: string,
     targetType: 'device' | 'window',
+    localAttempt?: symbol,
   ) => {
     await startGlobalCallbackListener();
+    if (localAttempt && useAppStore.getState().localConnectionAttempts[instanceId] !== localAttempt)
+      return;
     const ctrlId = await maaService.connectController(instanceId, config);
+    if (localAttempt && useAppStore.getState().localConnectionAttempts[instanceId] !== localAttempt)
+      return;
 
     // 注册 ctrl_id 与设备/窗口名及类型的映射，用于日志显示
     registerCtrlIdName(instanceId, ctrlId, deviceName || '', targetType);
@@ -653,10 +669,15 @@ export function ConnectionPanel() {
     // 等待连接结果（先查缓存，没有则轮询等待）
     const result = await waitForCtrlResult(ctrlId);
     const isVisible = useAppStore.getState().activeInstanceId === instanceId;
+    const status = result === 'succeeded' ? 'Connected' : 'Disconnected';
+    if (localAttempt) {
+      if (!finishLocalConnectionAttempt(instanceId, localAttempt, status)) return;
+    } else {
+      setInstanceConnectionStatus(instanceId, status);
+    }
 
     if (result === 'succeeded') {
-      setInstanceConnectionStatus(instanceId, 'Connected');
-      if (isVisible) {
+      if (isVisible && !localAttempt) {
         setIsConnected(true);
         setIsConnecting(false);
       }
@@ -671,11 +692,12 @@ export function ConnectionPanel() {
         : t('controller.connectedLog', { name: controllerDisplayName });
       addLog(instanceId, { type: 'info', message: logMessage });
     } else {
-      setInstanceConnectionStatus(instanceId, 'Disconnected');
       if (isVisible) {
         setDeviceError(t('controller.connectionFailed'));
-        setIsConnected(false);
-        setIsConnecting(false);
+        if (!localAttempt) {
+          setIsConnected(false);
+          setIsConnecting(false);
+        }
       }
     }
   };
@@ -683,20 +705,27 @@ export function ConnectionPanel() {
   // 连接设备
   const handleConnect = async (selectedIosUdid = iosUdid) => {
     if (!currentController) return;
-    if (localConnection && !canUseLocalConnection) return;
-
-    setIsConnecting(true);
-    setDeviceError(null);
+    if (localConnection && (!canUseLocalConnection || isLoadingResource)) return;
+    let localAttempt: symbol | undefined;
     if (localConnection) {
+      localAttempt = beginLocalConnectionAttempt(instanceId);
+      if (!localAttempt) return;
       autoReconnectAttempted.add(instanceId);
-      setInstanceConnectionStatus(instanceId, 'Connecting');
+    } else {
+      setIsConnecting(true);
     }
+    setDeviceError(null);
 
     try {
       const initialized = await ensureMaaInitialized();
       if (!initialized) {
         throw new Error(t('maa.initFailed'));
       }
+      if (
+        localAttempt &&
+        useAppStore.getState().localConnectionAttempts[instanceId] !== localAttempt
+      )
+        return;
 
       await maaService.createInstance(instanceId).catch(() => {});
 
@@ -766,21 +795,28 @@ export function ConnectionPanel() {
         );
       }
 
-      await connectControllerInternal(config, deviceName, targetType);
+      await connectControllerInternal(config, deviceName, targetType, localAttempt);
     } catch (err) {
-      setInstanceConnectionStatus(instanceId, 'Disconnected');
+      if (localAttempt) {
+        if (!finishLocalConnectionAttempt(instanceId, localAttempt, 'Disconnected')) return;
+      } else {
+        setInstanceConnectionStatus(instanceId, 'Disconnected');
+      }
       if (useAppStore.getState().activeInstanceId === instanceId) {
         setDeviceError(controllerErrorMessage(err));
-        setIsConnected(false);
-        setIsConnecting(false);
+        if (!localAttempt) {
+          setIsConnected(false);
+          setIsConnecting(false);
+        }
       }
     }
   };
 
   const disconnectForLocalConnection = async (updateDevice?: () => void) => {
-    if (!instanceId) return;
-    setIsConnecting(true);
+    if (!instanceId || isLoadingResource) return;
+    setIsChangingLocalConnection(true);
     setDeviceError(null);
+    cancelLocalConnectionAttempt(instanceId);
     try {
       await maaService.destroyInstance(instanceId);
       autoReconnectAttempted.add(instanceId);
@@ -789,14 +825,18 @@ export function ConnectionPanel() {
       setInstanceResourceLoaded(instanceId, false);
       if (useAppStore.getState().activeInstanceId === instanceId) {
         setIsConnected(false);
+        setIsResourceLoaded(false);
+        lastLoadedResourceRef.current = null;
         setShowDeviceDropdown(false);
+        setShowResourceDropdown(false);
       }
     } catch (err) {
       if (useAppStore.getState().activeInstanceId === instanceId) {
         setDeviceError(controllerErrorMessage(err));
       }
     } finally {
-      if (useAppStore.getState().activeInstanceId === instanceId) setIsConnecting(false);
+      if (useAppStore.getState().activeInstanceId === instanceId)
+        setIsChangingLocalConnection(false);
     }
   };
 
@@ -1442,6 +1482,10 @@ export function ConnectionPanel() {
 
   const deviceList = getDeviceList();
   const canDisconnectLocal = !!localConnection && isConnected;
+  const canCancelLocal =
+    localConnection?.type === 'Win32ChildSession' && localConnecting && !isChangingLocalConnection;
+  const resourceSwitchDisabled =
+    isLoadingResource || isRunning || isChangingLocalConnection || localConnecting;
 
   // 状态指示器
   const StatusIndicator = () => {
@@ -1734,7 +1778,7 @@ export function ConnectionPanel() {
                 <select
                   value={localConnection?.type ?? 'native'}
                   onChange={(e) => setUseLocalConnection(e.target.value !== 'native')}
-                  disabled={isConnecting || isSearching || isRunning}
+                  disabled={isConnecting || isSearching || isRunning || isLoadingResource}
                   className="rounded-md border border-border bg-bg-tertiary px-2 py-1 text-text-primary disabled:opacity-60"
                 >
                   <option value="native">
@@ -1750,7 +1794,7 @@ export function ConnectionPanel() {
             {localConnection && (
               <p className="text-xs text-text-secondary">
                 {!canUseLocalConnection
-                  ? localConnectionVersionError
+                  ? localConnectionUnavailable
                   : localConnection.type === 'HarmonyOS'
                     ? t('controller.harmonyOSDescription')
                     : t('controller.win32ChildSessionDescription')}
@@ -1796,16 +1840,21 @@ export function ConnectionPanel() {
                 )}
                 <button
                   onClick={() =>
-                    canDisconnectLocal ? disconnectForLocalConnection() : handleConnect()
+                    canDisconnectLocal || canCancelLocal
+                      ? disconnectForLocalConnection()
+                      : handleConnect()
                   }
                   disabled={
-                    isConnecting ||
+                    (isConnecting && !canCancelLocal) ||
                     isRunning ||
-                    (!canDisconnectLocal && (isConnected || !canConnect()))
+                    (!!localConnection && isLoadingResource) ||
+                    (!canCancelLocal && !canDisconnectLocal && (isConnected || !canConnect()))
                   }
                   className={clsx(
                     'flex items-center justify-center px-3 py-1.5 rounded-md border transition-colors',
-                    canDisconnectLocal && !isConnecting && !isRunning
+                    (canDisconnectLocal || canCancelLocal) &&
+                      !isChangingLocalConnection &&
+                      !isRunning
                       ? 'bg-bg-tertiary border-border text-text-primary hover:bg-bg-hover'
                       : isConnected
                         ? 'bg-success/20 border-success/50 cursor-not-allowed'
@@ -1813,7 +1862,13 @@ export function ConnectionPanel() {
                           ? 'bg-bg-tertiary border-border opacity-50 cursor-not-allowed'
                           : 'bg-accent border-accent text-white hover:bg-accent-hover',
                   )}
-                  title={t(canDisconnectLocal ? 'controller.disconnect' : 'controller.connect')}
+                  title={t(
+                    canCancelLocal
+                      ? 'common.cancel'
+                      : canDisconnectLocal
+                        ? 'controller.disconnect'
+                        : 'controller.connect',
+                  )}
                 >
                   {isConnecting ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin text-text-secondary" />
@@ -1827,7 +1882,13 @@ export function ConnectionPanel() {
                   {(controllerType === 'Custom' ||
                     localConnection?.type === 'Win32ChildSession') && (
                     <span className="ms-1">
-                      {t(canDisconnectLocal ? 'controller.disconnect' : 'controller.connect')}
+                      {t(
+                        canCancelLocal
+                          ? 'common.cancel'
+                          : canDisconnectLocal
+                            ? 'controller.disconnect'
+                            : 'controller.connect',
+                      )}
                     </span>
                   )}
                 </button>
@@ -1982,18 +2043,18 @@ export function ConnectionPanel() {
                   <button
                     ref={resourceDropdownRef}
                     onClick={() => {
-                      if (isLoadingResource || activeInstance?.isRunning) return;
+                      if (resourceSwitchDisabled) return;
                       if (!showResourceDropdown) {
                         setResourceDropdownPos(calcDropdownPositionUp(resourceDropdownRef));
                       }
                       setShowResourceDropdown(!showResourceDropdown);
                     }}
-                    disabled={isLoadingResource || activeInstance?.isRunning || false}
+                    disabled={resourceSwitchDisabled}
                     className={clsx(
                       'w-full flex items-center justify-between px-2.5 py-1.5 rounded-md border transition-colors text-sm',
                       'bg-bg-tertiary',
                       isSelectedIncompatible ? 'border-warning/50' : 'border-border',
-                      isLoadingResource || activeInstance?.isRunning
+                      resourceSwitchDisabled
                         ? 'opacity-60 cursor-not-allowed'
                         : 'hover:border-accent cursor-pointer',
                     )}
@@ -2054,8 +2115,12 @@ export function ConnectionPanel() {
                     return (
                       <button
                         key={resource.name}
-                        onClick={() => !isIncompatible && handleResourceSelect(resource)}
-                        disabled={isIncompatible}
+                        onClick={() =>
+                          !isIncompatible &&
+                          !resourceSwitchDisabled &&
+                          handleResourceSelect(resource)
+                        }
+                        disabled={isIncompatible || resourceSwitchDisabled}
                         className={clsx(
                           'w-full flex items-center justify-between px-2.5 py-1.5 text-left transition-colors',
                           isIncompatible

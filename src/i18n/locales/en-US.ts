@@ -463,8 +463,14 @@ export default {
     harmonyOSUnavailable:
       'The installed MaaFramework package could not create a HarmonyOS controller.',
     win32ChildSession: 'Windows child desktop (RDP)',
+    localControllerHostAccessRequired:
+      'Start this connection in the MXU desktop app or in a browser at localhost on the MXU host.',
+    win32ChildSessionBusy:
+      'Another Windows child desktop connection is still starting. Finish or dismiss the Windows sign-in prompt before retrying.',
+    win32ChildSessionConnectTimeout:
+      'The Windows child desktop Provider did not respond in time. Try connecting again.',
     win32ChildSessionDescription:
-      'Controls the whole child desktop instead of a window on the main desktop. Windows may ask you to sign in.',
+      'Controls the whole child desktop instead of a window on the main desktop. Complete or dismiss any sign-in prompt in Windows.',
     win32ChildSessionUnsupportedPlatform:
       'Windows child desktops are only available on Windows hosts.',
     win32ChildSessionStartFailed:

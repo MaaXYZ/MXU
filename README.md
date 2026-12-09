@@ -54,8 +54,10 @@ your-project/
 
 MaaFramework `v6.1.0-beta.1` 及以上提供两种可选的连接方式。它们随 MXU 实例保存，不需要修改 `interface.json`。
 
+请在 MXU 桌面应用或宿主机上的本机 Web UI（例如 `http://localhost:12701`）发起这两种连接。局域网 Web UI 仍可操作已连接的实例和使用普通控制器。
+
 - **HarmonyOS（HDC）**：选择项目的 `Adb` 控制器，再在连接面板选择 HarmonyOS。先在运行 MXU 的主机安装 `hdc` 并将它加入 `PATH`。只有一台设备时可留空序列号，连接多台设备时请填写 `hdc list targets` 中的目标序列号。
-- **Windows 子桌面（RDP）**：在 Windows 上选择项目的 `Win32` 控制器，再在连接面板选择 Windows 子桌面。请保留 MaaFramework 发布包 `bin` 中的 `MaaControllerProvider.exe` 及相关库。控制器操作整个子桌面，不使用主桌面的窗口筛选或截图与输入方式设置。可以在子桌面内打开应用，或由任务中的 `StartApp` 启动。Windows 可能会弹出授权及登录窗口。
+- **Windows 子桌面（RDP）**：在 Windows 上选择项目的 `Win32` 控制器，再在连接面板选择 Windows 子桌面。请保留 MaaFramework 发布包 `bin` 中的 `MaaControllerProvider.exe` 及相关库。控制器操作整个子桌面，不使用主桌面的窗口筛选或截图与输入方式设置。可以在子桌面内打开应用，或由任务中的 `StartApp` 启动。若 Windows 弹出授权或登录窗口，请在系统窗口中完成或取消操作。取消 MXU 中的连接请求不会关闭系统弹窗，仍需在 Windows 中关闭弹窗后才能发起下一次连接。
 
 ### 命令行参数
 

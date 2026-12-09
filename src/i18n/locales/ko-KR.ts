@@ -445,8 +445,14 @@ export default {
     harmonyOSSerialInvalid: '공백 없이 올바른 HDC 장치 일련번호를 입력하세요.',
     harmonyOSUnavailable: '설치된 MaaFramework에서 HarmonyOS 컨트롤러를 만들 수 없습니다.',
     win32ChildSession: 'Windows 하위 데스크톱(RDP)',
+    localControllerHostAccessRequired:
+      'MXU 호스트의 데스크톱 앱 또는 localhost로 연 웹 UI에서 이 연결을 시작하세요.',
+    win32ChildSessionBusy:
+      '다른 Windows 하위 데스크톱 연결을 시작하고 있습니다. Windows 로그인 창에서 로그인을 완료하거나 창을 닫은 뒤 다시 시도하세요.',
+    win32ChildSessionConnectTimeout:
+      'Windows 하위 데스크톱 Provider가 제시간에 응답하지 않았습니다. 다시 연결하세요.',
     win32ChildSessionDescription:
-      '기본 데스크톱의 창 대신 하위 데스크톱 전체를 제어합니다. Windows에서 로그인을 요청할 수 있습니다.',
+      '기본 데스크톱의 창 대신 하위 데스크톱 전체를 제어합니다. Windows 로그인 창이 표시되면 그 창에서 로그인하거나 취소하세요.',
     win32ChildSessionUnsupportedPlatform:
       'Windows 하위 데스크톱은 Windows 호스트에서만 사용할 수 있습니다.',
     win32ChildSessionStartFailed:

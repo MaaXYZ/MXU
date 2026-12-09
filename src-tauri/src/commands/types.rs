@@ -960,7 +960,7 @@ pub struct MaaState {
     pub controller_pool: Mutex<HashMap<ControllerConfig, ControllerPoolEntry>>,
     pub controller_connection_gates: super::callback_lifecycle::ConnectionGates<ControllerConfig>,
     /// The bundled provider owns a single local child desktop, regardless of display options.
-    pub win32_child_session_gate: Arc<Mutex<()>>,
+    pub win32_child_session_gate: Arc<tokio::sync::Mutex<()>>,
     /// 缓存的 ADB 设备列表（全局共享，避免重复搜索）
     pub cached_adb_devices: Mutex<Vec<AdbDevice>>,
     /// 缓存的 Win32 窗口列表（全局共享）

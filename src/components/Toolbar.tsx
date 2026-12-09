@@ -500,10 +500,13 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
 
       try {
         if (localConnection) {
-          if (instanceConnectionStatus[targetId] === 'Connecting') {
+          if (useAppStore.getState().localConnectionAttempts[targetId]) {
             return failStart(t('controller.connecting'));
           }
           await ensureMaaInitialized();
+          if (!isTargetConnected && !useAppStore.getState().localControllerAccess) {
+            return failStart(t('controller.localControllerHostAccessRequired'));
+          }
           if (!supportsLocalControllerConnections(useAppStore.getState().maaVersion)) {
             return failStart(
               t('controller.frameworkVersionRequired', {
@@ -778,6 +781,11 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
           }
         }
 
+        // A remote WebUI may use a connection already opened on the host, but cannot
+        // open or replace it. Check the existing connection after pre-actions.
+        if (localConnection && !useAppStore.getState().localControllerAccess)
+          needsReconnect = false;
+
         // 前置程序重启了应用，旧连接已失效，重置连接状态以强制重新连接
         if (needsReconnect && isTargetConnected) {
           log.info(`实例 ${targetInstance.name}: 前置程序已重启应用，重置连接状态以重新连接`);
@@ -798,6 +806,9 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
 
         // 如果未连接（或需要重连），尝试自动连接
         if (!isTargetConnected || needsReconnect) {
+          if (localConnection && !useAppStore.getState().localControllerAccess) {
+            return failStart(t('controller.localControllerHostAccessRequired'));
+          }
           const controllerType = controller?.type;
 
           await ensureMaaInitialized();
@@ -974,30 +985,71 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
 
           const maxRetries = 3;
           let connectResult = false;
+          const localAttempt = localConnection
+            ? useAppStore.getState().beginLocalConnectionAttempt(targetId)
+            : undefined;
+          if (localConnection && !localAttempt) return failStart(t('controller.connecting'));
 
-          for (let retry = 0; retry < maxRetries && !connectResult; retry++) {
-            if (retry > 0) {
-              throwIfPreActionStopped(targetId);
-              log.info(`实例 ${targetInstance.name}: 连接失败，第 ${retry} 次重试...`);
-              addLog(targetId, {
-                type: 'info',
-                message: t('taskList.autoConnect.retryConnect', { attempt: retry }),
-              });
-              await waitWithStopCheck(2000, targetId);
+          let unsubscribe: (() => void) | undefined;
+          const cancelled =
+            localAttempt &&
+            new Promise<never>((_, reject) => {
+              unsubscribe = useAppStore.subscribe(
+                (state) => state.localConnectionAttempts[targetId],
+                (current) => {
+                  if (current !== localAttempt)
+                    reject(
+                      new ControllerConnectionSupersededError(t('controller.connectionSuperseded')),
+                    );
+                },
+              );
+            });
+          const interruptible = <T,>(work: Promise<T>) =>
+            cancelled ? Promise.race([work, cancelled]) : work;
+
+          try {
+            for (let retry = 0; retry < maxRetries && !connectResult; retry++) {
+              if (retry > 0) {
+                throwIfPreActionStopped(targetId);
+                log.info(`实例 ${targetInstance.name}: 连接失败，第 ${retry} 次重试...`);
+                addLog(targetId, {
+                  type: 'info',
+                  message: t('taskList.autoConnect.retryConnect', { attempt: retry }),
+                });
+                await interruptible(waitWithStopCheck(2000, targetId));
+              }
+
+              // Start the cache before posting, including native/synthetic callbacks
+              // which can arrive before connectController returns its operation ID.
+              await interruptible(startGlobalCallbackListener());
+              if (
+                localAttempt &&
+                useAppStore.getState().localConnectionAttempts[targetId] !== localAttempt
+              ) {
+                throw new ControllerConnectionSupersededError(t('controller.connectionSuperseded'));
+              }
+              const ctrlId = await interruptible(maaService.connectController(targetId, config));
+              registerCtrlIdName(targetId, ctrlId, deviceName, targetType);
+              // A state-changed notification belongs to the instance, not this request.
+              // Only this globally unique action ID can complete this connection.
+              connectResult = (await interruptible(waitForCtrlResult(ctrlId))) === 'succeeded';
+              if (connectResult && !localAttempt) {
+                if (config.type === 'IOS')
+                  useAppStore.getState().setInstanceSavedDevice(targetId, { iosUdid: config.udid });
+                setInstanceConnectionStatus(targetId, 'Connected');
+              }
             }
-
-            // Start the cache before posting, including native/synthetic callbacks
-            // which can arrive before connectController returns its operation ID.
-            await startGlobalCallbackListener();
-            const ctrlId = await maaService.connectController(targetId, config);
-            registerCtrlIdName(targetId, ctrlId, deviceName, targetType);
-            // A state-changed notification belongs to the instance, not this request.
-            // Only this globally unique action ID can complete this connection.
-            connectResult = (await waitForCtrlResult(ctrlId)) === 'succeeded';
-            if (connectResult) {
-              if (config.type === 'IOS')
-                useAppStore.getState().setInstanceSavedDevice(targetId, { iosUdid: config.udid });
-              setInstanceConnectionStatus(targetId, 'Connected');
+          } finally {
+            unsubscribe?.();
+            if (localAttempt) {
+              const finished = useAppStore
+                .getState()
+                .finishLocalConnectionAttempt(
+                  targetId,
+                  localAttempt,
+                  connectResult ? 'Connected' : 'Disconnected',
+                );
+              if (!finished) connectResult = false;
             }
           }
 
