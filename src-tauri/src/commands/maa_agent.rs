@@ -734,14 +734,7 @@ pub async fn start_tasks_impl(
             info!("[start_tasks] Starting {} agent(s)...", configs.len());
 
             // PI v2.11.0: 使用后端实际数据目录，不随资源目录或客户端传值变化。
-            let data_dir = super::utils::get_app_data_dir()?;
-            let data_dir = if data_dir.is_absolute() {
-                data_dir
-            } else {
-                std::env::current_dir()
-                    .map_err(|e| e.to_string())?
-                    .join(data_dir)
-            };
+            let data_dir = super::utils::resolve_user_data_dir()?;
             let mut pi_envs = pi_envs.unwrap_or_default();
             pi_envs.insert(
                 "PI_USER_DATA_DIR".to_string(),

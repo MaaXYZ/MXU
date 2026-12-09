@@ -401,6 +401,19 @@ pub fn get_app_data_dir() -> Result<PathBuf, String> {
     }
 }
 
+/// 解析 `PI_USER_DATA_DIR` 的取值：应用数据目录转成绝对路径。
+/// Agent 与 pretask 共用，确保两者看到的是同一个目录。
+pub fn resolve_user_data_dir() -> Result<PathBuf, String> {
+    let data_dir = get_app_data_dir()?;
+    if data_dir.is_absolute() {
+        Ok(data_dir)
+    } else {
+        std::env::current_dir()
+            .map_err(|e| e.to_string())
+            .map(|cwd| cwd.join(data_dir))
+    }
+}
+
 #[cfg(all(target_os = "linux", feature = "xdg-data-dir"))]
 fn linux_data_dir(
     interface_content: Option<&str>,
