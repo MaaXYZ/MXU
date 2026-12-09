@@ -34,11 +34,8 @@ export function BadPathModal({ show, type }: BadPathModalProps) {
       ),
     },
     missing_interface: {
-      title: t('badPath.missingInterfaceTitle', '程序旁边少了必要的文件'),
-      description: t(
-        'badPath.missingInterfaceDescription',
-        '找不到 interface.json，程序可能被单独复制出来了。请在解压的文件夹里打开，桌面快捷方式可通过右键程序 →「发送到」创建。',
-      ),
+      title: t('badPath.missingInterfaceTitle'),
+      description: t('badPath.missingInterfaceDescription'),
     },
   }[type];
 
