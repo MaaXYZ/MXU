@@ -446,7 +446,24 @@ fn prepare_win32_child_session(
     instance_id: &str,
     request: &CallbackGuard,
     config: &ControllerConfig,
-) -> Result<Option<(Controller, Arc<super::types::ControllerEventSubscribers>)>, String> {
+    on_event: &super::types::ControllerEventCallback,
+) -> Result<bool, String> {
+    let reusable_controller = {
+        let instances = state.instances.lock().map_err(|e| e.to_string())?;
+        let instance = instances
+            .get(instance_id)
+            .filter(|instance| instance.controller_request.is_current(request))
+            .ok_or("CONTROLLER_CONNECTION_SUPERSEDED")?;
+        if instance.controller_config.as_ref() == Some(config) {
+            instance.controller.clone()
+        } else {
+            None
+        }
+    };
+    // Maa's IPC connected() shares a native mutex with in-flight Provider
+    // operations. Do not hold the global instances lock while probing it.
+    let can_reuse = reusable_controller.is_some_and(|controller| controller.connected());
+
     let (old_controller, old_tasker) = {
         let mut instances = state.instances.lock().map_err(|e| e.to_string())?;
         let instance = instances
@@ -457,17 +474,15 @@ fn prepare_win32_child_session(
             instance.controller_config,
             Some(ControllerConfig::Win32ChildSession { .. })
         ) {
-            return Ok(None);
+            return Ok(false);
         }
 
-        // Reuse a healthy session owned by this instance (never shared through the pool).
-        if instance.controller_config.as_ref() == Some(config) {
-            if let (Some(controller), Some(subscribers)) =
-                (&instance.controller, &instance.controller_subscribers)
-            {
-                if controller.connected() {
-                    return Ok(Some((controller.clone(), Arc::clone(subscribers))));
-                }
+        // Reinstall our subscription without throwing away a Tasker already
+        // bound to this controller. The current request still owns this instance.
+        if can_reuse {
+            if let Some(subscribers) = &instance.controller_subscribers {
+                subscribers.subscribe(instance_id, Arc::clone(on_event));
+                return Ok(true);
             }
         }
 
@@ -479,7 +494,7 @@ fn prepare_win32_child_session(
     };
     drop(old_tasker);
     drop(old_controller);
-    Ok(None)
+    Ok(false)
 }
 
 fn wait_for_win32_child_connection(
@@ -1082,18 +1097,8 @@ pub async fn connect_controller_impl(
         if is_child_session {
             require_maafw_61_controller()?;
             config.display_options().validate()?;
-            if let Some((controller, subscribers)) =
-                prepare_win32_child_session(&state_arc, &instance_id, &request, &config)?
+            if prepare_win32_child_session(&state_arc, &instance_id, &request, &config, &on_event)?
             {
-                update_instance_controller(
-                    &state_arc,
-                    &instance_id,
-                    controller,
-                    config,
-                    subscribers,
-                    &request,
-                    on_event.clone(),
-                )?;
                 return Ok(report_reused_connection(&on_event));
             }
         }

@@ -4,9 +4,12 @@ import { createRoot } from 'react-dom/client';
 import { DashboardView } from '@/components/DashboardView';
 import { ConnectionPanel } from '@/components/ConnectionPanel';
 import { ScreenshotPanel } from '@/components/ScreenshotPanel';
+import { Toolbar } from '@/components/Toolbar';
 import { autoReconnectAttempted } from '@/components/connection/callbackCache';
 import { useAppStore } from '@/stores/appStore';
 import { maaService } from '@/services/maaService';
+import { taskStartService } from '@/services/taskStartService';
+import { pretaskName } from '@/types/pretasks';
 import i18n from '@/i18n';
 
 const id = 'dashboard-fixture';
@@ -444,6 +447,97 @@ async function probeLocalConnectionPanel() {
   check(
     'returning to the tab after a failed handshake enables retry',
     button('controller.connect') && !button('controller.connect').disabled,
+  );
+
+  const preparation = { name: 'prepare', exec: 'prepare-on-host.exe' };
+  const pipeline = {
+    Launch: {
+      action: 'StartApp',
+      package: '"C:\\Program Files\\Example\\Example.exe" --windowed',
+      next: ['Exit'],
+    },
+    Exit: { action: 'StopApp', package: 'Example.exe' },
+  };
+  const task = {
+    name: 'launch',
+    entry: 'Launch',
+    controller: ['desktop'],
+    pipeline_override: pipeline,
+  };
+  const instanceSetup = {
+    id: instance,
+    name: 'child desktop',
+    isRunning: false,
+    savedDevice: { localConnection: { type: 'Win32ChildSession' } },
+    selectedTasks: [
+      {
+        id: 'host-preparation',
+        enabled: true,
+        taskName: pretaskName(preparation),
+        optionValues: {},
+      },
+      { id: 'launch-task', enabled: true, taskName: task.name, optionValues: {} },
+    ],
+    preActions: [{ id: 'host-action', enabled: true, program: 'action-on-host.exe', args: '' }],
+  };
+  const operations = [];
+  let stateConnected = true;
+  let connId = 203;
+  Object.assign(maaService, {
+    setPreActionStop: async () => {},
+    runPretask: async (_id, exec) => {
+      operations.push(`pretask:${exec}`);
+      return 0;
+    },
+    runAction: async (_id, exec) => {
+      operations.push(`preaction:${exec}`);
+      return 0;
+    },
+    getInstanceState: async () => ({
+      connectionStatus: stateConnected ? 'Connected' : 'Disconnected',
+      resourceLoaded: true,
+    }),
+    connectController: async (_id, config) => {
+      operations.push(`connect:${config.type}`);
+      stateConnected = true;
+      callback('Controller.Action.Succeeded', { ctrl_id: connId++ });
+      return connId - 1;
+    },
+    startTasks: async (_id, configs) => {
+      operations.push('submit');
+      check(
+        `${operations.includes('connect:Win32ChildSession') ? 'reconnected' : 'reused'} child desktop receives the exact StartApp and StopApp pipeline`,
+        configs.length === 1 &&
+          configs[0].entry === 'Launch' &&
+          JSON.stringify(JSON.parse(configs[0].pipeline_override)) === JSON.stringify([pipeline]),
+      );
+      return [42];
+    },
+  });
+  useAppStore.setState((state) => ({
+    instances: [instanceSetup],
+    instanceConnectionStatus: { [instance]: 'Connected' },
+    instanceResourceLoaded: { [instance]: true },
+    projectInterface: { ...state.projectInterface, pretask: [preparation], task: [task] },
+  }));
+  render(<Toolbar showAddPanel={false} onToggleAddPanel={() => {}} />);
+  await settle();
+  const start = async () => taskStartService.start(useAppStore.getState().instances[0]);
+  check(
+    'host preparation runs before submitting to the existing child desktop',
+    (await start()) &&
+      operations.join() === 'pretask:prepare-on-host.exe,preaction:action-on-host.exe,submit',
+  );
+
+  operations.length = 0;
+  stateConnected = false;
+  useAppStore.setState({ instances: [instanceSetup] });
+  await settle();
+  check(
+    'a genuinely disconnected child desktop reconnects before task submission',
+    (await start()) &&
+      operations.join() ===
+        'pretask:prepare-on-host.exe,preaction:action-on-host.exe,connect:Win32ChildSession,submit',
   );
 }
 

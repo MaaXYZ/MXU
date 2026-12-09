@@ -57,7 +57,13 @@ MaaFramework `v6.1.0-beta.1` 及以上提供两种可选的连接方式。它们
 请在 MXU 桌面应用或宿主机上的本机 Web UI（例如 `http://localhost:12701`）发起这两种连接。局域网 Web UI 仍可操作已连接的实例和使用普通控制器。
 
 - **HarmonyOS（HDC）**：选择项目的 `Adb` 控制器，再在连接面板选择 HarmonyOS。先在运行 MXU 的主机安装 `hdc` 并将它加入 `PATH`。只有一台设备时可留空序列号，连接多台设备时请填写 `hdc list targets` 中的目标序列号。
-- **Windows 子桌面（RDP）**：在 Windows 上选择项目的 `Win32` 控制器，再在连接面板选择 Windows 子桌面。请保留 MaaFramework 发布包 `bin` 中的 `MaaControllerProvider.exe` 及相关库。控制器操作整个子桌面，不使用主桌面的窗口筛选或截图与输入方式设置。可以在子桌面内打开应用，或由任务中的 `StartApp` 启动。若 Windows 弹出授权或登录窗口，请在系统窗口中完成或取消操作。取消 MXU 中的连接请求不会关闭系统弹窗，仍需在 Windows 中关闭弹窗后才能发起下一次连接。
+- **Windows 子桌面（RDP）**：在 Windows 上选择项目的 `Win32` 控制器，再在连接面板选择 Windows 子桌面。请将 MaaFramework 发布包 `bin` 中的 `MaaToolkit.dll`、`MaaControllerProvider.exe`、`MaaIpcControlUnit.dll`、`MaaWin32ControlUnit.dll` 等同架构依赖一起解压到 `maafw`。若 Windows 弹出授权或登录窗口，请在系统窗口中完成或取消操作。取消 MXU 中的连接请求不会关闭系统弹窗，仍需在 Windows 中关闭弹窗后才能发起下一次连接。
+
+**在子桌面中启动或停止应用**
+
+- MXU 前置程序、PI 的 `pretask` 和 Pipeline 的 `Command` 仍在运行 MXU 的主会话中执行，不会自动启动子桌面中的应用。请先在子桌面中打开应用，或者让项目的 Pipeline 在连接后执行 `StartApp`。
+- `StartApp` 的 `package` 是 Windows 命令行。建议使用绝对路径，路径包含空格时加双引号，例如 JSON 字符串 `"\"C:\\Program Files\\Example\\Example.exe\" --windowed"`。启动成功仅表示已创建进程，需要时应在 Pipeline 中等待界面就绪。`StopApp` 的 `package` 填可执行文件名（例如 `Example.exe`），不能留空或填写完整路径。它只在子会话中匹配，可能停止多个同名进程。
+- Provider 使用 `ScreenDC` 获取子桌面主显示器的画面，使用 `Seize` 发送鼠标和键盘输入。它控制整个子桌面，不使用 `Win32` 的窗口筛选或截图与输入方式设置，也不支持 `BindTarget`。依赖这些功能的任务需要调整 Pipeline，或继续使用普通 Win32 连接。断开子桌面不会退出其中的应用，成功重连后可继续使用原来的窗口。[MaaFramework IPC 控制器文档](https://github.com/MaaXYZ/MaaFramework/blob/main/docs/en_us/2.5-IpcController.md#bundled-windows-child-session-provider)
 
 ### 命令行参数
 

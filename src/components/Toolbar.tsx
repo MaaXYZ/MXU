@@ -626,7 +626,9 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
               );
               throwIfPreActionStopped(targetId);
               preActionExecuted = true;
-              needsReconnect = true;
+              // These programs run on the host. Starting one does not replace
+              // the child desktop's controller. Check its actual state below.
+              needsReconnect = localConnection?.type !== 'Win32ChildSession';
 
               if (exitCode !== 0) {
                 log.warn(`实例 ${targetInstance.name}: 前置动作退出码非零:`, exitCode);
