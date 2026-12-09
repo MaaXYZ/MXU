@@ -88,6 +88,27 @@ test('instance config preserves local transports without changing the PI control
   );
 });
 
+test('closing an instance releases its RDP Provider without tearing down native connections', (t) => {
+  const app = store.useAppStore;
+  app.getState().setProjectInterface({
+    ...project(),
+    controller: [...project().controller, { name: 'Phone', type: 'Adb' }],
+  });
+  const rdp = app.getState().createInstance();
+  const switched = app.getState().createInstance();
+  const native = app.getState().createInstance();
+  for (const id of [rdp, switched]) {
+    app.getState().setInstanceSavedDevice(id, { localConnection: { type: 'Win32ChildSession' } });
+  }
+  app.getState().setSelectedController(switched, 'Phone');
+  const destroy = t.mock.method(maa.maaService, 'destroyInstance', async () => {});
+  for (const id of [rdp, switched, native]) app.getState().removeInstance(id);
+  assert.deepEqual(
+    destroy.mock.calls.map((call) => call.arguments),
+    [[rdp]],
+  );
+});
+
 const project = () => ({
   interface_version: 2 as const,
   name: 'test',

@@ -805,6 +805,14 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
             log.warn('创建实例失败（可能已存在）:', err);
           });
 
+          if (
+            localConnection?.type === 'Win32ChildSession' &&
+            !useAppStore.getState().instances.some((instance) => instance.id === targetId)
+          ) {
+            await maaService.destroyInstance(targetId).catch(() => {});
+            return false;
+          }
+
           let config: ControllerConfig | null = null;
           let deviceName = '';
           let targetType: 'device' | 'window' = 'device';

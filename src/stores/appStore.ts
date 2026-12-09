@@ -532,6 +532,10 @@ export const useAppStore = create<AppState>()(
     },
 
     removeInstance: (id) => {
+      const usesChildSession = get().instances.some(
+        (instance) =>
+          instance.id === id && instance.savedDevice?.localConnection?.type === 'Win32ChildSession',
+      );
       get().clearControllerRuntimeState(id);
 
       set((state) => {
@@ -591,6 +595,13 @@ export const useAppStore = create<AppState>()(
           ...autoStartUpdate,
         };
       });
+
+      if (usesChildSession) {
+        // The instance owns an exclusive Windows Provider even after its tab disappears.
+        void maaService.destroyInstance(id).catch((err) => {
+          loggers.app.warn(`关闭实例 ${id} 的 Windows 子会话失败`, err);
+        });
+      }
     },
 
     setActiveInstance: (id) => set({ activeInstanceId: id }),

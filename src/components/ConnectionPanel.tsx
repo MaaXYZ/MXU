@@ -700,6 +700,15 @@ export function ConnectionPanel() {
 
       await maaService.createInstance(instanceId).catch(() => {});
 
+      if (
+        localConnection?.type === 'Win32ChildSession' &&
+        !useAppStore.getState().instances.some((instance) => instance.id === instanceId)
+      ) {
+        // The tab was closed before the pending connect request reached the backend.
+        await maaService.destroyInstance(instanceId).catch(() => {});
+        return;
+      }
+
       let config: ControllerConfig;
       let deviceName = '';
       let targetType: 'device' | 'window' = 'device';
