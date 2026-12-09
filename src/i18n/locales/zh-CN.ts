@@ -645,8 +645,7 @@ export default {
     openConfigDir: '打开配置目录',
     openLogDir: '打开日志目录',
     exportLogs: '导出日志',
-    exportLogsHint:
-      '打包日志和 config，并按压缩包 24.5 MB 上限自动保留最近调试图片；开启「保存调试图像」时同时打包 vision 图片',
+    exportLogsHint: '将日志、配置、调试图片和已有的 MaaTrace 会话一起导出，按约 24.5 MB 分卷打包。',
     exportingLogs: '正在导出日志...',
     logsExported: '日志已导出',
     exportLogsFailed: '导出日志失败',
