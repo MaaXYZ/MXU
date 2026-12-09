@@ -400,8 +400,14 @@ export type OptionValue =
       values: Record<string, string>;
     };
 
-// 保存的设备信息（运行时使用）
+/** Per-instance transport override. These are MXU settings, not PI controller types. */
+export type LocalControllerConnection =
+  | { type: 'HarmonyOS'; serial: string }
+  | { type: 'Win32ChildSession' };
+
+// 保存的设备信息（运行时和配置文件共用）
 export interface SavedDeviceInfo {
+  localConnection?: LocalControllerConnection;
   /** Let the Win32 pipeline select the window with BindTarget after connecting. */
   deferredWin32Target?: boolean;
   adbDeviceName?: string;

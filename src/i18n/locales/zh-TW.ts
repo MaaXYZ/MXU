@@ -426,6 +426,19 @@ export default {
 
   // 控制器
   controller: {
+    connectionMode: '連線方式',
+    harmonyOS: 'HarmonyOS（HDC）',
+    harmonyOSDescription:
+      '請在執行 MXU 的主機上安裝 hdc 並將其加入 PATH。只有一台裝置連線時可留空序號。',
+    harmonyOSSerial: 'HDC 裝置序號（選填）',
+    harmonyOSHdcNotFound: '在 MXU 主機的 PATH 中找不到 hdc。',
+    harmonyOSSerialInvalid: '請輸入有效的 HDC 裝置序號，序號不能含空白。',
+    harmonyOSUnavailable: '已安裝的 MaaFramework 無法建立 HarmonyOS 控制器。',
+    win32ChildSession: 'Windows 子桌面（RDP）',
+    win32ChildSessionDescription: '控制整個子桌面，不使用主桌面的視窗。Windows 可能會要求登入。',
+    win32ChildSessionUnsupportedPlatform: '只有 Windows 主機支援 Windows 子桌面。',
+    win32ChildSessionStartFailed:
+      '無法啟動 Windows 子桌面。請確認目前的 Windows 版本支援子工作階段、已安裝 MaaFramework Provider，且工作階段未被占用。',
     title: '控制器',
     selectController: '選擇控制器',
     adb: 'Android 裝置',

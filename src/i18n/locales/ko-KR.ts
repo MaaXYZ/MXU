@@ -436,6 +436,21 @@ export default {
 
   // 컨트롤러
   controller: {
+    connectionMode: '연결 방식',
+    harmonyOS: 'HarmonyOS(HDC)',
+    harmonyOSDescription:
+      'MXU 호스트에 hdc를 설치하고 PATH에 추가하세요. 연결된 장치가 정확히 한 대라면 일련번호를 비워 둘 수 있습니다.',
+    harmonyOSSerial: 'HDC 장치 일련번호(선택 사항)',
+    harmonyOSHdcNotFound: 'MXU 호스트의 PATH에서 hdc를 찾을 수 없습니다.',
+    harmonyOSSerialInvalid: '공백 없이 올바른 HDC 장치 일련번호를 입력하세요.',
+    harmonyOSUnavailable: '설치된 MaaFramework에서 HarmonyOS 컨트롤러를 만들 수 없습니다.',
+    win32ChildSession: 'Windows 하위 데스크톱(RDP)',
+    win32ChildSessionDescription:
+      '기본 데스크톱의 창 대신 하위 데스크톱 전체를 제어합니다. Windows에서 로그인을 요청할 수 있습니다.',
+    win32ChildSessionUnsupportedPlatform:
+      'Windows 하위 데스크톱은 Windows 호스트에서만 사용할 수 있습니다.',
+    win32ChildSessionStartFailed:
+      'Windows 하위 데스크톱을 시작하지 못했습니다. Windows 에디션이 하위 세션을 지원하는지, MaaFramework Provider가 설치되어 있는지, 세션이 사용 중이지 않은지 확인하세요.',
     title: '컨트롤러',
     selectController: '컨트롤러 선택',
     adb: 'Android 기기',

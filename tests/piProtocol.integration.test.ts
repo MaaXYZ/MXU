@@ -46,6 +46,48 @@ after(async () => {
   await server?.close();
 });
 
+test('controller version errors retain the required prerelease version', () => {
+  assert.match(
+    maa.controllerErrorMessage('CONTROLLER_MAAFW_VERSION_REQUIRED: v6.1.0-beta.1'),
+    /v6\.1\.0-beta\.1/,
+  );
+});
+
+test('instance config preserves local transports without changing the PI controller', (t) => {
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: { documentElement: { classList: { toggle() {} }, style: { setProperty() {} } } },
+  });
+  t.after(() => Reflect.deleteProperty(globalThis, 'document'));
+  const app = store.useAppStore;
+  app.getState().setProjectInterface({
+    ...project(),
+    controller: [
+      { name: 'Phone', type: 'Adb' },
+      { name: 'Desktop', type: 'Win32' },
+    ],
+  });
+  const phoneId = app.getState().createInstance();
+  const desktopId = app.getState().createInstance();
+  app.getState().setSelectedController(phoneId, 'Phone');
+  app.getState().setSelectedController(desktopId, 'Desktop');
+  app.getState().setInstanceSavedDevice(phoneId, {
+    adbDeviceName: 'Emulator',
+    localConnection: { type: 'HarmonyOS', serial: 'target' },
+  });
+  app.getState().setInstanceSavedDevice(desktopId, {
+    localConnection: { type: 'Win32ChildSession' },
+  });
+
+  const saved = app.getState().instances.map((i) => [i.controllerName, i.savedDevice]);
+  const snapshot = JSON.parse(JSON.stringify(store.captureConfigForDraft()));
+  app.getState().importConfig(snapshot);
+  assert.deepEqual(
+    app.getState().instances.map((i) => [i.controllerName, i.savedDevice]),
+    saved,
+  );
+});
+
 const project = () => ({
   interface_version: 2 as const,
   name: 'test',
@@ -140,12 +182,10 @@ test('invalid hotkeys cannot change a pending task or append a task to an active
   app.getState().updateInstance(instanceId, { isRunning: true });
   app.setState({ instanceTaskRunStatus: { [instanceId]: { [queued.id]: 'pending' } } });
   const selected = () => app.getState().instances.find((i) => i.id === instanceId)!.selectedTasks;
-  app
-    .getState()
-    .setTaskOptionValue(instanceId, queued.id, 'Parent', {
-      type: 'hotkey',
-      values: { combo: 'A' },
-    });
+  app.getState().setTaskOptionValue(instanceId, queued.id, 'Parent', {
+    type: 'hotkey',
+    values: { combo: 'A' },
+  });
   assert.equal(
     selected().find((t) => t.id === queued.id),
     queued,

@@ -50,6 +50,13 @@ your-project/
 > [!IMPORTANT]
 > macOS 请将 `mxu.app` 放在项目目录中，与 `interface.json`、`maafw` 和 `resource` 并列，而不要单独移动到“应用程序”目录。`mxu.app` 需要保持这个目录结构才能找到项目资源；如果使用多个项目，请为每个项目目录各放一份。
 
+### HarmonyOS 与 Windows 子桌面
+
+MaaFramework `v6.1.0-beta.1` 及以上提供两种可选的连接方式。它们随 MXU 实例保存，不需要修改 `interface.json`。
+
+- **HarmonyOS（HDC）**：选择项目的 `Adb` 控制器，再在连接面板选择 HarmonyOS。先在运行 MXU 的主机安装 `hdc` 并将它加入 `PATH`。只有一台设备时可留空序列号，连接多台设备时请填写 `hdc list targets` 中的目标序列号。
+- **Windows 子桌面（RDP）**：在 Windows 上选择项目的 `Win32` 控制器，再在连接面板选择 Windows 子桌面。请保留 MaaFramework 发布包 `bin` 中的 `MaaControllerProvider.exe` 及相关库。控制器操作整个子桌面，不使用主桌面的窗口筛选或截图与输入方式设置。可以在子桌面内打开应用，或由任务中的 `StartApp` 启动。Windows 可能会弹出授权及登录窗口。
+
 ### 命令行参数
 
 MXU 支持以下启动参数：

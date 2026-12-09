@@ -53,12 +53,17 @@ export function localizeControllerError(error: unknown): unknown {
     CUSTOM_CONTROLLER_LIBRARY_INVALID: 'controller.customLibraryInvalid',
     IOS_CAPTURE_METHOD_INVALID: 'controller.iosCaptureMethodInvalid',
     IOS_TOOLKIT_REQUIRED: 'controller.iosToolkitRequired',
+    HARMONYOS_HDC_NOT_FOUND: 'controller.harmonyOSHdcNotFound',
+    HARMONYOS_SERIAL_INVALID: 'controller.harmonyOSSerialInvalid',
+    HARMONYOS_CONTROLLER_UNAVAILABLE: 'controller.harmonyOSUnavailable',
+    WIN32_CHILD_SESSION_UNSUPPORTED_PLATFORM: 'controller.win32ChildSessionUnsupportedPlatform',
+    WIN32_CHILD_SESSION_START_FAILED: 'controller.win32ChildSessionStartFailed',
   } as const;
   for (const [code, key] of Object.entries(controllerErrors)) {
     if (message.includes(code)) return new Error(i18n.t(key));
   }
 
-  const versionRequired = message.match(/CONTROLLER_MAAFW_VERSION_REQUIRED: (v[0-9.]+)/);
+  const versionRequired = message.match(/CONTROLLER_MAAFW_VERSION_REQUIRED: (v[\w.+-]+)/);
   if (versionRequired)
     return new Error(
       i18n.t('controller.frameworkVersionRequired', { version: versionRequired[1] }),

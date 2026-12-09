@@ -1,6 +1,6 @@
 // MXU 配置文件结构 (mxu.json)
 
-import type { ActionConfig, OptionValue } from './interface';
+import type { ActionConfig, OptionValue, SavedDeviceInfo } from './interface';
 import type { AccentColor, CustomAccent } from '@/themes/types';
 import type { BuiltinSkinId } from '@/skins/types';
 
@@ -30,23 +30,7 @@ export interface SavedTask {
   collapsedOptions?: Record<string, boolean>;
 }
 
-// 保存的设备信息
-export interface SavedDeviceInfo {
-  // ADB 设备：保存设备名称
-  adbDeviceName?: string;
-  // ADB 设备：保存设备地址（新配置优先，旧配置仍可按名称匹配）
-  adbDeviceAddress?: string;
-  // Win32/MacOS/Gamepad：保存窗口名称
-  windowName?: string;
-  deferredWin32Target?: boolean;
-  // WlRoots：保存 Wayland socket 路径
-  wlrSocketPath?: string;
-  // PlayCover：保存地址
-  playcoverAddress?: string;
-  iosUdid?: string;
-  /** Win32 连接窗口对应的进程可执行文件路径 */
-  connectedProgramPath?: string;
-}
+export type { SavedDeviceInfo } from './interface';
 
 /** 旧版单个前置程序配置（不含 id，用于向后兼容读取） */
 export interface LegacyActionConfig {

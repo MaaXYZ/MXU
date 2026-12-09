@@ -36,6 +36,11 @@ import type { TaskConfig } from '@/types/maa';
 import { normalizeAgentConfigs } from '@/types/interface';
 import type { PretaskItem } from '@/types/interface';
 import { getLinuxDeviceName } from '@/utils/controller';
+import {
+  getLocalControllerConnection,
+  getLocalControllerLabelKey,
+  getLocalControllerTargetName,
+} from '@/utils/localControllerConnection';
 import { getInterfaceLangKey } from '@/i18n';
 import { getMxuSpecialTask } from '@/types/specialTasks';
 import { isTaskCompatible } from '@/stores/helpers';
@@ -132,8 +137,14 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
 
     // 获取设备名称
     const savedDevice = instance?.savedDevice;
+    const localConnection = getLocalControllerConnection(currentController, savedDevice);
     let deviceName = '';
-    if (currentController?.type === 'IOS') {
+    if (localConnection) {
+      deviceName = getLocalControllerTargetName(
+        localConnection,
+        t(getLocalControllerLabelKey(localConnection.type)),
+      );
+    } else if (currentController?.type === 'IOS') {
       deviceName = currentController.ios?.udid || savedDevice?.iosUdid || '';
     } else if (currentController?.type === 'Win32' && savedDevice?.deferredWin32Target) {
       deviceName = t('controller.deferredWindow');

@@ -28,6 +28,15 @@ import type { ControllerItem, ResourceItem } from '@/types/interface';
 import { computeResourcePaths } from '@/utils/resourcePath';
 import { buildIosControllerConfig } from '@/utils/iosController';
 import { buildPlayCoverControllerConfig } from '@/utils/playCoverController';
+import {
+  buildLocalControllerConfig,
+  getLocalControllerConnection,
+  getLocalControllerLabelKey,
+  getLocalControllerTargetName,
+  getLocalControllerType,
+  MIN_LOCAL_CONTROLLER_VERSION,
+  supportsLocalControllerConnections,
+} from '@/utils/localControllerConnection';
 import { hasValidUinputDimensions, parseUinputDimension } from '@/utils/linuxUinput';
 import {
   buildDesktopWindowControllerConfig,
@@ -209,6 +218,15 @@ export function ConnectionPanel() {
   const currentController =
     controllers.find((c) => c.name === currentControllerName) || controllers[0];
   const controllerType = currentController?.type;
+  const alternateControllerType = getLocalControllerType(controllerType);
+  const localConnection = getLocalControllerConnection(
+    currentController,
+    activeInstance?.savedDevice,
+  );
+  const canUseLocalConnection = supportsLocalControllerConnections(maaVersion);
+  const localConnectionVersionError = t('controller.frameworkVersionRequired', {
+    version: `v${MIN_LOCAL_CONTROLLER_VERSION}`,
+  });
   const [iosDevices, setIosDevices] = useState<{ name: string; udid: string }[]>([]);
   const iosSearchGeneration = useRef(0);
   useEffect(() => {
@@ -282,7 +300,7 @@ export function ConnectionPanel() {
 
     // 重置临时状态
     setIsSearching(false);
-    setIsConnecting(false);
+    setIsConnecting(storedConnectionStatus === 'Connecting');
     setIsLoadingResource(false);
     setDeviceError(null);
     setResourceError(null);
@@ -374,10 +392,11 @@ export function ConnectionPanel() {
 
   // 判断是否需要搜索设备（PlayCover 不需要搜索）
   const needsDeviceSearch =
-    findIosDevice ||
-    controllerType === 'Adb' ||
-    isDesktopWindowController ||
-    controllerType === 'Linux';
+    !localConnection &&
+    (findIosDevice ||
+      controllerType === 'Adb' ||
+      isDesktopWindowController ||
+      controllerType === 'Linux');
 
   // 记录上一次的控制器名称，用于检测切换
   const prevControllerNameRef = useRef<string | undefined>(currentControllerName);
@@ -401,10 +420,17 @@ export function ConnectionPanel() {
     if (isConnected || isConnecting || isSearching) return;
 
     // 后端已报告连接成功（如 WebUI 刷新后 restoreBackendStates 恢复），跳过重连
-    if (storedConnectionStatus === 'Connected') return;
+    if (storedConnectionStatus === 'Connected' || storedConnectionStatus === 'Connecting') return;
 
     // 如果该实例已经尝试过自动重连，不再重复
     if (autoReconnectAttempted.has(instanceId)) return;
+
+    if (localConnection) {
+      if (!canUseLocalConnection) return;
+      autoReconnectAttempted.add(instanceId);
+      void handleConnect();
+      return;
+    }
 
     const savedDevice = activeInstance.savedDevice;
     const hasHistoricalDevice =
@@ -432,7 +458,15 @@ export function ConnectionPanel() {
       autoReconnectAttempted.add(instanceId);
       handleConnect();
     }
-  }, [instanceId, activeInstance, currentController, isConnected, isConnecting, isSearching]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [
+    instanceId,
+    activeInstance,
+    currentController,
+    isConnected,
+    isConnecting,
+    isSearching,
+    canUseLocalConnection,
+  ]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // 初始化 MaaFramework
   const ensureMaaInitialized = async () => {
@@ -618,11 +652,14 @@ export function ConnectionPanel() {
 
     // 等待连接结果（先查缓存，没有则轮询等待）
     const result = await waitForCtrlResult(ctrlId);
+    const isVisible = useAppStore.getState().activeInstanceId === instanceId;
 
     if (result === 'succeeded') {
-      setIsConnected(true);
       setInstanceConnectionStatus(instanceId, 'Connected');
-      setIsConnecting(false);
+      if (isVisible) {
+        setIsConnected(true);
+        setIsConnecting(false);
+      }
       const controllerDisplayName = currentController
         ? getControllerDisplayName(currentController)
         : '';
@@ -634,19 +671,26 @@ export function ConnectionPanel() {
         : t('controller.connectedLog', { name: controllerDisplayName });
       addLog(instanceId, { type: 'info', message: logMessage });
     } else {
-      setDeviceError(t('controller.connectionFailed'));
-      setIsConnected(false);
       setInstanceConnectionStatus(instanceId, 'Disconnected');
-      setIsConnecting(false);
+      if (isVisible) {
+        setDeviceError(t('controller.connectionFailed'));
+        setIsConnected(false);
+        setIsConnecting(false);
+      }
     }
   };
 
   // 连接设备
   const handleConnect = async (selectedIosUdid = iosUdid) => {
     if (!currentController) return;
+    if (localConnection && !canUseLocalConnection) return;
 
     setIsConnecting(true);
     setDeviceError(null);
+    if (localConnection) {
+      autoReconnectAttempted.add(instanceId);
+      setInstanceConnectionStatus(instanceId, 'Connecting');
+    }
 
     try {
       const initialized = await ensureMaaInitialized();
@@ -660,7 +704,13 @@ export function ConnectionPanel() {
       let deviceName = '';
       let targetType: 'device' | 'window' = 'device';
 
-      if (controllerType === 'Adb' && selectedAdbDevice) {
+      if (localConnection) {
+        config = buildLocalControllerConfig(currentController, localConnection);
+        deviceName = getLocalControllerTargetName(
+          localConnection,
+          t(getLocalControllerLabelKey(localConnection.type)),
+        );
+      } else if (controllerType === 'Adb' && selectedAdbDevice) {
         config = {
           type: 'Adb',
           adb_path: selectedAdbDevice.adb_path,
@@ -709,11 +759,50 @@ export function ConnectionPanel() {
 
       await connectControllerInternal(config, deviceName, targetType);
     } catch (err) {
-      setDeviceError(controllerErrorMessage(err));
-      setIsConnected(false);
       setInstanceConnectionStatus(instanceId, 'Disconnected');
-      setIsConnecting(false);
+      if (useAppStore.getState().activeInstanceId === instanceId) {
+        setDeviceError(controllerErrorMessage(err));
+        setIsConnected(false);
+        setIsConnecting(false);
+      }
     }
+  };
+
+  const disconnectForLocalConnection = async (updateDevice?: () => void) => {
+    if (!instanceId) return;
+    setIsConnecting(true);
+    setDeviceError(null);
+    try {
+      await maaService.destroyInstance(instanceId);
+      autoReconnectAttempted.add(instanceId);
+      updateDevice?.();
+      setInstanceConnectionStatus(instanceId, 'Disconnected');
+      setInstanceResourceLoaded(instanceId, false);
+      if (useAppStore.getState().activeInstanceId === instanceId) {
+        setIsConnected(false);
+        setShowDeviceDropdown(false);
+      }
+    } catch (err) {
+      if (useAppStore.getState().activeInstanceId === instanceId) {
+        setDeviceError(controllerErrorMessage(err));
+      }
+    } finally {
+      if (useAppStore.getState().activeInstanceId === instanceId) setIsConnecting(false);
+    }
+  };
+
+  const setUseLocalConnection = (enabled: boolean) => {
+    if (!alternateControllerType || (enabled && !canUseLocalConnection)) return;
+    void disconnectForLocalConnection(() => {
+      setInstanceSavedDevice(instanceId, {
+        ...activeInstance?.savedDevice,
+        localConnection: !enabled
+          ? undefined
+          : alternateControllerType === 'HarmonyOS'
+            ? { type: 'HarmonyOS', serial: '' }
+            : { type: 'Win32ChildSession' },
+      });
+    });
   };
 
   // 加载资源（使用缓存机制解决竞态问题）
@@ -1319,6 +1408,7 @@ export function ConnectionPanel() {
 
   // 判断是否可以连接
   const canConnect = () => {
+    if (localConnection) return canUseLocalConnection;
     if (controllerType === 'Adb') return !!selectedAdbDevice;
     if (isDesktopWindowController) return !!selectedWindow;
 
@@ -1342,6 +1432,7 @@ export function ConnectionPanel() {
   };
 
   const deviceList = getDeviceList();
+  const canDisconnectLocal = !!localConnection && isConnected;
 
   // 状态指示器
   const StatusIndicator = () => {
@@ -1353,6 +1444,15 @@ export function ConnectionPanel() {
 
     // 获取设备显示文本（优先显示具体设备名）
     const getDeviceStatusText = () => {
+      if (localConnection) {
+        return truncateText(
+          getLocalControllerTargetName(
+            localConnection,
+            t(getLocalControllerLabelKey(localConnection.type)),
+          ),
+          24,
+        );
+      }
       if (controllerType === 'IOS' && iosUdid) return truncateText(iosUdid, 12);
       const savedDevice = activeInstance?.savedDevice;
       if (savedDevice?.adbDeviceName) {
@@ -1398,6 +1498,7 @@ export function ConnectionPanel() {
       const s = activeInstance?.savedDevice;
       if (!s) return false;
       return (
+        localConnection ||
         s.adbDeviceName ||
         s.windowName ||
         s.deferredWin32Target ||
@@ -1618,11 +1719,57 @@ export function ConnectionPanel() {
               </div>
             )}
 
-            {/* PlayCover 地址输入和连接按钮 */}
-            {(controllerType === 'PlayCover' ||
+            {alternateControllerType && (canUseLocalConnection || localConnection) && (
+              <label className="flex items-center justify-between gap-2 text-xs text-text-secondary">
+                {t('controller.connectionMode')}
+                <select
+                  value={localConnection?.type ?? 'native'}
+                  onChange={(e) => setUseLocalConnection(e.target.value !== 'native')}
+                  disabled={isConnecting || isSearching || isRunning}
+                  className="rounded-md border border-border bg-bg-tertiary px-2 py-1 text-text-primary disabled:opacity-60"
+                >
+                  <option value="native">
+                    {controllerType === 'Adb' ? t('controller.adb') : t('controller.win32')}
+                  </option>
+                  <option value={alternateControllerType} disabled={!canUseLocalConnection}>
+                    {t(getLocalControllerLabelKey(alternateControllerType))}
+                  </option>
+                </select>
+              </label>
+            )}
+
+            {localConnection && (
+              <p className="text-xs text-text-secondary">
+                {!canUseLocalConnection
+                  ? localConnectionVersionError
+                  : localConnection.type === 'HarmonyOS'
+                    ? t('controller.harmonyOSDescription')
+                    : t('controller.win32ChildSessionDescription')}
+              </p>
+            )}
+
+            {/* 不需要搜索设备的连接方式 */}
+            {(localConnection ||
+              controllerType === 'PlayCover' ||
               controllerType === 'Custom' ||
               (controllerType === 'IOS' && !findIosDevice)) && (
               <div className="flex gap-2">
+                {localConnection?.type === 'HarmonyOS' && (
+                  <input
+                    type="text"
+                    value={localConnection.serial ?? ''}
+                    onChange={(e) =>
+                      setInstanceSavedDevice(instanceId, {
+                        ...activeInstance?.savedDevice,
+                        localConnection: { type: 'HarmonyOS', serial: e.target.value },
+                      })
+                    }
+                    aria-label={t('controller.harmonyOSSerial')}
+                    placeholder={t('controller.harmonyOSSerial')}
+                    disabled={!canUseLocalConnection || isConnected || isConnecting || isRunning}
+                    className="min-w-0 flex-1 rounded-md border border-border bg-bg-tertiary px-2.5 py-1.5 text-sm text-text-primary placeholder:text-text-muted focus:border-accent focus:outline-none disabled:opacity-60"
+                  />
+                )}
                 {controllerType === 'PlayCover' && (
                   <input
                     type="text"
@@ -1639,27 +1786,40 @@ export function ConnectionPanel() {
                   />
                 )}
                 <button
-                  onClick={() => handleConnect()}
-                  disabled={isConnecting || isConnected || !canConnect() || isRunning}
+                  onClick={() =>
+                    canDisconnectLocal ? disconnectForLocalConnection() : handleConnect()
+                  }
+                  disabled={
+                    isConnecting ||
+                    isRunning ||
+                    (!canDisconnectLocal && (isConnected || !canConnect()))
+                  }
                   className={clsx(
                     'flex items-center justify-center px-3 py-1.5 rounded-md border transition-colors',
-                    isConnected
-                      ? 'bg-success/20 border-success/50 cursor-not-allowed'
-                      : isConnecting || !canConnect() || isRunning
-                        ? 'bg-bg-tertiary border-border opacity-50 cursor-not-allowed'
-                        : 'bg-accent border-accent text-white hover:bg-accent-hover',
+                    canDisconnectLocal && !isConnecting && !isRunning
+                      ? 'bg-bg-tertiary border-border text-text-primary hover:bg-bg-hover'
+                      : isConnected
+                        ? 'bg-success/20 border-success/50 cursor-not-allowed'
+                        : isConnecting || !canConnect() || isRunning
+                          ? 'bg-bg-tertiary border-border opacity-50 cursor-not-allowed'
+                          : 'bg-accent border-accent text-white hover:bg-accent-hover',
                   )}
-                  title={t('controller.connect')}
+                  title={t(canDisconnectLocal ? 'controller.disconnect' : 'controller.connect')}
                 >
                   {isConnecting ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin text-text-secondary" />
+                  ) : canDisconnectLocal ? (
+                    <WifiOff className="w-3.5 h-3.5" />
                   ) : isConnected ? (
                     <Check className="w-3.5 h-3.5 text-success" />
                   ) : (
                     <Wifi className="w-3.5 h-3.5" />
                   )}
-                  {controllerType === 'Custom' && (
-                    <span className="ms-1">{t('controller.connect')}</span>
+                  {(controllerType === 'Custom' ||
+                    localConnection?.type === 'Win32ChildSession') && (
+                    <span className="ms-1">
+                      {t(canDisconnectLocal ? 'controller.disconnect' : 'controller.connect')}
+                    </span>
                   )}
                 </button>
               </div>

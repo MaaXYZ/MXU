@@ -453,6 +453,22 @@ export default {
 
   // Controller
   controller: {
+    connectionMode: 'Connection mode',
+    harmonyOS: 'HarmonyOS (HDC)',
+    harmonyOSDescription:
+      'Install hdc on the MXU host and add it to PATH. Leave the serial blank only if exactly one device is connected.',
+    harmonyOSSerial: 'HDC device serial (optional)',
+    harmonyOSHdcNotFound: 'MXU could not find hdc on the host’s PATH.',
+    harmonyOSSerialInvalid: 'Enter a valid HDC device serial without spaces.',
+    harmonyOSUnavailable:
+      'The installed MaaFramework package could not create a HarmonyOS controller.',
+    win32ChildSession: 'Windows child desktop (RDP)',
+    win32ChildSessionDescription:
+      'Controls the whole child desktop instead of a window on the main desktop. Windows may ask you to sign in.',
+    win32ChildSessionUnsupportedPlatform:
+      'Windows child desktops are only available on Windows hosts.',
+    win32ChildSessionStartFailed:
+      'Could not start the Windows child desktop. Check that your Windows edition supports child sessions, that the MaaFramework Provider is installed, and that the session is free.',
     title: 'Controller',
     selectController: 'Select Controller',
     adb: 'Android Device',

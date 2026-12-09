@@ -49,6 +49,14 @@ import {
 } from '@/utils/controller';
 import { buildIosControllerConfig } from '@/utils/iosController';
 import { buildPlayCoverControllerConfig } from '@/utils/playCoverController';
+import {
+  buildLocalControllerConfig,
+  getLocalControllerConnection,
+  getLocalControllerLabelKey,
+  getLocalControllerTargetName,
+  MIN_LOCAL_CONTROLLER_VERSION,
+  supportsLocalControllerConnections,
+} from '@/utils/localControllerConnection';
 import { SchedulePanel } from './SchedulePanel';
 import type {
   Instance,
@@ -449,15 +457,17 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       const controller = projectInterface?.controller.find((c) => c.name === controllerName);
       const resource = projectInterface?.resource.find((r) => r.name === resourceName);
       const savedDevice = targetInstance.savedDevice;
+      const localConnection = getLocalControllerConnection(controller, savedDevice);
 
       // 检查是否有保存的设备配置
       const hasSavedDevice = Boolean(
-        savedDevice &&
-        (savedDevice.adbDeviceName ||
-          savedDevice.windowName ||
-          savedDevice.wlrSocketPath ||
-          savedDevice.iosUdid ||
-          savedDevice.playcoverAddress),
+        localConnection ||
+        (savedDevice &&
+          (savedDevice.adbDeviceName ||
+            savedDevice.windowName ||
+            savedDevice.wlrSocketPath ||
+            savedDevice.iosUdid ||
+            savedDevice.playcoverAddress)),
       );
       if (!controller) {
         return failStart(t('errors.controllerNotFound'));
@@ -466,6 +476,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       // 只有依赖 Windows 交互式桌面的实际控制器才受锁屏限制。
       // ADB、Linux 和 PlayCover 均可在锁屏时运行。
       if (
+        localConnection?.type !== 'Win32ChildSession' &&
         requiresUnlockedWorkstation(controller.type) &&
         (await maaService.isWorkstationLocked())
       ) {
@@ -488,6 +499,20 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       }
 
       try {
+        if (localConnection) {
+          if (instanceConnectionStatus[targetId] === 'Connecting') {
+            return failStart(t('controller.connecting'));
+          }
+          await ensureMaaInitialized();
+          if (!supportsLocalControllerConnections(useAppStore.getState().maaVersion)) {
+            return failStart(
+              t('controller.frameworkVersionRequired', {
+                version: `v${MIN_LOCAL_CONTROLLER_VERSION}`,
+              }),
+            );
+          }
+        }
+
         let needsReconnect = false;
         let shouldDelayAfterAdbConnected = false;
 
@@ -618,6 +643,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
             const shouldWaitAfterPreActions =
               preActionExecuted &&
               !!controller &&
+              !localConnection &&
               !(controller.type === 'Win32' && savedDevice?.deferredWin32Target);
             if (shouldWaitAfterPreActions && controller) {
               const controllerType = controller.type;
@@ -783,7 +809,13 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
           let deviceName = '';
           let targetType: 'device' | 'window' = 'device';
 
-          if (controller?.type === 'IOS') {
+          if (localConnection) {
+            config = buildLocalControllerConfig(controller, localConnection);
+            deviceName = getLocalControllerTargetName(
+              localConnection,
+              t(getLocalControllerLabelKey(localConnection.type)),
+            );
+          } else if (controller?.type === 'IOS') {
             const udid =
               controller.ios?.udid ||
               savedDevice?.iosUdid ||
