@@ -685,64 +685,7 @@ fn collect_debug_images(dir: &Path, archive_prefix: &str, recursive: bool) -> Ve
     images.into_iter().map(|(entry, _)| entry).collect()
 }
 
-/// MaaTrace writes one session per process. Its root may be a shared directory
-/// when MAA_TRACE_DIR is set, so only collect files from the recorder's layout.
-fn collect_trace_files(root: &Path) -> Vec<ExportEntry> {
-    fn children(dir: &Path) -> Option<std::fs::ReadDir> {
-        if !std::fs::symlink_metadata(dir).ok()?.is_dir() {
-            return None;
-        }
-        std::fs::read_dir(dir).ok()
-    }
-
-    let Some(sessions) = children(root) else {
-        return Vec::new();
-    };
-    let mut files = Vec::new();
-    for session in sessions.flatten() {
-        if !session.file_type().is_ok_and(|ty| ty.is_dir())
-            || !session
-                .file_name()
-                .to_string_lossy()
-                .starts_with("session-")
-        {
-            continue;
-        }
-        let mut add = |path: PathBuf| {
-            if let Some(relative) = path.strip_prefix(root).ok().and_then(encode_archive_path) {
-                files.push(ExportEntry {
-                    archive_name: format!("maa-traces/{relative}"),
-                    source_path: path,
-                });
-            }
-        };
-        let session = session.path();
-        for name in ["manifest.json", "events.jsonl"] {
-            let path = session.join(name);
-            if std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
-                add(path);
-            }
-        }
-        for (dir, extensions) in [
-            ("configs", &["json"][..]),
-            ("artifacts", &["png", "bin"][..]),
-        ] {
-            let Some(entries) = children(&session.join(dir)) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if has_extension(&path, extensions)
-                    && entry.file_type().is_ok_and(|ty| ty.is_file())
-                {
-                    add(path);
-                }
-            }
-        }
-    }
-    files.sort_by(|a, b| a.archive_name.cmp(&b.archive_name));
-    files
-}
+mod trace;
 
 /// 导出日志文件为分卷 zip 压缩包目录
 /// 返回 part01.zip 路径（其同级目录下还有后续分卷）
@@ -788,7 +731,16 @@ fn export_logs_from_dir(
 
     let debug_dir = data_dir.join(DEBUG_DIR);
 
-    let trace_files = collect_trace_files(trace_dir);
+    let mut staging = tempfile::Builder::new();
+    staging.prefix("mxu-log-export-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        staging.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let staging_dir = staging.tempdir().map_err(|e| e.to_string())?;
+    let trace_files = trace::stage(trace_dir, staging_dir.path())
+        .map_err(|e| format!("读取 MaaTrace 会话失败 [{}]: {e}", trace_dir.display()))?;
     if !debug_dir.exists() && trace_files.is_empty() {
         return Err("日志目录不存在".to_string());
     }
@@ -797,17 +749,15 @@ fn export_logs_from_dir(
     let date_str = now.format("%Y%m%d-%H%M%S");
     let name = project_name.unwrap_or_else(|| "mxu".to_string());
     let version = project_version.unwrap_or_default();
-    let dir_name = if version.is_empty() {
-        format!("{}-logs-{}", name, date_str)
+    let project = if version.is_empty() {
+        format!("{name}-logs")
     } else {
-        format!("{}-logs-{}-{}", name, version, date_str)
-    };
+        format!("{name}-logs-{version}")
+    }
+    .replace(['/', '\\', ':'], "_");
+    let dir_name = format!("{project}-{date_str}");
     // 产物放在 debug_exports/ 下而不是 debug/，避免下次导出把上次的产物扫进去。
     let exports_root = data_dir.join(DEBUG_EXPORTS_DIR);
-    let out_dir = exports_root.join(&dir_name);
-    std::fs::create_dir_all(&out_dir)
-        .map_err(|e| format!("创建导出目录失败 [{}]: {}", out_dir.display(), e))?;
-
     let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
 
     // ─── 1. 收集常规文件（log / dmp / config / 子目录下的 log/json/dmp） ───
@@ -872,6 +822,11 @@ fn export_logs_from_dir(
             });
         }
     }
+    let trace_names: std::collections::HashSet<_> = trace_files
+        .iter()
+        .map(|entry| &entry.archive_name)
+        .collect();
+    all_entries.retain(|entry| !trace_names.contains(&entry.archive_name));
     all_entries.extend(trace_files);
 
     let total_entries = all_entries.len();
@@ -879,11 +834,15 @@ fn export_logs_from_dir(
         return Err("没有可导出的日志文件".to_string());
     }
 
-    let staging_dir = tempfile::Builder::new()
-        .prefix("mxu-log-export-")
-        .tempdir()
-        .map_err(|error| error.to_string())?;
     prepare_gzip_logs(&mut all_entries, staging_dir.path())?;
+
+    std::fs::create_dir_all(&exports_root).map_err(|e| e.to_string())?;
+    // A pending directory has no timestamp suffix, so retention skips it.
+    let export_dir = tempfile::Builder::new()
+        .prefix(".mxu-export-")
+        .tempdir_in(&exports_root)
+        .map_err(|e| format!("创建导出目录失败 [{}]: {e}", exports_root.display()))?;
+    let out_dir = export_dir.path();
 
     // ─── 4. 分卷打包 ───
     // 卷数硬上界 = 总条目数（每文件独占一卷的退化情形）；据此选零填充宽度。
@@ -957,6 +916,8 @@ fn export_logs_from_dir(
                 wrote_any = true;
                 volume_file_count += 1;
                 total_files_written += 1;
+            } else if entry.source_path.starts_with(staging_dir.path()) {
+                return Err(format!("写入日志分卷失败: {}", entry.archive_name));
             }
         }
 
@@ -986,12 +947,19 @@ fn export_logs_from_dir(
     );
 
     // 只保留最近 MAX_EXPORTS_TO_KEEP 次导出。清理失败仅 warn，不影响本次结果。
-    prune_old_exports(&exports_root, &out_dir);
+    let reveal_target = first_volume_path.expect("至少应有一个分卷写入成功");
+    let volume_name = reveal_target.file_name().expect("分卷文件名");
+    // Publish the entire set at once. The exclusively allocated random name
+    // distinguishes concurrent requests; retain the timestamp for pruning.
+    let pending_name = out_dir.file_name().unwrap().to_string_lossy();
+    let unique = pending_name.trim_start_matches(".mxu-export-");
+    let final_dir = exports_root.join(format!("{project}-{unique}-{date_str}"));
+    std::fs::rename(out_dir, &final_dir).map_err(|e| format!("发布日志分卷失败: {e}"))?;
+    prune_old_exports(&exports_root, &final_dir);
 
     // 返回 part01.zip 路径，让前端 revealItemInDir 选中第一个分卷.
     // total_entries == 0 已早返，所以循环至少跑过一次。
-    let reveal_target = first_volume_path.expect("至少应有一个分卷写入成功");
-    Ok(reveal_target.to_string_lossy().to_string())
+    Ok(final_dir.join(volume_name).to_string_lossy().to_string())
 }
 
 /// 扫描 `exports_root` 下子目录，按目录名里的时间戳新→旧排序，
@@ -1186,6 +1154,43 @@ mod tests {
             std::fs::read_to_string(root.0.join(trace).join("events.jsonl")).unwrap(),
             events
         );
+    }
+
+    #[test]
+    fn configured_trace_wins_archive_name_collisions() {
+        let root = TestDir::new();
+        root.write("debug/maa-traces/session-one/manifest.json", b"old");
+        root.write("maa-traces/session-one/manifest.json", b"current");
+        assert_eq!(
+            read_export(&root.export()),
+            vec![(
+                "maa-traces/session-one/manifest.json".into(),
+                b"current".to_vec()
+            )]
+        );
+    }
+
+    #[test]
+    fn concurrent_exports_get_independent_volume_sets() {
+        let root = TestDir::new();
+        root.write("debug/maafw.log", b"log");
+        std::thread::scope(|scope| {
+            let one = scope.spawn(|| root.export());
+            let two = root.export();
+            let one = one.join().unwrap();
+            assert_ne!(one.parent(), two.parent());
+            assert_eq!(read_export(&one), read_export(&two));
+        });
+    }
+
+    #[test]
+    fn invalid_trace_root_fails_even_with_readable_logs() {
+        let root = TestDir::new();
+        root.write("debug/maafw.log", b"log");
+        let invalid = root.write("maa-traces", b"not a directory");
+        assert!(export_logs_from_dir(&root.0, &invalid, None, None)
+            .unwrap_err()
+            .contains("MaaTrace"));
     }
 
     #[test]
