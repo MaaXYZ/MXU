@@ -1,5 +1,6 @@
 export default {
   pi: {
+    missingHotkeyKey: '단축키 “{{combo}}”에 {{placeholder}}에 해당하는 키가 없습니다.',
     PI_DISPLAY_OPTIONS_INVALID: '크기 조정 방식을 하나만 지정하고 양의 정수 크기를 사용하세요.',
     PI_DISPLAY_OPTIONS_UNSUPPORTED:
       '현재 MaaFramework가 선택한 캡처 방식을 지원하지 않습니다. 리소스 패키지를 업데이트하세요.',

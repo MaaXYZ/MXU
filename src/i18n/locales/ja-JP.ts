@@ -1,5 +1,7 @@
 export default {
   pi: {
+    missingHotkeyKey:
+      'ショートカット「{{combo}}」には {{placeholder}} に対応するキーがありません。',
     PI_DISPLAY_OPTIONS_INVALID: '拡大縮小方式は一つだけ指定し、サイズは正の整数にしてください。',
     PI_DISPLAY_OPTIONS_UNSUPPORTED:
       'この MaaFramework は選択したキャプチャ方式に対応していません。リソースパッケージを更新してください。',

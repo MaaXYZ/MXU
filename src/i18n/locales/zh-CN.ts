@@ -1,5 +1,6 @@
 export default {
   pi: {
+    missingHotkeyKey: '快捷键“{{combo}}”缺少 {{placeholder}} 引用的按键。',
     PI_DISPLAY_OPTIONS_INVALID: '请只配置一种截图缩放模式，并使用正整数尺寸。',
     PI_DISPLAY_OPTIONS_UNSUPPORTED: '当前 MaaFramework 不支持此截图模式，请更新资源包。',
   },

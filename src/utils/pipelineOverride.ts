@@ -11,6 +11,7 @@ import type {
   OptionDefinition,
 } from '@/types/interface';
 import { isMxuSpecialTask, getMxuSpecialTask } from '@/types/specialTasks';
+import i18n from '@/i18n';
 import { loggers } from './logger';
 import { findSwitchCase } from './optionHelpers';
 import { createDefaultOptionValue, sanitizeOptionValue } from '@/stores/helpers';
@@ -464,13 +465,21 @@ const collectOptionOverrides = (
           const code = name ? convertHotkeyKeyName(name, controllerType) : null;
           return code !== null ? String(code) : '';
         };
-        const placeholderValues: Record<string, string> = {
-          [`{${inputName}}`]: resolveKeyCode(primary),
-          [`{${inputName}.primary}`]: resolveKeyCode(primary),
-          [`{${inputName}.modifier1}`]: resolveKeyCode(modifiers[0] ?? ''),
-          [`{${inputName}.modifier2}`]: resolveKeyCode(modifiers[1] ?? ''),
-        };
-        for (const [placeholder, keyCode] of Object.entries(placeholderValues)) {
+        const placeholders = new Map<string, string>();
+        for (const [suffix, key] of [
+          ['primary', primary],
+          ['modifier1', modifiers[0]],
+          ['modifier2', modifiers[1]],
+        ]) {
+          for (const placeholder of [`{${inputName}}.${suffix}`, `{${inputName}.${suffix}}`]) {
+            if (!overrideStr.includes(placeholder)) continue;
+            if (!key)
+              throw new Error(i18n.t('pi.missingHotkeyKey', { placeholder, combo: inputVal }));
+            placeholders.set(placeholder, resolveKeyCode(key));
+          }
+        }
+        placeholders.set(`{${inputName}}`, resolveKeyCode(primary));
+        for (const [placeholder, keyCode] of placeholders) {
           const escapedPlaceholder = placeholder.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
           const intVal = keyCode || '0';
           // 优先替换带引号的占位符（去掉引号，产出裸整数），再兜底替换未加引号写法
