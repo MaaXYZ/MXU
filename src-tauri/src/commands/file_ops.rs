@@ -142,7 +142,7 @@ where
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| {
             [
-                "log", "txt", "json", "jsonc", "yaml", "yml", "toml", "xml", "csv",
+                "log", "txt", "json", "jsonl", "jsonc", "yaml", "yml", "toml", "xml", "csv",
             ]
             .contains(&ext.to_ascii_lowercase().as_str())
         });
@@ -202,7 +202,7 @@ fn normalize_archive_path(path: &Path) -> String {
 
 /// 按原生路径组件保留层级，避免 Unix 的字面反斜杠与真实子目录重名。
 /// 转义符自身也编码，非 UTF-8 名称按原始编码字节保留，避免有损转换漏图。
-fn encode_image_archive_path(path: &Path) -> Option<String> {
+fn encode_archive_path(path: &Path) -> Option<String> {
     let mut components = Vec::new();
     for component in path.components() {
         let std::path::Component::Normal(name) = component else {
@@ -661,7 +661,7 @@ fn collect_debug_images(dir: &Path, archive_prefix: &str, recursive: bool) -> Ve
             let Ok(relative_path) = path.strip_prefix(dir) else {
                 continue;
             };
-            let Some(relative_name) = encode_image_archive_path(relative_path) else {
+            let Some(relative_name) = encode_archive_path(relative_path) else {
                 continue;
             };
             let modified = entry
@@ -685,6 +685,65 @@ fn collect_debug_images(dir: &Path, archive_prefix: &str, recursive: bool) -> Ve
     images.into_iter().map(|(entry, _)| entry).collect()
 }
 
+/// MaaTrace writes one session per process. Its root may be a shared directory
+/// when MAA_TRACE_DIR is set, so only collect files from the recorder's layout.
+fn collect_trace_files(root: &Path) -> Vec<ExportEntry> {
+    fn children(dir: &Path) -> Option<std::fs::ReadDir> {
+        if !std::fs::symlink_metadata(dir).ok()?.is_dir() {
+            return None;
+        }
+        std::fs::read_dir(dir).ok()
+    }
+
+    let Some(sessions) = children(root) else {
+        return Vec::new();
+    };
+    let mut files = Vec::new();
+    for session in sessions.flatten() {
+        if !session.file_type().is_ok_and(|ty| ty.is_dir())
+            || !session
+                .file_name()
+                .to_string_lossy()
+                .starts_with("session-")
+        {
+            continue;
+        }
+        let mut add = |path: PathBuf| {
+            if let Some(relative) = path.strip_prefix(root).ok().and_then(encode_archive_path) {
+                files.push(ExportEntry {
+                    archive_name: format!("maa-traces/{relative}"),
+                    source_path: path,
+                });
+            }
+        };
+        let session = session.path();
+        for name in ["manifest.json", "events.jsonl"] {
+            let path = session.join(name);
+            if std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
+                add(path);
+            }
+        }
+        for (dir, extensions) in [
+            ("configs", &["json"][..]),
+            ("artifacts", &["png", "bin"][..]),
+        ] {
+            let Some(entries) = children(&session.join(dir)) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if has_extension(&path, extensions)
+                    && entry.file_type().is_ok_and(|ty| ty.is_file())
+                {
+                    add(path);
+                }
+            }
+        }
+    }
+    files.sort_by(|a, b| a.archive_name.cmp(&b.archive_name));
+    files
+}
+
 /// 导出日志文件为分卷 zip 压缩包目录
 /// 返回 part01.zip 路径（其同级目录下还有后续分卷）
 ///
@@ -705,11 +764,21 @@ fn export_logs_blocking(
     project_version: Option<String>,
 ) -> Result<String, String> {
     // 日志在数据目录下（macOS: ~/Library/Application Support/MXU/debug）
-    export_logs_from_dir(&get_app_data_dir()?, project_name, project_version)
+    let trace_dir = std::env::var_os("MAA_TRACE_DIR")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("maa-traces"));
+    export_logs_from_dir(
+        &get_app_data_dir()?,
+        &trace_dir,
+        project_name,
+        project_version,
+    )
 }
 
 fn export_logs_from_dir(
     data_dir: &Path,
+    trace_dir: &Path,
     project_name: Option<String>,
     project_version: Option<String>,
 ) -> Result<String, String> {
@@ -719,7 +788,8 @@ fn export_logs_from_dir(
 
     let debug_dir = data_dir.join(DEBUG_DIR);
 
-    if !debug_dir.exists() {
+    let trace_files = collect_trace_files(trace_dir);
+    if !debug_dir.exists() && trace_files.is_empty() {
         return Err("日志目录不存在".to_string());
     }
 
@@ -743,31 +813,37 @@ fn export_logs_from_dir(
     // ─── 1. 收集常规文件（log / dmp / config / 子目录下的 log/json/dmp） ───
     let mut regular_entries: Vec<ExportEntry> = Vec::new();
 
-    let entries = std::fs::read_dir(&debug_dir).map_err(|e| format!("读取日志目录失败: {}", e))?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !entry.file_type().is_ok_and(|file_type| file_type.is_file()) {
-            continue;
+    if debug_dir.exists() {
+        let entries =
+            std::fs::read_dir(&debug_dir).map_err(|e| format!("读取日志目录失败: {}", e))?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !entry.file_type().is_ok_and(|file_type| file_type.is_file()) {
+                continue;
+            }
+            if !has_extension(&path, &["log", "dmp"]) && !is_gzip_log(&path) {
+                continue;
+            }
+            let Some(archive_name) = path.file_name().map(|n| n.to_string_lossy().to_string())
+            else {
+                continue;
+            };
+            regular_entries.push(ExportEntry {
+                source_path: path,
+                archive_name,
+            });
         }
-        if !has_extension(&path, &["log", "dmp"]) && !is_gzip_log(&path) {
-            continue;
-        }
-        let Some(archive_name) = path.file_name().map(|n| n.to_string_lossy().to_string()) else {
-            continue;
-        };
-        regular_entries.push(ExportEntry {
-            source_path: path,
-            archive_name,
-        });
+        regular_entries.sort_by(|a, b| a.archive_name.cmp(&b.archive_name));
     }
-    regular_entries.sort_by(|a, b| a.archive_name.cmp(&b.archive_name));
 
     let config_dir = data_dir.join("config");
     regular_entries.extend(collect_files_recursively(&config_dir, "config")?);
-    regular_entries.extend(collect_debug_subdir_files(
-        &debug_dir,
-        &["log", "json", "dmp"],
-    )?);
+    if debug_dir.exists() {
+        regular_entries.extend(collect_debug_subdir_files(
+            &debug_dir,
+            &["log", "json", "dmp"],
+        )?);
+    }
 
     // ─── 2. 收集图片（on_error + vision + screencap，各组按 mtime 新→旧） ───
     let on_error_images = collect_debug_images(&debug_dir.join("on_error"), "on_error", false);
@@ -781,6 +857,22 @@ fn export_logs_from_dir(
     all_entries.extend(on_error_images);
     all_entries.extend(vision_images);
     all_entries.extend(screencap_images);
+    // A configured trace root can also live under debug/ or config/. Use only
+    // the trace collector for those sessions, including their attachment allowlist.
+    if let (Ok(data_root), Ok(trace_root)) = (data_dir.canonicalize(), trace_dir.canonicalize()) {
+        if let Ok(relative_root) = trace_root.strip_prefix(data_root) {
+            let overlapping_root = data_dir.join(relative_root);
+            all_entries.retain(|entry| {
+                !entry
+                    .source_path
+                    .strip_prefix(&overlapping_root)
+                    .ok()
+                    .and_then(|relative| relative.iter().next())
+                    .is_some_and(|session| session.to_string_lossy().starts_with("session-"))
+            });
+        }
+    }
+    all_entries.extend(trace_files);
 
     let total_entries = all_entries.len();
     if total_entries == 0 {
@@ -998,7 +1090,13 @@ mod tests {
 
         fn export(&self) -> PathBuf {
             PathBuf::from(
-                export_logs_from_dir(&self.0, Some("test".into()), Some("1.0".into())).unwrap(),
+                export_logs_from_dir(
+                    &self.0,
+                    &self.0.join("maa-traces"),
+                    Some("test".into()),
+                    Some("1.0".into()),
+                )
+                .unwrap(),
             )
         }
     }
@@ -1036,6 +1134,83 @@ mod tests {
         let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
         encoder.write_all(contents).unwrap();
         encoder.finish().unwrap()
+    }
+
+    #[test]
+    fn exports_optional_trace_sessions_with_logs_and_redacts_text() {
+        let root = TestDir::new();
+        let secret = "unique-trace-export-secret";
+        super::super::log_secrets::register(&[secret.to_string()]);
+        let trace = "debug/maa-traces/session-one";
+        let events = format!(r#"{{"password":"{secret}"}}"#);
+        let gzip_bytes = gzip(b"backup");
+        root.write("debug/maafw.bak.previous.log.gz", &gzip_bytes);
+        root.write(&format!("{trace}/events.jsonl"), events.as_bytes());
+        root.write(&format!("{trace}/manifest.json"), b"{}");
+        root.write(&format!("{trace}/configs/abc.json"), events.as_bytes());
+        root.write(&format!("{trace}/artifacts/artifact-1-0.png"), &[0, 255]);
+        root.write(&format!("{trace}/artifacts/artifact-1-1.bin"), &[254]);
+        root.write(&format!("{trace}/unrelated.json"), b"private");
+        root.write(&format!("{trace}/events.jsonl.tmp"), b"in progress");
+        root.write("debug/maa-traces/session-two/events.jsonl", b"{}");
+        root.write("debug/maa-traces/elsewhere/ignored.jsonl", b"private");
+        let zip =
+            export_logs_from_dir(&root.0, &root.0.join("debug/maa-traces"), None, None).unwrap();
+        let entries = read_export(Path::new(&zip));
+        assert_eq!(entries[0].0, "maafw.bak.previous.log.gz");
+        let expected = vec![
+            (
+                "maa-traces/session-one/artifacts/artifact-1-0.png".into(),
+                vec![0, 255],
+            ),
+            (
+                "maa-traces/session-one/artifacts/artifact-1-1.bin".into(),
+                vec![254],
+            ),
+            (
+                "maa-traces/session-one/configs/abc.json".into(),
+                br#"{"password":"******"}"#.to_vec(),
+            ),
+            (
+                "maa-traces/session-one/events.jsonl".into(),
+                br#"{"password":"******"}"#.to_vec(),
+            ),
+            (
+                "maa-traces/session-one/manifest.json".into(),
+                b"{}".to_vec(),
+            ),
+            ("maa-traces/session-two/events.jsonl".into(), b"{}".to_vec()),
+        ];
+        assert_eq!(&entries[1..], expected);
+        assert_eq!(
+            std::fs::read_to_string(root.0.join(trace).join("events.jsonl")).unwrap(),
+            events
+        );
+    }
+
+    #[test]
+    fn exports_trace_without_a_debug_directory() {
+        let root = TestDir::new();
+        root.write("maa-traces/session-only/events.jsonl", b"{}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let unrelated = root.write("private.json", b"private");
+            symlink(
+                unrelated,
+                root.0.join("maa-traces/session-only/manifest.json"),
+            )
+            .unwrap();
+            symlink(&root.0, root.0.join("maa-traces/session-only/configs")).unwrap();
+            symlink(&root.0, root.0.join("maa-traces/session-linked")).unwrap();
+        }
+        assert_eq!(
+            read_export(&root.export()),
+            vec![(
+                "maa-traces/session-only/events.jsonl".into(),
+                b"{}".to_vec()
+            )]
+        );
     }
 
     #[test]
@@ -1091,7 +1266,13 @@ mod tests {
             },
         ] {
             std::fs::write(&source, broken).unwrap();
-            let error = export_logs_from_dir(&root.0, Some("broken".into()), None).unwrap_err();
+            let error = export_logs_from_dir(
+                &root.0,
+                &root.0.join("maa-traces"),
+                Some("broken".into()),
+                None,
+            )
+            .unwrap_err();
             assert!(error.contains("maafw.bak.previous.log.gz"), "{error}");
         }
     }
@@ -1153,7 +1334,7 @@ mod tests {
     fn missing_screencap_directory_does_not_prevent_log_export() {
         let root = TestDir::new();
         assert_eq!(
-            export_logs_from_dir(&root.0, None, None).unwrap_err(),
+            export_logs_from_dir(&root.0, &root.0.join("maa-traces"), None, None).unwrap_err(),
             "日志目录不存在"
         );
         root.write("debug/maafw.log", b"log contents");
@@ -1458,7 +1639,7 @@ mod tests {
         let blocked = root.0.join("debug/screencap/blocked");
         std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o000)).unwrap();
         let denied = std::fs::read_dir(&blocked).is_err();
-        let result = export_logs_from_dir(&root.0, None, None);
+        let result = export_logs_from_dir(&root.0, &root.0.join("maa-traces"), None, None);
         std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o700)).unwrap();
         if denied {
             // 常规 log/json/dmp 收集先遍历所有调试子目录，这是已有的错误边界。
