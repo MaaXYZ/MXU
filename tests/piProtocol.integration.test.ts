@@ -95,6 +95,37 @@ beforeEach(() => {
   focus?.useFocusStore.setState({ dialogs: [], closed: new Set() });
 });
 
+test('hotkey placeholders accept both suffix spellings and require referenced modifiers', () => {
+  const pi = {
+    ...project(),
+    option: {
+      Parent: {
+        type: 'hotkey' as const,
+        hotkeys: [{ name: 'combo', default: 'Ctrl+A' }],
+        pipeline_override: {
+          Node: {
+            keys: [
+              '{combo}',
+              '{combo}.primary',
+              '{combo.primary}',
+              '{combo}.modifier1',
+              '{combo.modifier1}',
+            ],
+          },
+        },
+      },
+    },
+  };
+  const values = helpers.initializeAllOptionValues(['Parent'], pi.option);
+  const task = { id: 't', taskName: 'Run', enabled: true, expanded: true, optionValues: values };
+  const generate = () => pipeline.generateTaskPipelineOverride(task, pi, 'Desktop', 'Base');
+  assert.deepEqual(JSON.parse(generate()), [{ Node: { keys: [65, 65, 65, 17, 17] } }]);
+  for (const missing of ['{combo}.modifier2', '{combo.modifier2}']) {
+    pi.option.Parent.pipeline_override.Node.keys = [missing];
+    assert.throws(generate, (e) => e instanceof Error && e.message.includes(missing));
+  }
+});
+
 test('checkbox 子选项按 case 定义顺序递归生成覆盖，并跳过不适用的子项', () => {
   const pi = project();
   const values = helpers.initializeAllOptionValues(['Parent'], pi.option);

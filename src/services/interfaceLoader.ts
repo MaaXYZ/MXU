@@ -4,6 +4,7 @@ import type {
   TaskItem,
   OptionDefinition,
   ControllerType,
+  ControllerPlatform,
   PresetItem,
   GroupItem,
   InterfaceSettingSection,
@@ -341,40 +342,46 @@ async function processImports(
 // ============================================================================
 
 /**
- * 根据 OS 字符串计算平台标志
+ * 识别控制器所在的宿主平台
  * @param os 后端真实 OS（如 "windows"/"macos"/"linux"）；空串时回退到浏览器 navigator.platform（仅纯前端 dev 预览，无后端）
  *
  * 注意：控制器过滤必须以后端 OS 为准（WebUI 可被异构 OS 的浏览器远程访问），
  * 不得直接使用 navigator.platform，否则会导致远程浏览器与后端 OS 不一致时过滤错误。
  */
-function getPlatformFlags(os: string) {
-  const platform = os ? os.toLowerCase() : navigator.platform.toLowerCase();
-  return {
-    isWindows: platform.includes('win'),
-    isMacOS: platform === 'macos' || platform.includes('mac'),
-    isLinux: platform.includes('linux'),
-  };
+function getHostPlatform(os: string): ControllerPlatform | undefined {
+  if (os) {
+    const host = os.toLowerCase();
+    if (host === 'windows' || host === 'macos' || host === 'linux' || host === 'android')
+      return host;
+    return undefined;
+  }
+  const platform = navigator.platform.toLowerCase();
+  if (/android/i.test(navigator.userAgent)) return 'android';
+  if (platform.startsWith('win')) return 'windows';
+  if (platform.includes('mac')) return 'macos';
+  if (platform.includes('linux')) return 'linux';
+  return undefined;
 }
 
 /**
  * 获取指定平台不支持的控制器类型集合
- * @param os 后端真实 OS；空串时回退到浏览器平台（dev 预览）
  */
-function getUnsupportedControllerTypes(os: string): Set<ControllerType> {
-  const { isWindows, isMacOS, isLinux } = getPlatformFlags(os);
+function getUnsupportedControllerTypes(
+  platform: ControllerPlatform | undefined,
+): Set<ControllerType> {
   const unsupported = new Set<ControllerType>();
   // 非 Windows 系统不支持 Win32 和 Gamepad
-  if (!isWindows) {
+  if (platform !== 'windows') {
     unsupported.add('Win32');
     unsupported.add('Gamepad');
   }
   // 非 macOS 系统不支持原生 macOS 控制器和 PlayCover
-  if (!isMacOS) {
+  if (platform !== 'macos') {
     unsupported.add('MacOS');
     unsupported.add('PlayCover');
   }
   // 非 Linux 系统不支持 Linux 控制器
-  if (!isLinux) {
+  if (platform !== 'linux') {
     unsupported.add('Linux');
   }
   return unsupported;
@@ -386,12 +393,17 @@ function getUnsupportedControllerTypes(os: string): Set<ControllerType> {
  * @param os 后端真实 OS；空串时回退到浏览器平台（dev 预览）
  */
 function filterControllersByPlatform(pi: ProjectInterface, os: string): void {
-  const unsupported = getUnsupportedControllerTypes(os);
+  const platform = getHostPlatform(os);
+  const unsupported = getUnsupportedControllerTypes(platform);
 
   const originalCount = pi.controller.length;
   const filteredTypes = new Set<string>();
   pi.controller = pi.controller.filter((c) => {
-    if (isControllerType(c.type) && !unsupported.has(c.type)) return true;
+    const matchesHost =
+      c.type !== 'Custom' ||
+      c.platforms === undefined ||
+      (platform !== undefined && Array.isArray(c.platforms) && c.platforms.includes(platform));
+    if (isControllerType(c.type) && !unsupported.has(c.type) && matchesHost) return true;
     filteredTypes.add(String(c.type));
     return false;
   });

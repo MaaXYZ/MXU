@@ -686,14 +686,17 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
     }
 
     // 生成新的 pipeline override 并调用后端
-    const pipelineOverride = generateTaskPipelineOverride(
-      task,
-      projectInterface,
-      currentControllerName,
-      currentResourceName,
-      useAppStore.getState().globalOptionValues,
-    );
-    maaService.overridePipeline(instanceId, maaTaskId, pipelineOverride).catch((err) => {
+    const updatePipeline = async () => {
+      const pipelineOverride = generateTaskPipelineOverride(
+        task,
+        projectInterface,
+        currentControllerName,
+        currentResourceName,
+        useAppStore.getState().globalOptionValues,
+      );
+      await maaService.overridePipeline(instanceId, maaTaskId, pipelineOverride);
+    };
+    updatePipeline().catch((err) => {
       loggers.task.error('Failed to override pipeline:', err);
     });
   }, [

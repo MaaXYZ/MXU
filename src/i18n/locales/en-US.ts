@@ -1,5 +1,6 @@
 export default {
   pi: {
+    missingHotkeyKey: 'Hotkey "{{combo}}" has no key for {{placeholder}}.',
     PI_DISPLAY_OPTIONS_INVALID:
       'Configure one screenshot scaling mode with positive integer dimensions.',
     PI_DISPLAY_OPTIONS_UNSUPPORTED:
