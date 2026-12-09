@@ -159,12 +159,16 @@ export interface ControllerDisplayOptions {
   display_raw?: boolean;
 }
 
+export type ControllerPlatform = 'windows' | 'macos' | 'linux' | 'android';
+
 export interface ControllerItem extends ControllerDisplayOptions {
   name: string;
   label?: string;
   description?: string;
   icon?: string;
   type: ControllerType;
+  /** PI v2.12.1: 仅用于 Custom 控制器，省略时不限制宿主平台 */
+  platforms?: ControllerPlatform[];
   permission_required?: boolean;
   /** v2.2.0: 额外的资源路径数组，在 resource.path 加载完成后加载 */
   attach_resource_path?: string[];

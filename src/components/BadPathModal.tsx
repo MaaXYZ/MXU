@@ -2,7 +2,7 @@ import { useTranslation } from 'react-i18next';
 import { AlertTriangle, FolderOpen } from 'lucide-react';
 import { exit } from '@tauri-apps/plugin-process';
 
-export type BadPathType = 'root' | 'temp';
+export type BadPathType = 'root' | 'temp' | 'missing_interface';
 
 interface BadPathModalProps {
   show: boolean;
@@ -18,7 +18,26 @@ export function BadPathModal({ show, type }: BadPathModalProps) {
 
   if (!show) return null;
 
-  const isRoot = type === 'root';
+  const { title, description } = {
+    root: {
+      title: t('badPath.rootTitle', '别把程序放在磁盘根目录啦！'),
+      description: t(
+        'badPath.rootDescription',
+        '程序放在 C盘、D盘 这种根目录下会出问题的。找个文件夹放进去再用吧，比如「D:\\我的软件\\」之类的。',
+      ),
+    },
+    temp: {
+      title: t('badPath.tempTitle', '你好像直接双击压缩包里的程序了'),
+      description: t(
+        'badPath.tempDescription',
+        '程序现在在临时目录里跑着呢，一关掉可能就没了。先把压缩包解压到一个文件夹里，再打开里面的程序吧。',
+      ),
+    },
+    missing_interface: {
+      title: t('badPath.missingInterfaceTitle'),
+      description: t('badPath.missingInterfaceDescription'),
+    },
+  }[type];
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm animate-in fade-in duration-200">
@@ -41,22 +60,8 @@ export function BadPathModal({ show, type }: BadPathModalProps) {
               <FolderOpen className="w-8 h-8 text-warning" />
             </div>
             <div className="space-y-2">
-              <p className="text-text-primary font-medium">
-                {isRoot
-                  ? t('badPath.rootTitle', '别把程序放在磁盘根目录啦！')
-                  : t('badPath.tempTitle', '你好像直接双击压缩包里的程序了')}
-              </p>
-              <p className="text-sm text-text-secondary">
-                {isRoot
-                  ? t(
-                      'badPath.rootDescription',
-                      '程序放在 C盘、D盘 这种根目录下会出问题的。找个文件夹放进去再用吧，比如「D:\\我的软件\\」之类的。',
-                    )
-                  : t(
-                      'badPath.tempDescription',
-                      '程序现在在临时目录里跑着呢，一关掉可能就没了。先把压缩包解压到一个文件夹里，再打开里面的程序吧。',
-                    )}
-              </p>
+              <p className="text-text-primary font-medium">{title}</p>
+              <p className="text-sm text-text-secondary">{description}</p>
             </div>
           </div>
 

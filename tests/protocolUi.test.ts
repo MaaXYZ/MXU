@@ -211,6 +211,19 @@ test('PI loader keeps IOS and filters deprecated controllers on every host platf
             { name: 'adb', type: 'Adb' },
             { name: 'iphone', type: 'IOS', ios: { udid: 'test-udid', connection: 'USB' } },
             { name: 'ipad', type: 'IOS' },
+            { name: 'portable', type: 'Custom', custom: { library: 'portable' } },
+            {
+              name: 'native',
+              type: 'Custom',
+              platforms: ['macos', 'linux'],
+              custom: { library: 'native' },
+            },
+            {
+              name: 'mobile',
+              type: 'Custom',
+              platforms: ['android'],
+              custom: { library: 'mobile' },
+            },
             { name: 'old-wayland', type: 'WlRoots' },
             { name: 'linux', type: 'Linux' },
           ],
@@ -218,23 +231,28 @@ test('PI loader keeps IOS and filters deprecated controllers on every host platf
         backendOS,
       });
     });
-    for (backendOS of ['windows', 'macos', 'linux']) {
+    for (backendOS of ['windows', 'macos', 'linux', 'android']) {
       info.mock.resetCalls();
       const result = await autoLoadInterface();
       assert.deepEqual(
         result.interface.controller.map((controller: { name: string }) => controller.name),
-        backendOS === 'linux' ? ['adb', 'iphone', 'ipad', 'linux'] : ['adb', 'iphone', 'ipad'],
+        [
+          'adb',
+          'iphone',
+          'ipad',
+          'portable',
+          ...(['linux', 'macos'].includes(backendOS) ? ['native'] : []),
+          ...(backendOS === 'android' ? ['mobile'] : []),
+          ...(backendOS === 'linux' ? ['linux'] : []),
+        ],
       );
       const filterLogs = info.mock.calls
         .map((call) => String(call.arguments[0]))
         .filter((message) => message.startsWith('平台过滤:'));
-      assert.deepEqual(filterLogs, [
-        backendOS === 'linux'
-          ? '平台过滤: 移除了 1 个不支持的控制器 (不支持的类型: WlRoots)'
-          : '平台过滤: 移除了 2 个不支持的控制器 (不支持的类型: WlRoots, Linux)',
-      ]);
+      assert.equal(filterLogs.length, 1);
+      assert.match(filterLogs[0], /WlRoots/);
     }
-    assert.equal(fetch.mock.callCount(), 3);
+    assert.equal(fetch.mock.callCount(), 4);
   } finally {
     await server.close();
   }

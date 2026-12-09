@@ -2,6 +2,7 @@ import type {
   ProjectInterface,
   Instance,
   OptionValue,
+  SelectedTask,
   SavedDeviceInfo,
   ActionConfig,
 } from '@/types/interface';
@@ -179,7 +180,7 @@ export interface AppState {
     instanceId: string,
     task: { name: string; option?: string[]; description?: string },
     options?: { prepend?: boolean },
-  ) => void;
+  ) => SelectedTask | undefined;
   /** v2.3.0: 应用预设配置到实例 */
   applyPreset: (instanceId: string, presetName: string) => void;
   /** v2.3.0: 跳过预设选择（本次会话内该实例不再显示预设选择界面） */

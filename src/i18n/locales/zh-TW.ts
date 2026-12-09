@@ -1,5 +1,6 @@
 export default {
   pi: {
+    missingHotkeyKey: '快速鍵「{{combo}}」缺少 {{placeholder}} 引用的按鍵。',
     PI_DISPLAY_OPTIONS_INVALID: '請只設定一種截圖縮放模式，並使用正整數尺寸。',
     PI_DISPLAY_OPTIONS_UNSUPPORTED: '目前的 MaaFramework 不支援此截圖模式，請更新資源包。',
   },
@@ -640,8 +641,7 @@ export default {
     openConfigDir: '開啟設定目錄',
     openLogDir: '開啟日誌目錄',
     exportLogs: '匯出日誌',
-    exportLogsHint:
-      '打包日誌與 config，並依 24.5 MB 上限自動保留最近的除錯圖片；開啟「儲存偵錯圖片」時同時打包 vision 圖片',
+    exportLogsHint: '匯出日誌、設定、偵錯圖片及已有的 MaaTrace 工作階段，並以約 24.5 MB 分卷打包。',
     exportingLogs: '正在匯出日誌...',
     logsExported: '日誌已匯出',
     exportLogsFailed: '匯出日誌失敗',
@@ -1017,6 +1017,9 @@ export default {
     tempTitle: '你好像直接雙擊壓縮檔裡的程式了',
     tempDescription:
       '程式現在在暫存目錄裡跑著呢，一關掉可能就沒了。先把壓縮檔解壓到一個資料夾裡，再開啟裡面的程式吧。',
+    missingInterfaceTitle: '請從解壓縮後的資料夾啟動',
+    missingInterfaceDescription:
+      '請將壓縮檔完整解壓縮，再在解壓縮後的資料夾中點兩下程式。請勿單獨複製程式檔案。若要從桌面啟動，請在解壓縮後的資料夾中以滑鼠右鍵點選程式，再選擇「傳送到」→「桌面（建立捷徑）」。',
     hint: '小提示：建議解壓到一個專門的資料夾，比如「D:\\MaaXXX」，别放桌面或者下載資料夾，那樣更方便管理。',
     exit: '退出程式',
   },

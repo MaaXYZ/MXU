@@ -1,5 +1,6 @@
 export default {
   pi: {
+    missingHotkeyKey: '快捷键“{{combo}}”缺少 {{placeholder}} 引用的按键。',
     PI_DISPLAY_OPTIONS_INVALID: '请只配置一种截图缩放模式，并使用正整数尺寸。',
     PI_DISPLAY_OPTIONS_UNSUPPORTED: '当前 MaaFramework 不支持此截图模式，请更新资源包。',
   },
@@ -644,8 +645,7 @@ export default {
     openConfigDir: '打开配置目录',
     openLogDir: '打开日志目录',
     exportLogs: '导出日志',
-    exportLogsHint:
-      '打包日志和 config，并按压缩包 24.5 MB 上限自动保留最近调试图片；开启「保存调试图像」时同时打包 vision 图片',
+    exportLogsHint: '将日志、配置、调试图片和已有的 MaaTrace 会话一起导出，按约 24.5 MB 分卷打包。',
     exportingLogs: '正在导出日志...',
     logsExported: '日志已导出',
     exportLogsFailed: '导出日志失败',
@@ -1032,6 +1032,9 @@ export default {
     tempTitle: '你好像直接双击压缩包里的程序了',
     tempDescription:
       '程序现在在临时目录里跑着呢，一关掉可能就没了。先把压缩包解压到一个文件夹里，再打开里面的程序吧。',
+    missingInterfaceTitle: '请从解压后的文件夹启动',
+    missingInterfaceDescription:
+      '请将压缩包完整解压，然后在解压后的文件夹中双击程序。不要单独复制程序文件。如果想从桌面启动，请右键点击解压文件夹里的程序，选择「发送到」→「桌面快捷方式」。',
     hint: '小提示：建议解压到一个专门的文件夹，比如「D:\\MaaXXX」，别放桌面或者下载文件夹，那样更方便管理。',
     exit: '退出程序',
   },

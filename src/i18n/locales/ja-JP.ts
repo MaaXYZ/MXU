@@ -1,5 +1,7 @@
 export default {
   pi: {
+    missingHotkeyKey:
+      'ショートカット「{{combo}}」には {{placeholder}} に対応するキーがありません。',
     PI_DISPLAY_OPTIONS_INVALID: '拡大縮小方式は一つだけ指定し、サイズは正の整数にしてください。',
     PI_DISPLAY_OPTIONS_UNSUPPORTED:
       'この MaaFramework は選択したキャプチャ方式に対応していません。リソースパッケージを更新してください。',
@@ -673,7 +675,7 @@ export default {
     openLogDir: 'ログフォルダを開く',
     exportLogs: 'ログをエクスポート',
     exportLogsHint:
-      'ログと config を zip にまとめ、約 24.5 MB まで最新のデバッグ画像を自動で保持; 「デバッグ画像を保存」有効時は vision 画像も含める',
+      'ログ、設定、デバッグ画像、記録済みの MaaTrace セッションを約 24.5 MB ごとの ZIP ファイルに分けてエクスポートします。',
     exportingLogs: 'ログをエクスポート中...',
     logsExported: 'ログをエクスポートしました',
     exportLogsFailed: 'ログのエクスポートに失敗しました',
@@ -1071,6 +1073,9 @@ export default {
     tempTitle: 'アーカイブから直接実行したようです',
     tempDescription:
       'プログラムは一時フォルダから実行されています。閉じると消える可能性があります。まずアーカイブをフォルダに解凍してから、そこからプログラムを実行してください。',
+    missingInterfaceTitle: '展開したフォルダーから起動してください',
+    missingInterfaceDescription:
+      'アーカイブをすべて展開し、そのフォルダー内のプログラムをダブルクリックしてください。実行ファイルだけをコピーしないでください。デスクトップから起動したい場合は、展開したフォルダー内のプログラムを右クリックし、「送る」→「デスクトップ（ショートカットを作成）」を選んでください。',
     hint: 'ヒント：「D:\\MaaXXX」のような専用フォルダに解凍することをお勧めします。管理しやすくするため、デスクトップやダウンロードフォルダは避けてください。',
     exit: '終了',
   },

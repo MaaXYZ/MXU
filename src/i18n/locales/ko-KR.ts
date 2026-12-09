@@ -1,5 +1,6 @@
 export default {
   pi: {
+    missingHotkeyKey: '단축키 “{{combo}}”에 {{placeholder}}에 해당하는 키가 없습니다.',
     PI_DISPLAY_OPTIONS_INVALID: '크기 조정 방식을 하나만 지정하고 양의 정수 크기를 사용하세요.',
     PI_DISPLAY_OPTIONS_UNSUPPORTED:
       '현재 MaaFramework가 선택한 캡처 방식을 지원하지 않습니다. 리소스 패키지를 업데이트하세요.',
@@ -660,7 +661,7 @@ export default {
     openLogDir: '로그 폴더 열기',
     exportLogs: '로그 내보내기',
     exportLogsHint:
-      '로그와 config를 zip으로 묶고, 약 24.5 MB까지 최신 디버그 이미지를 자동으로 유지; "디버그 이미지 저장" 활성화 시 vision 이미지도 포함',
+      '로그, 설정, 디버그 이미지와 기록된 MaaTrace 세션을 약 24.5 MB 단위의 ZIP 파일로 나누어 내보냅니다.',
     exportingLogs: '로그 내보내는 중...',
     logsExported: '로그를 내보냈습니다',
     exportLogsFailed: '로그 내보내기 실패',
@@ -1051,6 +1052,9 @@ export default {
     tempTitle: '압축 파일에서 직접 실행한 것 같습니다',
     tempDescription:
       '프로그램이 임시 폴더에서 실행 중입니다. 닫으면 사라질 수 있습니다. 먼저 압축 파일을 폴더에 풀고 거기서 프로그램을 실행하세요.',
+    missingInterfaceTitle: '압축을 푼 폴더에서 실행하세요',
+    missingInterfaceDescription:
+      '압축 파일 전체를 푼 다음, 해당 폴더에서 프로그램을 더블 클릭하세요. 실행 파일만 따로 복사하지 마세요. 바탕 화면에서 실행하려면 압축을 푼 폴더에서 프로그램을 마우스 오른쪽 버튼으로 클릭한 뒤 ‘보내기’ → ‘바탕 화면에 바로 가기 만들기’를 선택하세요.',
     hint: '팁: "D:\\MaaXXX"와 같은 전용 폴더에 압축을 푸는 것이 좋습니다. 관리하기 쉽도록 바탕화면이나 다운로드 폴더는 피하세요.',
     exit: '종료',
   },

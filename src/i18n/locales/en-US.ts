@@ -1,5 +1,6 @@
 export default {
   pi: {
+    missingHotkeyKey: 'Hotkey "{{combo}}" has no key for {{placeholder}}.',
     PI_DISPLAY_OPTIONS_INVALID:
       'Configure one screenshot scaling mode with positive integer dimensions.',
     PI_DISPLAY_OPTIONS_UNSUPPORTED:
@@ -678,7 +679,7 @@ export default {
     openLogDir: 'Open Log Dir',
     exportLogs: 'Export Logs',
     exportLogsHint:
-      'Pack logs and config into a zip archive, keeping newest debug images until it reaches about 24.5 MB; when "Save debug images" is on, vision images are also included',
+      'Export logs, configuration, debug images, and any MaaTrace sessions in ZIP volumes of about 24.5 MB each.',
     exportingLogs: 'Exporting logs...',
     logsExported: 'Logs exported',
     exportLogsFailed: 'Failed to export logs',
@@ -1071,6 +1072,9 @@ export default {
     tempTitle: 'Looks like you ran it directly from the archive',
     tempDescription:
       'The program is running from a temporary folder. It may disappear when closed. Please extract the archive to a folder first, then run the program from there.',
+    missingInterfaceTitle: 'Run the program from the extracted folder',
+    missingInterfaceDescription:
+      'Extract the entire archive, then double-click the program in the extracted folder. Do not copy the executable on its own. To launch it from your desktop, right-click the executable in that folder and select “Send to” → “Desktop (create shortcut)”.',
     hint: 'Tip: We recommend extracting to a dedicated folder like "D:\\MaaXXX". Avoid Desktop or Downloads for easier management.',
     exit: 'Exit',
   },
