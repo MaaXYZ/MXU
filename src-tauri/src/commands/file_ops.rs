@@ -499,7 +499,8 @@ pub fn get_cwd() -> Result<String, String> {
 }
 
 /// 检查 exe 路径是否存在问题
-/// 返回: None 表示正常, Some("root") 表示在磁盘根目录, Some("temp") 表示在临时目录
+/// 返回: None 表示正常, Some("root") 表示在磁盘根目录, Some("temp") 表示在临时目录,
+/// Some("missing_interface") 表示所在目录缺少 interface.json（如 exe 被单独复制到桌面）
 #[tauri::command]
 pub fn check_exe_path() -> Option<String> {
     let exe_dir = match get_exe_directory() {
@@ -588,6 +589,11 @@ pub fn check_exe_path() -> Option<String> {
         if path_str.starts_with(&tmp_lower) {
             return Some("temp".to_string());
         }
+    }
+
+    // 放在临时目录检查之后：在压缩包内直接双击时同样缺少 interface.json，应优先提示解压
+    if !exe_dir.join("interface.json").is_file() {
+        return Some("missing_interface".to_string());
     }
 
     None

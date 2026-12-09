@@ -1072,6 +1072,9 @@ export default {
     tempTitle: 'Looks like you ran it directly from the archive',
     tempDescription:
       'The program is running from a temporary folder. It may disappear when closed. Please extract the archive to a folder first, then run the program from there.',
+    missingInterfaceTitle: 'Run the program from the extracted folder',
+    missingInterfaceDescription:
+      'Extract the entire archive, then double-click the program in the extracted folder. Do not copy the executable on its own. To launch it from your desktop, right-click the executable in that folder and select “Send to” → “Desktop (create shortcut)”.',
     hint: 'Tip: We recommend extracting to a dedicated folder like "D:\\MaaXXX". Avoid Desktop or Downloads for easier management.',
     exit: 'Exit',
   },
