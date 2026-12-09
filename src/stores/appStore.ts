@@ -57,6 +57,7 @@ import {
 import { loggers } from '@/utils/logger';
 import { findSwitchCase } from '@/utils/optionHelpers';
 import { create } from 'zustand';
+import { generateTaskPipelineOverride } from '@/utils/pipelineOverride';
 import { subscribeWithSelector } from 'zustand/middleware';
 
 import { clearLogsOnBackend, logToStdout, pushLogToBackend } from '@/utils/logStdout';
@@ -87,6 +88,24 @@ import { isPresetCompatible } from '@/utils/presetCompatibility';
 import { setLogSecretProvider, redactLogText } from '@/utils/logSecrets';
 // 从独立模块导入类型和辅助函数
 import type { AppState, LogEntry, TaskRunStatus } from './types';
+
+function validateQueuedTask(state: AppState, instanceId: string, task: SelectedTask): boolean {
+  const { controllerName, resourceName } = getCurrentControllerAndResource(state, instanceId);
+  try {
+    generateTaskPipelineOverride(
+      task,
+      state.projectInterface,
+      controllerName,
+      resourceName,
+      state.globalOptionValues,
+    );
+    return true;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    void import('sonner').then(({ toast }) => toast.error(message));
+    return false;
+  }
+}
 
 /** 低于该速度（字节/秒）视为慢速下载 */
 const SLOW_DOWNLOAD_SPEED_BPS = 1024 * 1024;
@@ -631,6 +650,13 @@ export const useAppStore = create<AppState>()(
         expanded: shouldExpand, // 有选项或描述的任务自动展开
       };
 
+      const state = get();
+      if (
+        state.instances.find((i) => i.id === instanceId)?.isRunning &&
+        !validateQueuedTask(state, instanceId, newTask)
+      )
+        return;
+
       set((state) => ({
         instances: state.instances.map((i) =>
           i.id === instanceId
@@ -646,6 +672,7 @@ export const useAppStore = create<AppState>()(
         lastAddedTaskId: newTask.id, // 记录最近添加的任务 ID
         animatingTaskIds: [...state.animatingTaskIds, newTask.id], // 加入动画列表
       }));
+      return newTask;
     },
 
     // v2.3.0: 应用预设配置到实例
@@ -1013,7 +1040,13 @@ export const useAppStore = create<AppState>()(
                 }
               }
 
-              return { ...t, optionValues: newOptionValues };
+              const updated = { ...t, optionValues: newOptionValues };
+              if (
+                state.instanceTaskRunStatus[instanceId]?.[taskId] === 'pending' &&
+                !validateQueuedTask(state, instanceId, updated)
+              )
+                return t;
+              return updated;
             }),
           };
         }),

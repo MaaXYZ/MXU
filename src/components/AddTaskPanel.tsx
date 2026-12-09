@@ -367,23 +367,10 @@ export function AddTaskPanel() {
     }
 
     // 先添加任务到列表
-    addTaskToInstance(instance.id, task);
+    const addedTask = addTaskToInstance(instance.id, task);
 
-    // 如果实例正在运行，立即调用 PostTask 追加到执行队列
-    if (instance.isRunning) {
+    if (instance.isRunning && addedTask) {
       try {
-        // 使用 getState() 获取最新状态（zustand 状态更新是同步的）
-        const latestState = useAppStore.getState();
-        const updatedInstance = latestState.instances.find((i) => i.id === instance.id);
-        const addedTask = updatedInstance?.selectedTasks
-          .filter((t) => t.taskName === taskName)
-          .pop();
-
-        if (!addedTask) {
-          log.warn('无法找到刚添加的任务');
-          return;
-        }
-
         // 构建 pipeline override
         const pipelineOverride = generateTaskPipelineOverride(
           addedTask,

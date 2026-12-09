@@ -126,6 +126,41 @@ test('hotkey placeholders accept both suffix spellings and require referenced mo
   }
 });
 
+test('invalid hotkeys cannot change a pending task or append a task to an active run', () => {
+  const shortcut = {
+    type: 'hotkey' as const,
+    hotkeys: [{ name: 'combo', default: 'Ctrl+A' }],
+    pipeline_override: { Node: { key: '{combo}.modifier1' } },
+  };
+  const pi = { ...project(), option: { Parent: shortcut } };
+  const app = store.useAppStore;
+  app.setState({ projectInterface: pi });
+  const instanceId = app.getState().createInstance();
+  const queued = app.getState().addTaskToInstance(instanceId, pi.task[0])!;
+  app.getState().updateInstance(instanceId, { isRunning: true });
+  app.setState({ instanceTaskRunStatus: { [instanceId]: { [queued.id]: 'pending' } } });
+  const selected = () => app.getState().instances.find((i) => i.id === instanceId)!.selectedTasks;
+  app
+    .getState()
+    .setTaskOptionValue(instanceId, queued.id, 'Parent', {
+      type: 'hotkey',
+      values: { combo: 'A' },
+    });
+  assert.equal(
+    selected().find((t) => t.id === queued.id),
+    queued,
+  );
+  const count = selected().length;
+  app.setState({
+    projectInterface: {
+      ...pi,
+      option: { Parent: { ...shortcut, hotkeys: [{ name: 'combo', default: 'A' }] } },
+    },
+  });
+  assert.equal(app.getState().addTaskToInstance(instanceId, pi.task[0]), undefined);
+  assert.equal(selected().length, count);
+});
+
 test('checkbox 子选项按 case 定义顺序递归生成覆盖，并跳过不适用的子项', () => {
   const pi = project();
   const values = helpers.initializeAllOptionValues(['Parent'], pi.option);
