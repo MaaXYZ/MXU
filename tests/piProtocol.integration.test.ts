@@ -140,12 +140,10 @@ test('invalid hotkeys cannot change a pending task or append a task to an active
   app.getState().updateInstance(instanceId, { isRunning: true });
   app.setState({ instanceTaskRunStatus: { [instanceId]: { [queued.id]: 'pending' } } });
   const selected = () => app.getState().instances.find((i) => i.id === instanceId)!.selectedTasks;
-  app
-    .getState()
-    .setTaskOptionValue(instanceId, queued.id, 'Parent', {
-      type: 'hotkey',
-      values: { combo: 'A' },
-    });
+  app.getState().setTaskOptionValue(instanceId, queued.id, 'Parent', {
+    type: 'hotkey',
+    values: { combo: 'A' },
+  });
   assert.equal(
     selected().find((t) => t.id === queued.id),
     queued,
