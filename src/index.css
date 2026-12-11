@@ -28,12 +28,10 @@ body,
 
 body {
   font-family:
-    'Segoe UI',
+    system-ui,
     -apple-system,
     BlinkMacSystemFont,
-    'Roboto',
-    'Oxygen',
-    'Ubuntu',
+    'Segoe UI',
     sans-serif;
   background-color: var(--color-bg-primary);
   color: var(--color-text-primary);
@@ -529,4 +527,33 @@ body {
 
 .has-background-image .bg-bg-primary {
   background-color: var(--mxu-bg-primary) !important;
+}
+
+:where(button, a, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--color-text-primary);
+  outline-offset: -2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .has-background-image,
+  .has-background-image .mxu-overlay-surface {
+    --mxu-bg-primary: var(--color-bg-primary);
+    --mxu-bg-secondary: var(--color-bg-secondary);
+    --mxu-bg-tertiary: var(--color-bg-tertiary);
+    --mxu-bg-hover: var(--color-bg-hover);
+  }
+  .mxu-overlay-surface {
+    backdrop-filter: none;
+  }
 }

@@ -1,3 +1,4 @@
+import { InspectorHeader } from './app/InspectorHeader';
 import { BuiltinSkinDecor } from './skins/BuiltinSkinDecor';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -5,7 +6,6 @@ import {
   Maximize2,
   X,
   Monitor,
-  ChevronDown,
   Play,
   Pause,
   RefreshCw,
@@ -363,81 +363,67 @@ export function ScreenshotPanel() {
   return (
     <div
       data-skin-slot="screenshot"
-      className="bg-bg-secondary rounded-lg ring-1 ring-inset ring-border overflow-hidden"
+      className="bg-bg-secondary rounded-lg border border-border overflow-hidden"
     >
-      {/* 标题栏（可点击折叠） */}
-      <div
-        role="button"
-        tabIndex={0}
-        onClick={() => setScreenshotPanelExpanded(!screenshotPanelExpanded)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            (e.currentTarget as HTMLElement).click();
-          }
-        }}
-        className={clsx(
-          'w-full flex items-center justify-between px-3 py-2 hover:bg-bg-hover cursor-pointer focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/50 outline-none',
-          screenshotPanelExpanded ? 'rounded-t-lg' : 'rounded-lg',
-        )}
-        style={{
-          transition: `background-color 150ms, border-radius 0s${screenshotPanelExpanded ? '' : ' 150ms'}`,
-        }}
-      >
-        <div className="flex items-center gap-2">
-          <Monitor className="w-4 h-4 text-text-secondary" />
-          <span className="text-sm font-medium text-text-primary">{t('screenshot.title')}</span>
-        </div>
-        <div className="flex items-center gap-2">
-          {/* 流模式开关按钮 */}
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              toggleStreaming();
-            }}
-            disabled={!instanceId || !connected}
-            className={clsx(
-              'p-1 rounded-md transition-colors',
-              !instanceId || !connected
-                ? 'text-text-muted cursor-not-allowed'
-                : isStreaming
-                  ? 'text-success hover:bg-bg-tertiary'
+      <InspectorHeader
+        title={
+          <>
+            <Monitor aria-hidden="true" />
+            {t('screenshot.title')}
+          </>
+        }
+        actions={
+          <>
+            {' '}
+            {/* 流模式开关按钮 */}
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleStreaming();
+              }}
+              disabled={!instanceId || !connected}
+              className={clsx(
+                'p-1 rounded-md transition-colors',
+                !instanceId || !connected
+                  ? 'text-text-muted cursor-not-allowed'
+                  : isStreaming
+                    ? 'text-success hover:bg-bg-tertiary'
+                    : 'text-text-secondary hover:bg-bg-tertiary hover:text-text-primary',
+              )}
+              title={isStreaming ? t('screenshot.stopStream') : t('screenshot.startStream')}
+            >
+              {isStreaming ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+            </button>
+            {/* 全屏按钮 */}
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleFullscreen();
+              }}
+              disabled={!screenshotUrl}
+              className={clsx(
+                'p-1 rounded-md transition-colors',
+                !screenshotUrl
+                  ? 'text-text-muted cursor-not-allowed'
                   : 'text-text-secondary hover:bg-bg-tertiary hover:text-text-primary',
-            )}
-            title={isStreaming ? t('screenshot.stopStream') : t('screenshot.startStream')}
-          >
-            {isStreaming ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-          </button>
-
-          {/* 全屏按钮 */}
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              toggleFullscreen();
-            }}
-            disabled={!screenshotUrl}
-            className={clsx(
-              'p-1 rounded-md transition-colors',
-              !screenshotUrl
-                ? 'text-text-muted cursor-not-allowed'
-                : 'text-text-secondary hover:bg-bg-tertiary hover:text-text-primary',
-            )}
-            title={t('screenshot.fullscreen')}
-          >
-            <Maximize2 className="w-3.5 h-3.5" />
-          </button>
-          <ChevronDown
-            className={clsx(
-              'w-4 h-4 text-text-muted transition-transform duration-150 ease-out',
-              screenshotPanelExpanded && 'rotate-180',
-            )}
-          />
-        </div>
-      </div>
+              )}
+              title={t('screenshot.fullscreen')}
+            >
+              <Maximize2 className="w-3.5 h-3.5" />
+            </button>
+          </>
+        }
+        label={t('screenshot.title')}
+        controls="screenshot-content"
+        expanded={screenshotPanelExpanded}
+        onToggle={() => setScreenshotPanelExpanded(!screenshotPanelExpanded)}
+      />
 
       {/* 可折叠内容 - 使用 grid 动画实现平滑展开/折叠 */}
       <div
         className="grid transition-[grid-template-rows] duration-150 ease-out"
+        id="screenshot-content"
+        inert={!screenshotPanelExpanded}
         style={{ gridTemplateRows: screenshotPanelExpanded ? '1fr' : '0fr' }}
       >
         <div className="overflow-hidden min-h-0">

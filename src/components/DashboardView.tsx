@@ -43,10 +43,15 @@ import {
 } from '@/utils/localControllerConnection';
 import { getInterfaceLangKey } from '@/i18n';
 import { getMxuSpecialTask } from '@/types/specialTasks';
-import { isTaskCompatible } from '@/stores/helpers';
+import { isTaskSelectedForRun } from '@/utils/taskRunFilter';
 import { useObjectUrl } from '@/hooks/useObjectUrl';
 import { useScreenshotStream } from '@/hooks/useScreenshotStream';
-import { isPretaskName, getPretaskItem, buildPretaskArgs, buildPretaskDef } from '@/types/pretasks';
+import {
+  isPretaskName,
+  getPretaskItem,
+  buildPretaskArgs,
+  isQueueTaskCompatible,
+} from '@/types/pretasks';
 import { startGlobalCallbackListener } from '@/components/connection/callbackCache';
 import { stopInstanceTasks } from '@/services/taskStopService';
 import { buildPiEnvVars } from '@/utils/piEnv';
@@ -118,20 +123,28 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
   const instance = instances.find((i) => i.id === instanceId);
   const isRunning = instance?.isRunning || false;
   const tasks = instance?.selectedTasks || [];
-  const enabledTasks = tasks.filter((t) => t.enabled);
-  const canRun = isConnected && isResourceLoaded && enabledTasks.length > 0;
-
-  // 获取当前控制器和资源名（用于 pipeline override 生成）
   const currentControllerName =
-    selectedController[instanceId] || projectInterface?.controller[0]?.name;
-  const currentResourceName = selectedResource[instanceId] || projectInterface?.resource[0]?.name;
+    selectedController[instanceId] ||
+    instance?.controllerName ||
+    projectInterface?.controller[0]?.name;
+  const currentResourceName =
+    selectedResource[instanceId] || instance?.resourceName || projectInterface?.resource[0]?.name;
+  const enabledTasks = tasks.filter(
+    (task) =>
+      isTaskSelectedForRun(task) &&
+      isQueueTaskCompatible(
+        projectInterface,
+        task.taskName,
+        currentControllerName,
+        currentResourceName,
+      ),
+  );
+  const canRun = isConnected && isResourceLoaded && enabledTasks.length > 0;
 
   // 获取连接状态信息
   const getStatusInfo = useCallback(() => {
     const controllers = projectInterface?.controller || [];
     const resources = projectInterface?.resource || [];
-    const currentControllerName = selectedController[instanceId] || controllers[0]?.name;
-    const currentResourceName = selectedResource[instanceId] || resources[0]?.name;
     const currentController = controllers.find((c) => c.name === currentControllerName);
     const currentResource = resources.find((r) => r.name === currentResourceName);
 
@@ -176,7 +189,7 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
       : '';
 
     return { controllerLabel, resourceLabel, deviceName };
-  }, [projectInterface, selectedController, selectedResource, instance, instanceId, translations]);
+  }, [projectInterface, currentControllerName, currentResourceName, instance, translations, t]);
 
   const statusInfo = getStatusInfo();
 
@@ -249,19 +262,8 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
         useAppStore.getState().beginInstanceStarting(instanceId);
 
         try {
-          const compatibleEnabledTasks = enabledTasks.filter((task) => {
-            const specialTask = getMxuSpecialTask(task.taskName);
-            const pretask = isPretaskName(task.taskName)
-              ? getPretaskItem(projectInterface, task.taskName)
-              : undefined;
-            const taskDef =
-              specialTask?.taskDef ||
-              (pretask ? buildPretaskDef(pretask) : undefined) ||
-              projectInterface?.task.find((item) => item.name === task.taskName);
-            return isTaskCompatible(taskDef, currentControllerName, currentResourceName);
-          });
           const checkboxViolations = validateInstanceCheckboxCounts(
-            compatibleEnabledTasks,
+            enabledTasks,
             projectInterface,
             currentControllerName,
             currentResourceName,
@@ -271,7 +273,7 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
             for (const violation of checkboxViolations) {
               const message = formatCheckboxCountViolation(
                 violation,
-                compatibleEnabledTasks,
+                enabledTasks,
                 projectInterface,
                 translations,
                 t,
@@ -288,10 +290,7 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
           const enabledPretasks = enabledTasks
             .filter((task) => isPretaskName(task.taskName))
             .map((task) => ({ task, item: getPretaskItem(projectInterface, task.taskName) }))
-            .filter((p): p is { task: (typeof enabledTasks)[0]; item: PretaskItem } => !!p.item)
-            .filter(({ item }) =>
-              isTaskCompatible(buildPretaskDef(item), currentControllerName, currentResourceName),
-            );
+            .filter((p): p is { task: (typeof enabledTasks)[0]; item: PretaskItem } => !!p.item);
           for (const { task, item } of enabledPretasks) {
             const args = buildPretaskArgs(
               item,
@@ -454,6 +453,8 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
       isRunning,
       canRun,
       enabledTasks,
+      currentControllerName,
+      currentResourceName,
       projectInterface,
       basePath,
       updateInstance,
@@ -654,8 +655,8 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
       onClick={onSelect}
       onContextMenu={handleContextMenu}
       className={clsx(
-        'group relative bg-bg-secondary rounded-xl border-2 overflow-hidden cursor-pointer transition-all duration-200 hover:scale-[1.02] hover:shadow-lg',
-        isActive ? 'border-accent shadow-md' : 'border-border hover:border-accent/50',
+        'group relative bg-bg-secondary rounded-xl border overflow-hidden cursor-pointer transition-shadow hover:shadow-md',
+        isActive ? 'border-accent ring-1 ring-accent' : 'border-border hover:border-accent/50',
       )}
     >
       {/* 截图区域 */}
@@ -724,14 +725,19 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
         <div className="flex items-center justify-between gap-2">
           {/* 左侧：实例名称 + 控制器/设备信息 */}
           <div className="flex items-center gap-2 min-w-0 flex-1">
-            <span
+            <button
+              type="button"
+              onClick={(event) => {
+                event.stopPropagation();
+                onSelect();
+              }}
               className={clsx(
-                'font-medium truncate flex-shrink-0',
+                'font-semibold truncate min-w-0',
                 isActive ? 'text-accent' : 'text-text-primary',
               )}
             >
               {instanceName}
-            </span>
+            </button>
             {/* 控制器/设备信息标签 */}
             {(statusInfo.controllerLabel || statusInfo.deviceName) && (
               <div className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-bg-tertiary text-text-secondary text-xs truncate min-w-0">
@@ -891,74 +897,31 @@ export function DashboardView({ onClose }: DashboardViewProps) {
 
   return (
     <div className="h-full flex flex-col bg-bg-primary overflow-hidden">
-      {/* 实例网格 */}
-      <div className="flex-1 overflow-auto p-6">
-        {instances.length === 0 ? (
-          <div className="h-full flex items-center justify-center text-text-muted">
-            <p>{t('dashboard.noInstances')}</p>
-          </div>
-        ) : (
-          <div
-            className={clsx(
-              'w-full flex',
-              align === 'left' && 'justify-start',
-              align === 'center' && 'justify-center',
-              align === 'right' && 'justify-end',
-            )}
-          >
-            <div
-              className={clsx(
-                'grid gap-4',
-                instances.length === 1
-                  ? 'grid-cols-1 max-w-2xl'
-                  : instances.length === 2
-                    ? 'grid-cols-2 max-w-4xl'
-                    : instances.length <= 4
-                      ? 'grid-cols-2 lg:grid-cols-2 max-w-5xl'
-                      : 'grid-cols-2 lg:grid-cols-3 xl:grid-cols-4',
-              )}
-              style={
-                {
-                  transform: `scale(${zoom})`,
-                  transformOrigin:
-                    align === 'left' ? 'top left' : align === 'right' ? 'top right' : 'top center',
-                } as CSSProperties
-              }
-            >
-              {instances.map((instance) => (
-                <InstanceCard
-                  key={instance.id}
-                  instanceId={instance.id}
-                  instanceName={instance.name}
-                  isActive={instance.id === activeInstanceId}
-                  onSelect={() => handleSelectInstance(instance.id)}
-                />
-              ))}
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* 底部工具栏 */}
-      <div className="flex items-center justify-between px-6 py-4 border-t border-border bg-bg-secondary">
+      {/* 中控台标题和视图工具 */}
+      <header className="dashboard-heading">
         <div className="flex items-center gap-3">
           <LayoutGrid className="w-5 h-5 text-accent" />
-          <h1 className="text-lg font-semibold text-text-primary">{t('dashboard.title')}</h1>
-          <span className="px-2 py-0.5 text-xs bg-accent/10 text-accent rounded-full">
+          <h1 className="text-xl font-semibold tracking-tight text-text-primary">
+            {t('dashboard.title')}
+          </h1>
+          <span className="text-sm text-text-secondary tabular-nums">
             {instances.length} {t('dashboard.instances')}
           </span>
         </div>
 
-        {/* 中间：排列 + 缩放（放在底部中间区域） */}
-        <div className="flex items-center justify-center gap-4">
+        {/* 排列和缩放 */}
+        <div className="flex items-center flex-wrap gap-2">
           {/* 对齐方式切换 */}
           <div className="flex items-center gap-1 bg-bg-tertiary rounded-md px-1.5 py-1">
             <button
               type="button"
+              aria-pressed={align === 'left'}
               onClick={() => setAlign('left')}
               className={clsx(
                 'p-1.5 rounded-md text-xs flex items-center justify-center',
-                align === 'left' ? 'bg-accent text-white' : 'text-text-secondary hover:bg-bg-hover',
+                align === 'left'
+                  ? 'bg-bg-secondary text-text-primary shadow-sm'
+                  : 'text-text-secondary hover:bg-bg-hover',
               )}
               title={t('dashboard.alignLeft')}
             >
@@ -966,11 +929,12 @@ export function DashboardView({ onClose }: DashboardViewProps) {
             </button>
             <button
               type="button"
+              aria-pressed={align === 'center'}
               onClick={() => setAlign('center')}
               className={clsx(
                 'p-1.5 rounded-md text-xs flex items-center justify-center',
                 align === 'center'
-                  ? 'bg-accent text-white'
+                  ? 'bg-bg-secondary text-text-primary shadow-sm'
                   : 'text-text-secondary hover:bg-bg-hover',
               )}
               title={t('dashboard.alignCenter')}
@@ -979,11 +943,12 @@ export function DashboardView({ onClose }: DashboardViewProps) {
             </button>
             <button
               type="button"
+              aria-pressed={align === 'right'}
               onClick={() => setAlign('right')}
               className={clsx(
                 'p-1.5 rounded-md text-xs flex items-center justify-center',
                 align === 'right'
-                  ? 'bg-accent text-white'
+                  ? 'bg-bg-secondary text-text-primary shadow-sm'
                   : 'text-text-secondary hover:bg-bg-hover',
               )}
               title={t('dashboard.alignRight')}
@@ -1017,7 +982,7 @@ export function DashboardView({ onClose }: DashboardViewProps) {
         </div>
 
         {/* 右侧：帧率 + 退出按钮 */}
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-2">
           <FrameRateSelector compact />
           <button
             onClick={handleClose}
@@ -1026,6 +991,53 @@ export function DashboardView({ onClose }: DashboardViewProps) {
             {t('dashboard.exit')}
           </button>
         </div>
+      </header>
+      {/* 实例网格 */}
+      <div className="flex-1 min-h-0 overflow-auto p-3 sm:p-5 lg:p-6">
+        {instances.length === 0 ? (
+          <div className="h-full flex items-center justify-center text-text-muted">
+            <p>{t('dashboard.noInstances')}</p>
+          </div>
+        ) : (
+          <div
+            className={clsx(
+              'w-full flex',
+              align === 'left' && 'justify-start',
+              align === 'center' && 'justify-center',
+              align === 'right' && 'justify-end',
+            )}
+          >
+            <div
+              className={clsx(
+                'grid w-full gap-4',
+                instances.length === 1
+                  ? 'grid-cols-1 max-w-2xl'
+                  : instances.length === 2
+                    ? 'grid-cols-1 sm:grid-cols-2 max-w-4xl'
+                    : instances.length <= 4
+                      ? 'grid-cols-1 sm:grid-cols-2 max-w-5xl'
+                      : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4',
+              )}
+              style={
+                {
+                  transform: `scale(${zoom})`,
+                  transformOrigin:
+                    align === 'left' ? 'top left' : align === 'right' ? 'top right' : 'top center',
+                } as CSSProperties
+              }
+            >
+              {instances.map((instance) => (
+                <InstanceCard
+                  key={instance.id}
+                  instanceId={instance.id}
+                  instanceName={instance.name}
+                  isActive={instance.id === activeInstanceId}
+                  onSelect={() => handleSelectInstance(instance.id)}
+                />
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

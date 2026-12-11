@@ -29,6 +29,14 @@ export default {
   },
 
   // 타이틀바
+  workspace: {
+    instances: '인스턴스',
+    navigation: '작업 공간 탐색',
+    device: '기기',
+    inspector: '기기 및 실행 상태',
+    selection: '{{total}}개 중 {{selected}}개 선택',
+    back: '작업 공간으로 돌아가기',
+  },
   titleBar: {
     newTab: '새 탭',
     closeTab: '탭 닫기',

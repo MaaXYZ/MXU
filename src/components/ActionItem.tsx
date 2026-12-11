@@ -1,4 +1,4 @@
-import { useState, useMemo, useCallback } from 'react';
+import { useId, useState, useMemo, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronRight, X, GripVertical } from 'lucide-react';
 import { useSortable } from '@dnd-kit/sortable';
@@ -55,6 +55,7 @@ export function ActionItem({
   index,
   total,
 }: ActionItemProps) {
+  const detailId = useId();
   const { t } = useTranslation();
   const {
     updatePreAction,
@@ -288,14 +289,23 @@ export function ActionItem({
                     ) : null}
                   </div>
                 )}
-                <div className="flex shrink-0 items-center justify-end pl-2 ml-auto">
+                <button
+                  type="button"
+                  aria-controls={detailId}
+                  aria-expanded={expanded}
+                  aria-label={[
+                    action.customName || t('action.preAction'),
+                    t(expanded ? 'taskItem.collapse' : 'taskItem.expand'),
+                  ].join(' ')}
+                  className="flex shrink-0 items-center justify-end min-h-7 pl-2 ml-auto"
+                >
                   <ChevronRight
                     className={clsx(
                       'w-4 h-4 text-text-secondary transition-transform duration-150 ease-out',
                       expanded && 'rotate-90',
                     )}
                   />
-                </div>
+                </button>
               </div>
             </>
           )}
@@ -322,10 +332,12 @@ export function ActionItem({
       {/* 展开面板 */}
       <div
         className="grid transition-[grid-template-rows] duration-150 ease-out"
+        id={detailId}
+        inert={!expanded}
         style={{ gridTemplateRows: expanded ? '1fr' : '0fr' }}
       >
         <div className={clsx('min-h-0', expanded ? 'overflow-visible' : 'overflow-hidden')}>
-          <div className="border-t border-border bg-bg-tertiary p-3 space-y-3">
+          <div className="task-details border-t border-border bg-bg-tertiary space-y-3">
             <FileField
               label={t('action.program')}
               value={currentAction.program}

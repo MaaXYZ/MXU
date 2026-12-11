@@ -71,9 +71,7 @@ function OptionCollapseArrow({
       aria-expanded={!collapsed}
       aria-label={collapsed ? t('optionEditor.expandOptions') : t('optionEditor.collapseOptions')}
       title={collapsed ? t('optionEditor.expandOptions') : t('optionEditor.collapseOptions')}
-      // ml-auto：吸收行内剩余空白（label 受 max-w-[60%] 限制无法全部吸收），
-      // 让箭头紧贴开关/下拉框，空隙只留在箭头左侧
-      className="p-1 rounded hover:bg-bg-hover flex-shrink-0 ml-auto disabled:cursor-not-allowed disabled:opacity-50"
+      className="p-1 rounded hover:bg-bg-hover flex-shrink-0 disabled:cursor-not-allowed disabled:opacity-50"
     >
       <ChevronRight
         className={clsx(
@@ -607,13 +605,13 @@ export function OptionEditor({
 
     return (
       <div
-        className={clsx('space-y-3', depth > 0 && 'ml-4 pl-3 border-l-2 border-border')}
+        className={clsx('option-fields', depth > 0 && 'ml-4 pl-3 border-l-2 border-border')}
         data-option-key={optionKey}
         data-option-depth={depth}
       >
         <div
           className={clsx(
-            'flex items-center justify-between gap-3 rounded-md px-2 py-1.5 -mx-2 transition-colors',
+            'option-row flex items-center gap-2 rounded-md transition-colors',
             rowTogglesCollapse && !effectiveDisabled && 'cursor-pointer hover:bg-bg-hover',
             effectiveDisabled && 'cursor-not-allowed',
             isOptionIncompatible && 'opacity-60',
@@ -630,7 +628,7 @@ export function OptionEditor({
             'aria-disabled': effectiveDisabled,
           })}
         >
-          <div className="min-w-0 flex-1 max-w-[60%]">
+          <div className="min-w-0 flex-1">
             <OptionLabelWithIncompatible
               label={optionLabel}
               icon={optionDef.icon}
@@ -645,7 +643,7 @@ export function OptionEditor({
           </div>
           {isCollapsed && collapsedSummary && (
             <span
-              className="hidden min-w-0 max-w-[40%] shrink truncate text-right text-xs text-text-muted sm:inline"
+              className="hidden min-w-0 max-w-[32%] shrink truncate text-right text-xs text-text-muted sm:inline"
               title={collapsedSummary}
             >
               {collapsedSummary}
@@ -667,11 +665,10 @@ export function OptionEditor({
         {/* 渲染嵌套选项（可折叠，复用任务标题的 grid 展开动画） */}
         {nestedOptionKeys.length > 0 && (
           <div
+            inert={isCollapsed}
             className="grid transition-[grid-template-rows] duration-150 ease-out"
             style={{
               gridTemplateRows: isCollapsed ? '0fr' : '1fr',
-              // 折叠时高度为 0，但父级 space-y 仍会给它留外边距，这里显式抹掉
-              marginTop: isCollapsed ? 0 : undefined,
             }}
           >
             <div className={clsx('min-h-0', isCollapsed ? 'overflow-hidden' : 'overflow-visible')}>
@@ -719,15 +716,15 @@ export function OptionEditor({
     return (
       <div
         className={clsx(
-          'space-y-3',
+          'option-fields',
           depth > 0 && 'ml-4 pl-3 border-l-2 border-border',
           isOptionIncompatible && 'opacity-60',
         )}
         data-option-key={optionKey}
         data-option-depth={depth}
       >
-        <div className="flex items-start gap-3">
-          <div className="min-w-0 flex-1 max-w-[60%]">
+        <div className="option-row flex items-center gap-2">
+          <div className="min-w-0 flex-1">
             <OptionLabelWithIncompatible
               label={optionLabel}
               icon={optionDef.icon}
@@ -742,7 +739,7 @@ export function OptionEditor({
           </div>
           {isCollapsed && collapsedSummary && (
             <span
-              className="hidden min-w-0 max-w-[40%] shrink truncate text-right text-xs text-text-muted sm:inline"
+              className="hidden min-w-0 max-w-[32%] shrink truncate text-right text-xs text-text-muted sm:inline"
               title={collapsedSummary}
             >
               {collapsedSummary}
@@ -752,7 +749,7 @@ export function OptionEditor({
             <OptionCollapseArrow collapsed={isCollapsed} onToggle={handleToggleCollapsed} />
           )}
         </div>
-        <div className="grid grid-cols-4 gap-1">
+        <div className="option-choice-grid">
           {optionDef.cases.map((caseItem) => {
             const caseLabel = isMxuOption
               ? t(caseItem.label || caseItem.name)
@@ -828,11 +825,10 @@ export function OptionEditor({
             checkbox 多选时同一层可能挂多组子项，按 case 分组并标注归属，避免来源混淆 */}
         {nestedOptionKeys.length > 0 && (
           <div
+            inert={isCollapsed}
             className="grid transition-[grid-template-rows] duration-150 ease-out"
             style={{
               gridTemplateRows: isCollapsed ? '0fr' : '1fr',
-              // 折叠时高度为 0，但父级 space-y 仍会给它留外边距，这里显式抹掉
-              marginTop: isCollapsed ? 0 : undefined,
             }}
           >
             <div className={clsx('min-h-0', isCollapsed ? 'overflow-hidden' : 'overflow-visible')}>
@@ -889,7 +885,7 @@ export function OptionEditor({
     return (
       <div
         className={clsx(
-          'space-y-3',
+          'option-fields',
           depth > 0 && 'ml-4 pl-3 border-l-2 border-border',
           isOptionIncompatible && 'opacity-60',
         )}
@@ -955,15 +951,15 @@ export function OptionEditor({
   return (
     <div
       className={clsx(
-        'space-y-3',
+        'option-fields',
         depth > 0 && 'ml-4 pl-3 border-l-2 border-border',
         isOptionIncompatible && 'opacity-60',
       )}
       data-option-key={optionKey}
       data-option-depth={depth}
     >
-      <div className="flex items-center gap-3">
-        <div className="min-w-0 flex-1 max-w-[60%]">
+      <div className="option-row flex items-center gap-2">
+        <div className="min-w-0 flex-1">
           <OptionLabelWithIncompatible
             label={optionLabel}
             icon={optionDef.icon}
@@ -978,7 +974,7 @@ export function OptionEditor({
         </div>
         {isCollapsed && collapsedSummary && (
           <span
-            className="hidden min-w-0 max-w-[40%] shrink truncate text-right text-xs text-text-muted sm:inline"
+            className="hidden min-w-0 max-w-[32%] shrink truncate text-right text-xs text-text-muted sm:inline"
             title={collapsedSummary}
           >
             {collapsedSummary}
@@ -988,8 +984,7 @@ export function OptionEditor({
           <OptionCollapseArrow collapsed={isCollapsed} onToggle={handleToggleCollapsed} />
         )}
         <SelectComponent
-          // 有子选项时由箭头承担 ml-auto 贴右；无子选项时下拉框自身贴右
-          className={clsx('w-[30%] flex-shrink-0', nestedOptionKeys.length === 0 && 'ml-auto')}
+          className="w-[36%] max-w-64 flex-shrink-0"
           value={selectedCaseName}
           disabled={effectiveDisabled}
           basePath={basePath}
@@ -1016,11 +1011,10 @@ export function OptionEditor({
       {/* 渲染嵌套选项（可折叠，复用任务标题的 grid 展开动画） */}
       {nestedOptionKeys.length > 0 && (
         <div
+          inert={isCollapsed}
           className="grid transition-[grid-template-rows] duration-150 ease-out"
           style={{
             gridTemplateRows: isCollapsed ? '0fr' : '1fr',
-            // 折叠时高度为 0，但父级 space-y 仍会给它留外边距，这里显式抹掉
-            marginTop: isCollapsed ? 0 : undefined,
           }}
         >
           <div className={clsx('min-h-0', isCollapsed ? 'overflow-hidden' : 'overflow-visible')}>
@@ -1323,7 +1317,7 @@ function OptionSelectDropdown({
         role="button"
         aria-haspopup="listbox"
         aria-expanded={open}
-        aria-controls={listboxId}
+        aria-controls={open ? listboxId : undefined}
       >
         <span className="flex items-center gap-1.5 truncate">
           {selectedOption?.icon && (
@@ -1576,7 +1570,7 @@ function OptionSelectComboBox({
         role="combobox"
         aria-haspopup="listbox"
         aria-expanded={open}
-        aria-controls={listboxId}
+        aria-controls={open ? listboxId : undefined}
       >
         <span className="flex items-center gap-1.5 truncate">
           {selectedOption?.icon && (
@@ -1719,7 +1713,7 @@ export function SwitchGrid({ instanceId, taskId, items, disabled = false }: Swit
   };
 
   return (
-    <div className="grid grid-cols-4 gap-1">
+    <div className="option-choice-grid">
       {items.map((item) => {
         const itemDisabled = disabled || !!item.controllerIncompatible;
         const tooltipContent = item.controllerIncompatible

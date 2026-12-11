@@ -573,7 +573,7 @@ export function AddTaskPanel() {
         type="button"
         onClick={onToggle}
         aria-expanded={expanded}
-        aria-controls={contentId}
+        aria-controls={expanded ? contentId : undefined}
         className="flex items-center gap-1.5 w-full py-1 text-left group"
       >
         {expanded ? (
@@ -595,7 +595,7 @@ export function AddTaskPanel() {
     if (tasks.length === 0) return null;
     const groupLabel = resolveI18nText(group.label, langKey) || group.name;
     const expanded = groupExpanded.get(group.name) !== false;
-    const contentId = `add-task-panel-section-${encodeURIComponent(group.name)}`;
+    const contentId = `add-task-panel-section-group-${encodeURIComponent(group.name)}`;
 
     return (
       <div key={group.name}>
@@ -715,11 +715,7 @@ export function AddTaskPanel() {
   }
 
   return (
-    <div
-      id="add-task-panel"
-      data-skin-slot="add-tasks"
-      className="border-t border-border bg-bg-tertiary"
-    >
+    <div data-skin-slot="add-tasks" className="border-t border-border bg-bg-tertiary">
       {/* 拖拽调整高度的把手 */}
       <div
         role="separator"

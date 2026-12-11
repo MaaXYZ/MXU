@@ -30,6 +30,14 @@ export default {
   },
 
   // タイトルバー
+  workspace: {
+    instances: 'インスタンス',
+    navigation: 'ワークスペースのナビゲーション',
+    device: 'デバイス',
+    inspector: 'デバイスと実行状況',
+    selection: '{{total}} 件中 {{selected}} 件を選択',
+    back: 'ワークスペースに戻る',
+  },
   titleBar: {
     newTab: '新しいタブ',
     closeTab: 'タブを閉じる',

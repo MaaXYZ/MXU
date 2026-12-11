@@ -1,3 +1,4 @@
+import { InspectorHeader } from './app/InspectorHeader';
 import { PiIcon, PiDescription } from './PiContent';
 import { getControllerDisplayOptions } from '@/utils/controllerDisplay';
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
@@ -1614,37 +1615,27 @@ export function ConnectionPanel() {
     <div
       id="connection-panel"
       data-skin-slot="connection"
-      className="bg-bg-secondary rounded-lg ring-1 ring-inset ring-border overflow-hidden"
+      className="bg-bg-secondary rounded-lg border border-border overflow-hidden"
     >
-      {/* 标题栏（可点击折叠） */}
-      <button
-        onClick={() => setConnectionPanelExpanded(!connectionPanelExpanded)}
-        className={clsx(
-          'w-full flex items-center justify-between px-3 py-2 hover:bg-bg-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/50 outline-none',
-          connectionPanelExpanded ? 'rounded-t-lg' : 'rounded-lg',
-        )}
-        style={{
-          transition: `background-color 150ms, border-radius 0s${connectionPanelExpanded ? '' : ' 150ms'}`,
-        }}
-      >
-        <div className="flex items-center gap-2">
-          <Settings2 className="w-4 h-4 text-text-secondary" />
-          <span className="text-sm font-medium text-text-primary">{t('connection.title')}</span>
-        </div>
-        <div className="flex items-center gap-2">
-          <StatusIndicator />
-          <ChevronDown
-            className={clsx(
-              'w-4 h-4 text-text-muted transition-transform duration-150 ease-out',
-              connectionPanelExpanded && 'rotate-180',
-            )}
-          />
-        </div>
-      </button>
+      <InspectorHeader
+        title={
+          <>
+            <Settings2 aria-hidden="true" />
+            {t('connection.title')}
+          </>
+        }
+        actions={<StatusIndicator />}
+        label={t('connection.title')}
+        controls="connection-content"
+        expanded={connectionPanelExpanded}
+        onToggle={() => setConnectionPanelExpanded(!connectionPanelExpanded)}
+      />
 
       {/* 可折叠内容 - 使用 grid 动画实现平滑展开/折叠 */}
       <div
         className="grid transition-[grid-template-rows] duration-150 ease-out"
+        id="connection-content"
+        inert={!connectionPanelExpanded}
         style={{ gridTemplateRows: connectionPanelExpanded ? '1fr' : '0fr' }}
       >
         <div className="overflow-hidden min-h-0">
@@ -1775,19 +1766,25 @@ export function ConnectionPanel() {
             {alternateControllerType && (canUseLocalConnection || localConnection) && (
               <label className="flex items-center justify-between gap-2 text-xs text-text-secondary">
                 {t('controller.connectionMode')}
-                <select
-                  value={localConnection?.type ?? 'native'}
-                  onChange={(e) => setUseLocalConnection(e.target.value !== 'native')}
-                  disabled={isConnecting || isSearching || isRunning || isLoadingResource}
-                  className="rounded-md border border-border bg-bg-tertiary px-2 py-1 text-text-primary disabled:opacity-60"
-                >
-                  <option value="native">
-                    {controllerType === 'Adb' ? t('controller.adb') : t('controller.win32')}
-                  </option>
-                  <option value={alternateControllerType} disabled={!canUseLocalConnection}>
-                    {t(getLocalControllerLabelKey(alternateControllerType))}
-                  </option>
-                </select>
+                <span className="relative min-w-0">
+                  <select
+                    value={localConnection?.type ?? 'native'}
+                    onChange={(e) => setUseLocalConnection(e.target.value !== 'native')}
+                    disabled={isConnecting || isSearching || isRunning || isLoadingResource}
+                    className="connection-mode-select rounded-md border border-border bg-bg-tertiary ps-2 py-1 text-text-primary disabled:opacity-60"
+                  >
+                    <option value="native">
+                      {controllerType === 'Adb' ? t('controller.adb') : t('controller.win32')}
+                    </option>
+                    <option value={alternateControllerType} disabled={!canUseLocalConnection}>
+                      {t(getLocalControllerLabelKey(alternateControllerType))}
+                    </option>
+                  </select>
+                  <ChevronDown
+                    aria-hidden="true"
+                    className="connection-mode-chevron pointer-events-none absolute end-0 top-1/2 -translate-y-1/2"
+                  />
+                </span>
               </label>
             )}
 
@@ -1995,6 +1992,7 @@ export function ConnectionPanel() {
 
                 {/* 刷新按钮 - 与加载资源按钮保持一致的尺寸 */}
                 <button
+                  data-inspector-field="refresh"
                   onClick={handleSearch}
                   disabled={isSearching || isConnecting || isRunning}
                   className={clsx(
@@ -2041,6 +2039,7 @@ export function ConnectionPanel() {
 
                 return (
                   <button
+                    data-inspector-field="resource"
                     ref={resourceDropdownRef}
                     onClick={() => {
                       if (resourceSwitchDisabled) return;

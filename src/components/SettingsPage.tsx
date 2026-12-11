@@ -373,7 +373,7 @@ export function SettingsPage({ onClose }: SettingsPageProps) {
   return (
     <div data-skin-slot="settings" className="flex-1 min-h-0 flex flex-col bg-bg-primary">
       {/* 顶部导航 */}
-      <div className="flex items-center gap-3 px-4 py-3 bg-bg-secondary border-b border-border">
+      <div className="settings-header flex items-center gap-3 px-4 py-3 border-b border-border">
         {/* 移动端：汉堡菜单按钮 */}
         {isMobile && (
           <button
@@ -386,30 +386,35 @@ export function SettingsPage({ onClose }: SettingsPageProps) {
           </button>
         )}
         <button
+          aria-label={t('workspace.back')}
+          title={t('workspace.back')}
           onClick={onClose ?? (() => setCurrentPage('main'))}
           className="p-2 rounded-lg hover:bg-bg-hover transition-colors"
         >
           <ArrowLeft className="w-5 h-5 text-text-secondary" />
         </button>
-        <h1 className="text-lg font-semibold text-text-primary">{t('settings.title')}</h1>
+        <h1 className="text-xl font-semibold tracking-tight text-text-primary">
+          {t('settings.title')}
+        </h1>
       </div>
 
       {/* 主体区域：左侧目录 + 右侧内容 */}
       <div className="flex-1 flex overflow-hidden relative">
         {/* 桌面端：左侧固定目录索引 */}
         {!isMobile && (
-          <nav className="w-40 flex-shrink-0 bg-bg-secondary border-r border-border p-4 space-y-1">
+          <nav className="w-48 lg:w-56 overflow-y-auto flex-shrink-0 border-r border-border p-3 space-y-1">
             {tocItems.map((item) => {
               const Icon = item.icon;
               const isActive = activeSection === item.id;
               return (
                 <button
                   key={item.id}
+                  aria-current={isActive ? 'location' : undefined}
                   onClick={() => scrollToSection(item.id)}
                   className={clsx(
                     'w-full flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium transition-colors text-left',
                     isActive
-                      ? 'bg-accent text-white'
+                      ? 'bg-accent-light text-text-primary font-semibold'
                       : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary',
                   )}
                 >
@@ -434,6 +439,7 @@ export function SettingsPage({ onClose }: SettingsPageProps) {
             />
             {/* 滑入面板 */}
             <nav
+              inert={!drawerOpen}
               className={clsx(
                 'mxu-overlay-surface absolute left-0 top-0 bottom-0 z-50 w-48 bg-bg-secondary border-r border-border p-4 space-y-1',
                 'transform transition-transform duration-200 ease-out',
@@ -459,11 +465,12 @@ export function SettingsPage({ onClose }: SettingsPageProps) {
                 return (
                   <button
                     key={item.id}
+                    aria-current={isActive ? 'location' : undefined}
                     onClick={() => scrollToSection(item.id)}
                     className={clsx(
                       'w-full flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium transition-colors text-left',
                       isActive
-                        ? 'bg-accent text-white'
+                        ? 'bg-accent-light text-text-primary font-semibold'
                         : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary',
                     )}
                   >
@@ -477,8 +484,8 @@ export function SettingsPage({ onClose }: SettingsPageProps) {
         )}
 
         {/* 右侧设置内容 */}
-        <div className="flex-1 overflow-y-auto" ref={scrollContainerRef}>
-          <div className="max-w-2xl mx-auto p-6 space-y-8">
+        <div className="min-w-0 flex-1 overflow-y-auto" ref={scrollContainerRef}>
+          <div className="settings-sections max-w-3xl mx-auto px-3 sm:px-6 py-6 space-y-8">
             {/* 外观设置 */}
             <AppearanceSection
               onOpenCreateAccentModal={openCreateAccentModal}

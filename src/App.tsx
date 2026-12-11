@@ -100,8 +100,9 @@ import { LoadingScreen } from './components/app';
 import { ConnectionLostOverlay } from './components/app/ConnectionLostOverlay';
 import { WebUIBetaBanner } from './components/app/WebUIBetaBanner';
 import { startGlobalCallbackListener } from './components/connection/callbackCache';
-import { useIsMobile } from '@/hooks/useIsMobile';
-import { ScrollText } from 'lucide-react';
+import { useIsMobile, useMediaQuery } from '@/hooks/useIsMobile';
+import './components/app/workspace.css';
+import { ListChecks, Monitor, ScrollText } from 'lucide-react';
 import { defaultConfig, defaultWindowSize, isValidMxuConfig } from '@/types/config';
 
 const log = loggers.app;
@@ -202,6 +203,8 @@ function AppContent() {
 
   const { t } = useTranslation();
   const isMobile = useIsMobile();
+  const useInstanceRail = useMediaQuery('(min-width: 1200px)');
+  const workspaceRef = useRef<HTMLDivElement>(null);
 
   // 启用 MAA 回调日志监听
   useMaaCallbackLogger();
@@ -252,8 +255,6 @@ function AppContent() {
     setShowAddTaskPanel,
     rightPanelWidth,
     rightPanelCollapsed,
-    setRightPanelWidth: _setRightPanelWidth,
-    setRightPanelCollapsed: _setRightPanelCollapsed,
     onboardingCompleted,
     backgroundImage,
     backgroundOpacity,
@@ -296,8 +297,6 @@ function AppContent() {
       setShowAddTaskPanel: state.setShowAddTaskPanel,
       rightPanelWidth: state.rightPanelWidth,
       rightPanelCollapsed: state.rightPanelCollapsed,
-      setRightPanelWidth: state.setRightPanelWidth,
-      setRightPanelCollapsed: state.setRightPanelCollapsed,
       onboardingCompleted: state.onboardingCompleted,
       backgroundImage: state.backgroundImage,
       backgroundOpacity: state.backgroundOpacity,
@@ -401,25 +400,23 @@ function AppContent() {
 
   const isResizingRef = useRef(false);
 
-  // 调整右侧面板宽度
+  const resizeInspector = useCallback((width: number) => {
+    const workspace = workspaceRef.current;
+    if (!workspace) return;
+    const store = useAppStore.getState();
+    if (width < 160) {
+      store.setRightPanelCollapsed(true);
+      return;
+    }
+    const limit = Math.min(800, workspace.clientWidth - MIN_LEFT_PANEL_WIDTH - 4);
+    store.setRightPanelCollapsed(false);
+    store.setRightPanelWidth(Math.max(240, Math.min(limit, width)));
+  }, []);
+
   useEffect(() => {
-    const handleMouseMove = (e: MouseEvent) => {
-      if (!isResizingRef.current) return;
-
-      const newWidth = document.body.clientWidth - e.clientX;
-      const store = useAppStore.getState();
-
-      if (newWidth < 160) {
-        // 如果宽度小于最小宽度的一半 (160px)，折叠
-        store.setRightPanelCollapsed(true);
-      } else {
-        // 否则展开，并更新宽度（限制在 320-最大可用宽度 之间）
-        // 最大宽度 = 窗口宽度 - 左侧最小宽度 - 分隔条宽度(约4px)
-        const maxWidth = Math.min(800, document.body.clientWidth - MIN_LEFT_PANEL_WIDTH - 4);
-        store.setRightPanelCollapsed(false);
-        const clampedWidth = Math.max(320, Math.min(maxWidth, newWidth));
-        store.setRightPanelWidth(clampedWidth);
-      }
+    const handleMouseMove = (event: MouseEvent) => {
+      if (!isResizingRef.current || !workspaceRef.current) return;
+      resizeInspector(workspaceRef.current.getBoundingClientRect().right - event.clientX);
     };
 
     const handleMouseUp = () => {
@@ -437,7 +434,7 @@ function AppContent() {
       document.removeEventListener('mousemove', handleMouseMove);
       document.removeEventListener('mouseup', handleMouseUp);
     };
-  }, []);
+  }, [resizeInspector]);
 
   const handleResizeStart = useCallback((e: React.MouseEvent) => {
     e.preventDefault(); // 防止选中文本
@@ -2018,6 +2015,19 @@ function AppContent() {
     </>
   );
 
+  const addTaskPanel = (
+    <div
+      id="add-task-panel"
+      className="grid transition-[grid-template-rows] duration-150 ease-out"
+      inert={!showAddTaskPanel}
+      style={{ gridTemplateRows: showAddTaskPanel ? '1fr' : '0fr' }}
+    >
+      <div className="overflow-hidden min-h-0">
+        <AddTaskPanel />
+      </div>
+    </div>
+  );
+
   // 设置页面
   if (currentPage === 'settings') {
     return (
@@ -2171,149 +2181,156 @@ function AppContent() {
           </Suspense>
         )}
 
-        {/* 顶部标签栏 */}
-        <TabBar />
+        <div className={`flex flex-1 min-h-0 min-w-0 ${useInstanceRail ? 'flex-row' : 'flex-col'}`}>
+          <TabBar orientation={useInstanceRail ? 'vertical' : 'horizontal'} />
 
-        {/* 中控台视图 */}
-        {dashboardView ? (
-          <div
-            key="dashboard-view"
-            className={`flex-1 min-h-0 ${isDashboardExiting ? 'page-slide-top-exit' : 'page-slide-top-enter'}`}
-          >
-            <Suspense fallback={null}>
-              <LazyDashboardView onClose={closeDashboardWithAnimation} />
-            </Suspense>
-          </div>
-        ) : isMobile ? (
-          /* 移动端竖屏布局：单列纵向堆叠 */
-          <div
-            key="main-view-mobile"
-            data-skin-slot="workspace"
-            className="flex-1 flex flex-col min-h-0 overflow-hidden"
-          >
-            {/* 可滚动主内容区 */}
-            <div data-skin-slot="mobile-scroll" className="flex-1 overflow-y-auto">
-              {/* 连接设置 */}
-              <div className="p-2">
-                <ConnectionPanel />
-              </div>
-
-              {/* 实时截图 */}
-              <div className="p-2">
-                <ScreenshotPanel />
-              </div>
-
-              {/* 任务列表 */}
-              <TaskList />
-
-              {/* 添加任务面板 */}
-              <div
-                className="grid transition-[grid-template-rows] duration-150 ease-out"
-                style={{ gridTemplateRows: showAddTaskPanel ? '1fr' : '0fr' }}
-              >
-                <div className="overflow-hidden min-h-0">
-                  <AddTaskPanel />
+          {/* 中控台视图 */}
+          {dashboardView ? (
+            <div
+              key="dashboard-view"
+              className={`flex-1 min-w-0 min-h-0 ${isDashboardExiting ? 'page-slide-top-exit' : 'page-slide-top-enter'}`}
+            >
+              <Suspense fallback={null}>
+                <LazyDashboardView onClose={closeDashboardWithAnimation} />
+              </Suspense>
+            </div>
+          ) : isMobile ? (
+            /* 移动端竖屏布局：单列纵向堆叠 */
+            <div
+              key="main-view-mobile"
+              data-skin-slot="workspace"
+              className="flex-1 flex flex-col min-h-0 overflow-hidden"
+            >
+              <nav className="workspace-jumps" aria-label={t('workspace.navigation')}>
+                <a href="#mobile-queue">
+                  <ListChecks />
+                  {t('taskList.title')}
+                </a>
+                <a href="#mobile-device">
+                  <Monitor />
+                  {t('workspace.device')}
+                </a>
+                <a href="#logs-panel">
+                  <ScrollText />
+                  {t('logs.title')}
+                </a>
+              </nav>
+              <div data-skin-slot="mobile-scroll" className="min-h-0 flex-1 overflow-y-auto">
+                <section id="mobile-queue">
+                  <TaskList />
+                </section>
+                <section
+                  id="mobile-device"
+                  aria-label={t('workspace.device')}
+                  className="grid gap-3 p-3"
+                >
+                  <ConnectionPanel />
+                  <ScreenshotPanel />
+                </section>
+                <div className="px-3 pb-3">
+                  <LogsPanel />
                 </div>
               </div>
+              {addTaskPanel}
 
               {/* 工具栏（任务列表下方） */}
               <Toolbar
                 showAddPanel={showAddTaskPanel}
                 onToggleAddPanel={() => setShowAddTaskPanel(!showAddTaskPanel)}
               />
-
-              {/* 运行日志 */}
-              <div className="p-2">
-                <LogsPanel />
-              </div>
             </div>
-
-            {/* 浮动按钮：定位到运行日志 */}
-            <button
-              type="button"
-              onClick={() =>
-                document.getElementById('logs-panel')?.scrollIntoView({ behavior: 'smooth' })
-              }
-              className="fixed bottom-4 right-4 z-50 p-3 rounded-full bg-accent text-white shadow-lg active:bg-accent-hover transition-colors"
-              aria-label={t('logs.scrollToLogs')}
-              title={t('logs.scrollToLogs')}
-            >
-              <ScrollText className="w-5 h-5" />
-            </button>
-          </div>
-        ) : (
-          /* 桌面端横向分栏布局 */
-          <div key="main-view" data-skin-slot="workspace" className="flex-1 flex overflow-hidden">
-            {/* 左侧任务列表区 */}
+          ) : (
+            /* 桌面端横向分栏布局 */
             <div
-              data-skin-slot="task-panel"
-              className="flex-1 flex flex-col border-r border-border"
-              style={{
-                minWidth: `min(${MIN_LEFT_PANEL_WIDTH}px, var(--skin-task-min-width, ${MIN_LEFT_PANEL_WIDTH}px))`,
-              }}
+              key="main-view"
+              ref={workspaceRef}
+              data-skin-slot="workspace"
+              className="flex-1 min-w-0 flex overflow-hidden"
             >
-              {/* 任务列表 */}
-              <TaskList />
-
-              {/* 添加任务面板 - 使用 grid 动画实现平滑展开/折叠 */}
+              {/* 左侧任务列表区 */}
               <div
-                className="grid transition-[grid-template-rows] duration-150 ease-out"
-                style={{ gridTemplateRows: showAddTaskPanel ? '1fr' : '0fr' }}
-              >
-                <div className="overflow-hidden min-h-0">
-                  <AddTaskPanel />
-                </div>
-              </div>
-
-              {/* 底部工具栏 */}
-              <Toolbar
-                showAddPanel={showAddTaskPanel}
-                onToggleAddPanel={() => setShowAddTaskPanel(!showAddTaskPanel)}
-              />
-            </div>
-
-            {/* 分隔条 Resizer */}
-            <div
-              className={`${rightPanelCollapsed ? 'w-4' : 'w-1'} hover:bg-accent/50 cursor-col-resize flex items-center justify-center group shrink-0 transition-all select-none bg-transparent`}
-              onMouseDown={handleResizeStart}
-              title={t('common.resizeOrCollapse', '拖动调整宽度，向右拖动到底可折叠')}
-            >
-              {/* 可视化把手 */}
-              <div className="w-[2px] h-8 rounded-full transition-colors bg-border group-hover:bg-accent" />
-            </div>
-
-            {/* 右侧信息面板 */}
-            {!rightPanelCollapsed && (
-              <div
-                data-skin-slot="sidebar"
-                className={`flex flex-col p-3 bg-bg-primary overflow-x-hidden border-l border-transparent ${sidePanelExpanded ? 'gap-3 overflow-y-auto' : 'overflow-hidden'}`}
+                data-skin-slot="task-panel"
+                className="flex-1 flex flex-col border-r border-border"
                 style={{
-                  width: rightPanelWidth,
-                  minWidth: 240,
-                  // 允许收缩但保持最小宽度，确保窗口缩小时不被裁切
-                  flexShrink: 1,
+                  minWidth: `min(${MIN_LEFT_PANEL_WIDTH}px, calc(100% - 244px), var(--skin-task-min-width, ${MIN_LEFT_PANEL_WIDTH}px))`,
                 }}
               >
-                {/* 连接设置和实时截图（可折叠）- 使用 grid 动画 */}
-                <div
-                  className="grid transition-[grid-template-rows] duration-150 ease-out"
-                  style={{ gridTemplateRows: sidePanelExpanded ? '1fr' : '0fr' }}
-                >
-                  <div className="overflow-hidden min-h-0 flex flex-col gap-3">
-                    {/* 连接设置（设备/资源选择） */}
-                    <ConnectionPanel />
+                <TaskList />
 
-                    {/* 实时截图 */}
-                    <ScreenshotPanel />
-                  </div>
-                </div>
+                {/* 添加任务面板 - 使用 grid 动画实现平滑展开/折叠 */}
+                {addTaskPanel}
 
-                {/* 运行日志 */}
-                <LogsPanel />
+                {/* 底部工具栏 */}
+                <Toolbar
+                  showAddPanel={showAddTaskPanel}
+                  onToggleAddPanel={() => setShowAddTaskPanel(!showAddTaskPanel)}
+                />
               </div>
-            )}
-          </div>
-        )}
+
+              {/* 分隔条 Resizer */}
+              <div
+                className={`${rightPanelCollapsed ? 'w-4' : 'w-1'} hover:bg-accent/50 cursor-col-resize flex items-center justify-center group shrink-0 transition-all select-none bg-transparent`}
+                role="separator"
+                aria-orientation="vertical"
+                aria-label={t('workspace.inspector')}
+                aria-valuemin={0}
+                aria-valuemax={800}
+                aria-valuenow={rightPanelCollapsed ? 0 : rightPanelWidth}
+                tabIndex={0}
+                onKeyDown={(event) => {
+                  const width =
+                    event.currentTarget.nextElementSibling?.getBoundingClientRect().width ?? 0;
+                  if (event.key === 'ArrowLeft') resizeInspector(Math.max(240, width + 32));
+                  else if (event.key === 'ArrowRight')
+                    resizeInspector(width <= 240 ? 0 : width - 32);
+                  else if (event.key === 'Enter')
+                    resizeInspector(rightPanelCollapsed ? rightPanelWidth : 0);
+                  else return;
+                  event.preventDefault();
+                }}
+                onMouseDown={handleResizeStart}
+                title={t('common.resizeOrCollapse', '拖动调整宽度，向右拖动到底可折叠')}
+              >
+                {/* 可视化把手 */}
+                <div className="w-[2px] h-8 rounded-full transition-colors bg-border group-hover:bg-accent" />
+              </div>
+
+              {/* 右侧信息面板 */}
+              {!rightPanelCollapsed && (
+                <div
+                  data-skin-slot="sidebar"
+                  className={`flex flex-col p-3 bg-bg-primary overflow-x-hidden border-l border-transparent ${sidePanelExpanded ? 'gap-3 overflow-y-auto' : 'overflow-hidden'}`}
+                  style={{
+                    width: rightPanelWidth,
+                    minWidth: 240,
+                    // 允许收缩但保持最小宽度，确保窗口缩小时不被裁切
+                    flexShrink: 1,
+                  }}
+                >
+                  <h2 className="inspector-heading">{t('workspace.inspector')}</h2>
+                  {/* 连接设置和实时截图（可折叠）- 使用 grid 动画 */}
+                  <div
+                    id="inspector-device-panels"
+                    className="grid shrink-0 transition-[grid-template-rows] duration-150 ease-out"
+                    inert={!sidePanelExpanded}
+                    style={{ gridTemplateRows: sidePanelExpanded ? '1fr' : '0fr' }}
+                  >
+                    <div className="overflow-hidden min-h-0 flex flex-col gap-3">
+                      {/* 连接设置（设备/资源选择） */}
+                      <ConnectionPanel />
+
+                      {/* 实时截图 */}
+                      <ScreenshotPanel />
+                    </div>
+                  </div>
+
+                  {/* 运行日志 */}
+                  <LogsPanel />
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       </div>
       {toaster}
     </div>
