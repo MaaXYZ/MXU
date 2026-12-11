@@ -682,7 +682,14 @@ pub async fn run_pretask_impl(
     cmd.stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .env("PYTHONIOENCODING", "utf-8")
-        .env("PYTHONUTF8", "1");
+        .env("PYTHONUTF8", "1")
+        // 与 Agent 使用同一个数据目录，项目侧据此读写缓存与状态。
+        .env(
+            "PI_USER_DATA_DIR",
+            super::utils::resolve_user_data_dir()?
+                .to_string_lossy()
+                .to_string(),
+        );
 
     // pretask 由项目声明、输出由 MXU 接管，与 Agent 一样隐藏控制台窗口
     #[cfg(windows)]
