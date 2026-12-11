@@ -28,6 +28,14 @@ export default {
   },
 
   // 標題列
+  workspace: {
+    instances: '實例',
+    navigation: '工作區導覽',
+    device: '裝置',
+    inspector: '裝置與執行狀態',
+    selection: '已選 {{selected}} / {{total}}',
+    back: '返回工作區',
+  },
   titleBar: {
     newTab: '新標籤頁',
     closeTab: '關閉標籤頁',

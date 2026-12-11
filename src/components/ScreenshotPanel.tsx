@@ -369,9 +369,10 @@ export function ScreenshotPanel() {
       <div
         role="button"
         tabIndex={0}
+        aria-expanded={screenshotPanelExpanded}
         onClick={() => setScreenshotPanelExpanded(!screenshotPanelExpanded)}
         onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
+          if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
             e.preventDefault();
             (e.currentTarget as HTMLElement).click();
           }
@@ -438,6 +439,7 @@ export function ScreenshotPanel() {
       {/* 可折叠内容 - 使用 grid 动画实现平滑展开/折叠 */}
       <div
         className="grid transition-[grid-template-rows] duration-150 ease-out"
+        inert={!screenshotPanelExpanded}
         style={{ gridTemplateRows: screenshotPanelExpanded ? '1fr' : '0fr' }}
       >
         <div className="overflow-hidden min-h-0">

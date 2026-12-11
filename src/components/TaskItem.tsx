@@ -1198,6 +1198,7 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
             }
           >
             <TriStateCheckbox
+              title={displayName}
               state={checkboxState}
               disabled={isInstanceRunning || isIncompatible}
               onClick={handleCheckboxClick}

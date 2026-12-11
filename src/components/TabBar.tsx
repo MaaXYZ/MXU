@@ -13,6 +13,7 @@ import {
   Edit3,
   XCircle,
   GripVertical,
+  AppWindow,
   ChevronLeft,
   ChevronRight,
   ChevronsLeft,
@@ -385,12 +386,32 @@ export function TabBar({
     }
   }, [dragState.isDragging, handleMouseMove, handleMouseUp]);
 
+  const rail = orientation === 'vertical';
+  const canReorder = instances.length > 1;
+  const projectName =
+    resolveI18nText(projectInterface?.label, langKey) || projectInterface?.name || 'MXU';
+  const projectLabel = (
+    <div
+      data-skin-slot="tabs-project"
+      className="hidden md:block truncate px-4 text-sm font-medium text-text-secondary"
+      title={projectName}
+    >
+      {projectName}
+    </div>
+  );
+
   return (
     <div
       data-skin-slot="tabs"
       data-orientation={orientation}
       className="flex items-center h-10 bg-bg-secondary border-b border-border select-none"
     >
+      {rail && (
+        <div className="instance-rail-heading">
+          {projectLabel}
+          <h2>{t('workspace.instances')}</h2>
+        </div>
+      )}
       {/* 标签页区域 */}
       <div
         id="tab-bar-area"
@@ -405,13 +426,18 @@ export function TabBar({
             <div
               key={instance.id}
               data-skin-slot="tab"
-              data-active={instance.id === activeInstanceId}
+              data-active={!dashboardView && instance.id === activeInstanceId}
+              data-drag-target={dragState.isDragging && dragState.dragOverIndex === index}
               ref={(el) => {
                 if (el) tabRefs.current.set(instance.id, el);
                 else tabRefs.current.delete(instance.id);
               }}
-              onMouseDown={(e) => handleMouseDown(e, index)}
-              onClick={() => !isClosing && setActiveInstance(instance.id)}
+              onMouseDown={(e) => canReorder && handleMouseDown(e, index)}
+              onClick={() => {
+                if (isClosing) return;
+                setActiveInstance(instance.id);
+                if (dashboardView) toggleDashboardView();
+              }}
               onDoubleClick={(e) => handleDoubleClick(e, instance.id, instance.name)}
               onContextMenu={(e) => handleTabContextMenu(e, instance.id, instance.name)}
               onAnimationEnd={() => {
@@ -439,14 +465,30 @@ export function TabBar({
               {editingId !== instance.id && (
                 <div
                   className={clsx(
-                    'drag-handle p-0.5 transition-opacity',
-                    instances.length > 1
-                      ? 'cursor-grab opacity-0 group-hover:opacity-60 hover:!opacity-100'
-                      : 'cursor-not-allowed opacity-30',
+                    'drag-handle relative p-0.5 transition-opacity',
+                    canReorder && 'cursor-grab',
+                    !rail &&
+                      (canReorder
+                        ? 'opacity-0 group-hover:opacity-60 hover:!opacity-100'
+                        : 'opacity-30'),
                   )}
                   title={instances.length > 1 ? t('titleBar.dragToReorder') : undefined}
                 >
-                  <GripVertical className="w-3 h-3" />
+                  {rail && (
+                    <AppWindow
+                      aria-hidden="true"
+                      className={clsx('size-4', canReorder && 'group-hover:opacity-0')}
+                    />
+                  )}
+                  {(!rail || canReorder) && (
+                    <GripVertical
+                      className={
+                        rail
+                          ? 'absolute inset-0 m-auto size-4 opacity-0 group-hover:opacity-100'
+                          : 'size-3'
+                      }
+                    />
+                  )}
                 </div>
               )}
 
@@ -494,9 +536,16 @@ export function TabBar({
                   {instance.isRunning && (
                     <span className="w-2 h-2 rounded-full bg-accent task-running-indicator flex-shrink-0" />
                   )}
-                  <span className="flex-1 truncate text-sm" title={t('titleBar.renameInstance')}>
+                  <button
+                    type="button"
+                    className="min-w-0 flex-1 truncate text-left text-sm"
+                    aria-current={
+                      !dashboardView && instance.id === activeInstanceId ? 'page' : undefined
+                    }
+                    title={instance.name}
+                  >
                     {instance.name}
-                  </span>
+                  </button>
                   {!isClosing && (
                     <button
                       onClick={(e) => handleCloseTab(e, instance.id)}
@@ -504,7 +553,7 @@ export function TabBar({
                       className={clsx(
                         'p-0.5 rounded transition-all',
                         instances.length > 1
-                          ? 'opacity-0 group-hover:opacity-100 text-text-muted hover:bg-error/10 hover:text-error'
+                          ? 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 text-text-muted hover:bg-error/10 hover:text-error'
                           : 'opacity-30 cursor-not-allowed',
                       )}
                       title={instances.length > 1 ? t('titleBar.closeTab') : undefined}
@@ -522,20 +571,15 @@ export function TabBar({
         <button
           data-skin-slot="tabs-new"
           onClick={handleNewTab}
-          className="flex items-center justify-center w-8 h-full hover:bg-bg-hover transition-colors"
+          className="flex shrink-0 items-center justify-center w-8 h-full hover:bg-bg-hover transition-colors"
           title={t('titleBar.newTab')}
         >
           <Plus className="w-4 h-4 text-text-secondary" />
+          {rail && <span>{t('titleBar.newTab')}</span>}
         </button>
       </div>
 
-      {/* 项目名称（根据协议，label 是 UI 显示名称，title 是窗口标题；移动端隐藏节省空间） */}
-      <div
-        data-skin-slot="tabs-project"
-        className="hidden md:block px-4 text-sm font-medium text-text-secondary"
-      >
-        {resolveI18nText(projectInterface?.label, langKey) || projectInterface?.name || 'MXU'}
-      </div>
+      {!rail && projectLabel}
 
       {/* 工具按钮 */}
       <div data-skin-slot="tabs-tools" className="flex items-center gap-1 px-2">
@@ -564,6 +608,11 @@ export function TabBar({
                 !showUpdatePanel && 'animate-bell-shake',
               )}
             />
+            {rail && (
+              <span>
+                {t(updateInfo?.errorCode ? 'mirrorChyan.checkFailed' : 'mirrorChyan.newVersion')}
+              </span>
+            )}
             {!showUpdatePanel && (
               <span
                 className={clsx(
@@ -589,9 +638,11 @@ export function TabBar({
             title={t('recentlyClosed.title')}
           >
             <History className="w-4 h-4" />
+            {rail && <span>{t('recentlyClosed.title')}</span>}
           </button>
         )}
         <button
+          aria-pressed={dashboardView}
           onClick={toggleDashboardView}
           className={clsx(
             'p-2 rounded-md transition-colors',
@@ -600,6 +651,7 @@ export function TabBar({
           title={t('dashboard.toggle')}
         >
           <LayoutGrid className="w-4 h-4" />
+          {rail && <span>{t('dashboard.title')}</span>}
         </button>
         <button
           onClick={toggleTheme}
@@ -613,6 +665,13 @@ export function TabBar({
           ) : (
             <Sun className="w-4 h-4 text-text-secondary" />
           )}
+          {rail && (
+            <span>
+              {t(
+                resolveThemeMode(theme) === 'light' ? 'settings.themeDark' : 'settings.themeLight',
+              )}
+            </span>
+          )}
         </button>
         <button
           onClick={() => setCurrentPage('settings')}
@@ -620,6 +679,7 @@ export function TabBar({
           title={t('titleBar.settings')}
         >
           <Settings className="w-4 h-4 text-text-secondary" />
+          {rail && <span>{t('titleBar.settings')}</span>}
         </button>
       </div>
 

@@ -1,3 +1,4 @@
+import { isTaskSelectedForRun } from '@/utils/taskRunFilter';
 import { PiIcon } from './PiContent';
 import { useCallback, useRef, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -275,6 +276,24 @@ function PresetSelector({ instanceId, presets }: { instanceId: string; presets: 
         </button>
       </div>
     </div>
+  );
+}
+
+export function TaskQueueHeading() {
+  const { t } = useTranslation();
+  const tasks = useAppStore((state) => state.getActiveInstance()?.selectedTasks);
+  return (
+    <header className="queue-heading">
+      <h1>{t('taskList.title')}</h1>
+      {!!tasks?.length && (
+        <span>
+          {t('workspace.selection', {
+            selected: tasks.filter(isTaskSelectedForRun).length,
+            total: tasks.length,
+          })}
+        </span>
+      )}
+    </header>
   );
 }
 
@@ -584,9 +603,19 @@ export function TaskList() {
                 showPreActions ? 'flex-1 min-h-[120px]' : 'h-full',
               )}
             >
-              <ListTodo className="w-12 h-12 opacity-30" />
-              <p className="text-sm">{t('taskList.noTasks')}</p>
-              <p className="text-xs">{t('taskList.dragToReorder')}</p>
+              <span className="queue-empty-icon">
+                <ListTodo aria-hidden="true" />
+              </span>
+              <p className="text-base font-semibold text-text-primary">{t('taskList.noTasks')}</p>
+              <button
+                type="button"
+                className="queue-add-button"
+                onClick={() => setShowAddTaskPanel(true)}
+                aria-controls="add-task-panel"
+              >
+                <Plus className="size-4" />
+                {t('taskList.addTask')}
+              </button>
               <ImportConfigButton instanceId={instance.id} />
               <BuiltinSkinDecor slot="tasks" />
             </div>

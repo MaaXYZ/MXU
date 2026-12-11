@@ -49,6 +49,7 @@ export function FrameRateSelector({ compact = false, className }: FrameRateSelec
       <div className={clsx('flex items-center gap-2', className)}>
         <Camera className="w-4 h-4 text-text-secondary" />
         <select
+          aria-label={t('screenshot.frameRate.title')}
           value={screenshotFrameRate}
           onChange={(e) => setScreenshotFrameRate(e.target.value as ScreenshotFrameRate)}
           className="px-2 py-1 text-sm bg-bg-tertiary border border-border rounded-md text-text-primary focus:outline-none focus:ring-2 focus:ring-accent/50"

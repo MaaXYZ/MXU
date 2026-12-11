@@ -29,6 +29,14 @@ export default {
   },
 
   // 标题栏
+  workspace: {
+    instances: '实例',
+    navigation: '工作区导航',
+    device: '设备',
+    inspector: '设备与运行状态',
+    selection: '已选 {{selected}} / {{total}}',
+    back: '返回工作区',
+  },
   titleBar: {
     newTab: '新标签页',
     closeTab: '关闭标签页',

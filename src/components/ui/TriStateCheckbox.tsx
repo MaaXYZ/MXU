@@ -30,6 +30,7 @@ export function TriStateCheckbox({
       type="button"
       role="checkbox"
       aria-checked={state === 'on' ? true : state === 'once' ? 'mixed' : false}
+      aria-label={title}
       disabled={disabled}
       title={title}
       onClick={(e) => {

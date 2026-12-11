@@ -1618,6 +1618,7 @@ export function ConnectionPanel() {
     >
       {/* 标题栏（可点击折叠） */}
       <button
+        aria-expanded={connectionPanelExpanded}
         onClick={() => setConnectionPanelExpanded(!connectionPanelExpanded)}
         className={clsx(
           'w-full flex items-center justify-between px-3 py-2 hover:bg-bg-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/50 outline-none',
@@ -1645,6 +1646,7 @@ export function ConnectionPanel() {
       {/* 可折叠内容 - 使用 grid 动画实现平滑展开/折叠 */}
       <div
         className="grid transition-[grid-template-rows] duration-150 ease-out"
+        inert={!connectionPanelExpanded}
         style={{ gridTemplateRows: connectionPanelExpanded ? '1fr' : '0fr' }}
       >
         <div className="overflow-hidden min-h-0">

@@ -227,8 +227,7 @@ export function LogsPanel() {
       data-skin-slot="logs"
       className={clsx(
         'flex flex-col bg-bg-secondary rounded-lg ring-1 ring-inset ring-border overflow-hidden',
-        // 2.5rem = TabBar h-10；若 TabBar 高度变更需同步更新
-        isMobile ? 'h-[calc(100dvh-2.5rem)]' : 'flex-1 min-h-50',
+        isMobile ? 'h-[65dvh] min-h-64' : 'flex-1 min-h-50',
       )}
     >
       {/* 标题栏（桌面端可点击展开/折叠上方面板，移动端仅显示标题） */}
@@ -253,7 +252,7 @@ export function LogsPanel() {
         )}
       >
         <span className="inline-flex items-center gap-2 text-sm font-medium">
-          <span className="inline-flex items-center gap-3" role="tablist">
+          <span className="log-switcher inline-flex items-center" role="tablist">
             {(['logs', 'history'] as const).map((tab) => (
               <button
                 key={tab}
@@ -267,7 +266,9 @@ export function LogsPanel() {
                 onKeyDown={(e) => e.stopPropagation()}
                 className={clsx(
                   'transition-colors',
-                  view === tab ? 'text-text-primary' : 'text-text-muted hover:text-text-secondary',
+                  view === tab
+                    ? 'bg-bg-secondary text-text-primary shadow-sm'
+                    : 'text-text-secondary hover:text-text-primary',
                 )}
               >
                 {tab === 'logs' ? t('logs.title') : t('logs.history.title')}

@@ -34,6 +34,14 @@ export default {
   },
 
   // Title bar
+  workspace: {
+    instances: 'Instances',
+    navigation: 'Workspace navigation',
+    device: 'Device',
+    inspector: 'Device & activity',
+    selection: '{{selected}} of {{total}} selected',
+    back: 'Back to workspace',
+  },
   titleBar: {
     newTab: 'New Tab',
     closeTab: 'Close Tab',
