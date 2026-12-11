@@ -1471,7 +1471,6 @@ mod tests {
         begin_controller_connection, check_macos_maafw_version, controller_is_poolable,
         destroy_instance_impl, macos_system_version_supported, macos_window_id,
         resolve_hdc_in_path, wait_for_win32_child_connection, CallbackGuard, Duration, MaaStatus,
-        MACOS_INPUT_METHOD_GESTURE,
     };
     use crate::commands::types::{
         ControllerConfig, ControllerEventSubscribers, InstanceRuntime, MaaState,
@@ -1631,7 +1630,8 @@ mod tests {
 
     #[test]
     fn macos_gesture_requires_maafw_6_1_beta_2() {
-        let gesture = MACOS_INPUT_METHOD_GESTURE;
+        // Check against the published C ABI value, independently of the implementation mask.
+        let gesture = 4;
         for version in ["v5.12.1", "v6.1.0-beta.1", "unknown"] {
             assert_eq!(
                 check_macos_maafw_version(version, gesture),
