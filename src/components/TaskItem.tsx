@@ -1138,10 +1138,9 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
       style={style}
       onContextMenu={handleContextMenu}
       className={clsx(
-        // overflow-clip 只在展开时需要（要给 sticky 头部让路同时裁圆角），
-        // 折叠卡片没有溢出内容，省掉每张卡一个裁剪层
-        'group bg-bg-secondary rounded-lg border border-border transition-shadow relative',
-        task.expanded && 'overflow-clip',
+        // overflow-clip 裁圆角：折叠时左侧状态竖条是直角块，不裁会盖住圆角；
+        // 展开时还要给 sticky 头部让路（clip 不建滚动容器，不影响 sticky）
+        'group bg-bg-secondary rounded-lg border border-border transition-shadow relative overflow-clip',
         isDragging && 'shadow-lg opacity-50',
         taskRunStatus === 'running' && 'task-item-running',
         isAnimating && 'animate-task-slide-in',
