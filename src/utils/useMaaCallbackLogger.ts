@@ -20,6 +20,11 @@ import {
 } from '@/services/runHistoryService';
 import { isTauri } from '@/utils/paths';
 import { isDesktopWindowControllerType, getLinuxDeviceName } from '@/utils/controller';
+import {
+  getLocalControllerConnection,
+  getLocalControllerLabelKey,
+  getLocalControllerTargetName,
+} from '@/utils/localControllerConnection';
 import * as wsService from '@/services/wsService';
 import {
   resolveI18nText,
@@ -165,6 +170,14 @@ function inferCtrlInfoFromInstance(
 
   const controller = state.projectInterface?.controller?.find((c) => c.name === controllerName);
   if (!controller) return { type: undefined, name: undefined };
+
+  const local = getLocalControllerConnection(controller, savedDevice);
+  if (local) {
+    return {
+      type: 'device',
+      name: getLocalControllerTargetName(local, i18n.t(getLocalControllerLabelKey(local.type))),
+    };
+  }
 
   // 根据控制器类型确定类型和名称
   if (isDesktopWindowControllerType(controller.type)) {

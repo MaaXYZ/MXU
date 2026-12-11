@@ -444,6 +444,28 @@ export default {
 
   // コントローラー
   controller: {
+    connectionMode: '接続方式',
+    harmonyOS: 'HarmonyOS（HDC）',
+    harmonyOSDescription:
+      'MXU を実行するホストに hdc をインストールして PATH に追加してください。接続済みの端末が 1 台だけの場合はシリアル番号を省略できます。',
+    harmonyOSSerial: 'HDC 端末のシリアル番号（任意）',
+    harmonyOSHdcNotFound: 'MXU ホストの PATH に hdc が見つかりません。',
+    harmonyOSSerialInvalid: '空白のない有効な HDC 端末のシリアル番号を入力してください。',
+    harmonyOSUnavailable:
+      'インストール済みの MaaFramework で HarmonyOS コントローラーを作成できませんでした。',
+    win32ChildSession: 'Windows 子デスクトップ（RDP）',
+    localControllerHostAccessRequired:
+      'この接続は、MXU のデスクトップアプリか、MXU ホスト上で localhost を開いたブラウザーから開始してください。',
+    win32ChildSessionBusy:
+      '別の Windows 子デスクトップ接続が開始中です。Windows のサインイン画面で手続きを完了するか画面を閉じてからやり直してください。',
+    win32ChildSessionConnectTimeout:
+      'Windows 子デスクトップの Provider から応答がありませんでした。もう一度接続してください。',
+    win32ChildSessionDescription:
+      'メインデスクトップのウィンドウではなく、子デスクトップ全体を操作します。Windows のサインイン画面が表示されたら、その画面でサインインするか取り消してください。',
+    win32ChildSessionUnsupportedPlatform:
+      'Windows 子デスクトップは Windows ホストでのみ利用できます。',
+    win32ChildSessionStartFailed:
+      'Windows 子デスクトップを起動できませんでした。Windows エディションの対応状況、MaaFramework Provider のインストール、子セッションが使用中でないことを確認してください。',
     title: 'コントローラー',
     selectController: 'コントローラーを選択',
     adb: 'Android デバイス',

@@ -1,4 +1,4 @@
-import type { ControllerDisplayOptions, IOSConfig } from './interface';
+import type { ControllerDisplayOptions, IOSConfig, LocalControllerConnection } from './interface';
 // MaaFramework 类型定义
 
 import { loggers } from '@/utils/logger';
@@ -101,6 +101,7 @@ export type ControllerConfig =
     })
   | PlayCoverControllerConfig
   | GamepadControllerConfig
+  | (LocalControllerConnection & ControllerDisplayOptions)
   | ({ type: 'Custom'; name: string } & ControllerDisplayOptions);
 
 /** 连接状态 */

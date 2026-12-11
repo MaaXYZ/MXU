@@ -14,6 +14,7 @@ let focus: typeof import('../src/stores/focusStore.ts');
 let secrets: typeof import('../src/utils/logSecrets.ts');
 let maa: typeof import('../src/services/maaService.ts');
 let controllers: typeof import('../src/utils/controller.ts');
+let i18n: (typeof import('../src/i18n/index.ts'))['default'];
 
 before(async () => {
   const root = fileURLToPath(new URL('..', import.meta.url));
@@ -41,9 +42,119 @@ before(async () => {
   secrets = await server.ssrLoadModule('/src/utils/logSecrets.ts');
   maa = await server.ssrLoadModule('/src/services/maaService.ts');
   controllers = await server.ssrLoadModule('/src/utils/controller.ts');
+  i18n = (await server.ssrLoadModule('/src/i18n/index.ts')).default;
 });
 after(async () => {
   await server?.close();
+});
+
+test('controller version errors retain the required prerelease version', () => {
+  const localized = maa.localizeControllerError('CONTROLLER_MAAFW_VERSION_REQUIRED: v6.1.0-beta.1');
+  assert.ok(localized instanceof Error);
+  assert.equal(
+    localized.message,
+    i18n.t('controller.frameworkVersionRequired', { version: 'v6.1.0-beta.1' }),
+  );
+});
+
+test('instance config preserves local transports without changing the PI controller', (t) => {
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: { documentElement: { classList: { toggle() {} }, style: { setProperty() {} } } },
+  });
+  t.after(() => Reflect.deleteProperty(globalThis, 'document'));
+  const app = store.useAppStore;
+  app.getState().setProjectInterface({
+    ...project(),
+    controller: [
+      { name: 'Phone', type: 'Adb' },
+      { name: 'Desktop', type: 'Win32' },
+    ],
+  });
+  const phoneId = app.getState().createInstance();
+  const desktopId = app.getState().createInstance();
+  app.getState().setSelectedController(phoneId, 'Phone');
+  app.getState().setSelectedController(desktopId, 'Desktop');
+  app.getState().setInstanceSavedDevice(phoneId, {
+    adbDeviceName: 'Emulator',
+    localConnection: { type: 'HarmonyOS', serial: 'target' },
+  });
+  app.getState().setInstanceSavedDevice(desktopId, {
+    localConnection: { type: 'Win32ChildSession' },
+  });
+
+  const snapshot = JSON.parse(JSON.stringify(store.captureConfigForDraft()));
+  const saved = [
+    [
+      'Phone',
+      { adbDeviceName: 'Emulator', localConnection: { type: 'HarmonyOS', serial: 'target' } },
+    ],
+    ['Desktop', { localConnection: { type: 'Win32ChildSession' } }],
+  ];
+  assert.deepEqual(
+    snapshot.instances.map((i: { controllerName: string; savedDevice: object }) => [
+      i.controllerName,
+      i.savedDevice,
+    ]),
+    saved,
+  );
+  snapshot.instances[0].savedDevice.localConnection.hdc_path = '/untrusted/path';
+  snapshot.instances[1].savedDevice.localConnection.connection = 'untrusted-provider';
+  app.getState().importConfig(snapshot);
+  assert.deepEqual(
+    app.getState().instances.map((i) => [i.controllerName, i.savedDevice]),
+    saved,
+  );
+});
+
+test('backend snapshots cannot finish local requests, and cancelled results cannot overwrite a retry', () => {
+  const app = store.useAppStore;
+  const id = app.getState().createInstance();
+  const first = app.getState().beginLocalConnectionAttempt(id)!;
+  const nativeSnapshot = {
+    cachedAdbDevices: [],
+    cachedWin32Windows: [],
+    cachedWlrootsSockets: [],
+    cachedGamescopeInstances: [],
+    instances: {},
+  };
+  app.getState().restoreBackendStates(nativeSnapshot);
+  assert.equal(app.getState().instanceConnectionStatus[id], 'Connecting');
+  app.getState().restoreBackendStates({
+    ...nativeSnapshot,
+    instances: { [id]: { connected: false, resourceLoaded: false, isRunning: false } },
+  });
+  assert.equal(app.getState().instanceConnectionStatus[id], 'Connecting');
+  app.getState().cancelLocalConnectionAttempt(id);
+  const retry = app.getState().beginLocalConnectionAttempt(id)!;
+  assert.equal(app.getState().finishLocalConnectionAttempt(id, first, 'Connected'), false);
+  assert.equal(app.getState().instanceConnectionStatus[id], 'Connecting');
+  assert.equal(app.getState().finishLocalConnectionAttempt(id, retry, 'Disconnected'), true);
+  assert.equal(app.getState().instanceConnectionStatus[id], 'Disconnected');
+  const success = app.getState().beginLocalConnectionAttempt(id)!;
+  assert.equal(app.getState().finishLocalConnectionAttempt(id, success, 'Connected'), true);
+  assert.equal(app.getState().instanceConnectionStatus[id], 'Connected');
+});
+
+test('closing an instance releases its RDP Provider without tearing down native connections', (t) => {
+  const app = store.useAppStore;
+  app.getState().setProjectInterface({
+    ...project(),
+    controller: [...project().controller, { name: 'Phone', type: 'Adb' }],
+  });
+  const rdp = app.getState().createInstance();
+  const switched = app.getState().createInstance();
+  const native = app.getState().createInstance();
+  for (const id of [rdp, switched]) {
+    app.getState().setInstanceSavedDevice(id, { localConnection: { type: 'Win32ChildSession' } });
+  }
+  app.getState().setSelectedController(switched, 'Phone');
+  const destroy = t.mock.method(maa.maaService, 'destroyInstance', async () => {});
+  for (const id of [rdp, switched, native]) app.getState().removeInstance(id);
+  assert.deepEqual(
+    destroy.mock.calls.map((call) => call.arguments),
+    [[rdp]],
+  );
 });
 
 const project = () => ({

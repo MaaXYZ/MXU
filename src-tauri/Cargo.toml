@@ -54,7 +54,7 @@ semver = "1.0"
 os_info = "3"
 urlencoding = "2.1"
 shell-words = "1.1.1"
-maa-framework = { git = "https://github.com/MaaXYZ/maa-framework-rs", rev = "98f91817dd2e1fe1c8b197fb98d53da9e4d80db7", features = ["dynamic"] }
+maa-framework = { git = "https://github.com/MaaXYZ/maa-framework-rs", rev = "a6fb8ccb06564ee917e470bd28f6da5f52a8a8a2", features = ["dynamic"] }
 rust-embed = "8"
 clap = { version = "4", features = ["derive"] }
 # 匿名遥测（数据埋点）
