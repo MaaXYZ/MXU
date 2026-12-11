@@ -49,12 +49,11 @@ after(async () => {
 });
 
 test('controller version errors retain the required prerelease version', () => {
-  const localized = maa.localizeControllerError('CONTROLLER_MAAFW_VERSION_REQUIRED: v6.1.0-beta.1');
-  assert.ok(localized instanceof Error);
-  assert.equal(
-    localized.message,
-    i18n.t('controller.frameworkVersionRequired', { version: 'v6.1.0-beta.1' }),
-  );
+  for (const version of ['v6.1.0-beta.1', 'v6.1.0-beta.2']) {
+    const localized = maa.localizeControllerError(`CONTROLLER_MAAFW_VERSION_REQUIRED: ${version}`);
+    assert.ok(localized instanceof Error);
+    assert.equal(localized.message, i18n.t('controller.frameworkVersionRequired', { version }));
+  }
 });
 
 test('instance config preserves local transports without changing the PI controller', (t) => {
@@ -318,6 +317,24 @@ test('共享桌面和 Linux 控制器构建保留 PI 缩放，Gamepad 保留型�
     { wlrSocketPath: '/run/wayland-0' },
   );
   assert.equal(linux.display_raw, true);
+});
+
+test('macOS 控制器传递 Gesture，并保留现有输入方式和默认值', () => {
+  for (const [input, expected] of [
+    ['Gesture', 4],
+    ['PostToPid', 2],
+    ['GlobalEvent', 1],
+    [undefined, 1],
+  ] as const) {
+    const config = controllers.buildDesktopWindowControllerConfig(
+      { name: 'macOS window', type: 'MacOS', macos: { input } },
+      42,
+    );
+    assert.equal(config?.type, 'MacOS');
+    assert.equal(config.input_method, expected);
+    assert.equal(config.screencap_method, 1);
+    assert.equal(config.handle, 42);
+  }
 });
 
 test('预设未指定 pretask 时保留已有 ID、勾选和参数；显式列表按声明顺序禁用未列出项', () => {

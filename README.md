@@ -65,6 +65,12 @@ MaaFramework `v6.1.0-beta.1` 及以上提供两种可选的连接方式。它们
 - `StartApp` 的 `package` 是 Windows 命令行。建议使用绝对路径，路径包含空格时加双引号，例如 JSON 字符串 `"\"C:\\Program Files\\Example\\Example.exe\" --windowed"`。启动成功仅表示已创建进程，需要时应在 Pipeline 中等待界面就绪。`StopApp` 的 `package` 填可执行文件名（例如 `Example.exe`），不能留空或填写完整路径。它只在子会话中匹配，可能停止多个同名进程。
 - Provider 使用 `ScreenDC` 获取子桌面主显示器的画面，使用 `Seize` 发送鼠标和键盘输入。它控制整个子桌面，不使用 `Win32` 的窗口筛选或截图与输入方式设置，也不支持 `BindTarget`。依赖这些功能的任务需要调整 Pipeline，或继续使用普通 Win32 连接。断开子桌面不会退出其中的应用，成功重连后可继续使用原来的窗口。[MaaFramework IPC 控制器文档](https://github.com/MaaXYZ/MaaFramework/blob/main/docs/en_us/2.5-IpcController.md#bundled-windows-child-session-provider)
 
+### macOS 原生 iOS 应用
+
+MaaFramework `v6.1.0-beta.2` 起，项目可以在 `interface.json` 的 `MacOS` 控制器上设置 `macos.input: "Gesture"`，以后台手势控制直接运行在 macOS 上的 iOS 应用，无需 PlayCover。请在 MXU 中选择对应的应用窗口，并授予屏幕录制和辅助功能权限。未配置 `macos.input` 时仍使用 `GlobalEvent`。
+
+Gesture 是实验性输入方式，仅支持单个触点（`contact=0`），不支持悬停和滚轮。[MaaFramework 控制方式说明](https://github.com/MaaXYZ/MaaFramework/blob/v6.1.0-beta.2/docs/en_us/2.4-ControlMethods.md#macos-input)
+
 ### 命令行参数
 
 MXU 支持以下启动参数：

@@ -210,6 +210,7 @@ export interface Win32Config {
 export interface MacOSConfig {
   title_regex?: string;
   screencap?: string;
+  /** GlobalEvent、PostToPid 或 Gesture（MaaFramework v6.1.0-beta.2+）。 */
   input?: string;
 }
 

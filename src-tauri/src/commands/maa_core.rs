@@ -37,6 +37,13 @@ const MIN_LINUX_MAAFW_VERSION: &str = "5.13.0-beta.3";
 const MIN_MACOS_MAAFW_VERSION: &str = "5.10.0-beta.1";
 
 #[cfg(any(target_os = "macos", test))]
+const MIN_MACOS_GESTURE_MAAFW_VERSION: &str = "6.1.0-beta.2";
+
+// MaaMacOSInputMethod_Gesture in MaaFramework's MaaDef.h.
+#[cfg(any(target_os = "macos", test))]
+const MACOS_INPUT_METHOD_GESTURE: u64 = 1 << 2;
+
+#[cfg(any(target_os = "macos", test))]
 const MIN_MACOS_VERSION_MAJOR: u64 = 14;
 
 /// ControllerPool 复用时的合成 conn_id（负数，避免与 MaaFramework 正数 ID 冲突）
@@ -139,15 +146,25 @@ fn ensure_macos_system_version() -> Result<(), String> {
 }
 
 #[cfg(any(target_os = "macos", test))]
-fn macos_maafw_version_supported(current: &str) -> bool {
-    let Ok(current) = semver::Version::parse(current.trim().trim_start_matches('v')) else {
-        return false;
+fn check_macos_maafw_version(current: &str, input_method: u64) -> Result<(), String> {
+    let uses_gesture = input_method & MACOS_INPUT_METHOD_GESTURE != 0;
+    let minimum = if uses_gesture {
+        MIN_MACOS_GESTURE_MAAFW_VERSION
+    } else {
+        MIN_MACOS_MAAFW_VERSION
     };
-    let Ok(minimum) = semver::Version::parse(MIN_MACOS_MAAFW_VERSION) else {
-        return false;
-    };
-
-    current >= minimum
+    let minimum_version = semver::Version::parse(minimum).unwrap();
+    if semver::Version::parse(current.trim().trim_start_matches('v'))
+        .is_ok_and(|version| version >= minimum_version)
+    {
+        Ok(())
+    } else if uses_gesture {
+        Err(format!("CONTROLLER_MAAFW_VERSION_REQUIRED: v{minimum}"))
+    } else {
+        Err(format!(
+            "MACOS_MAAFW_VERSION_REQUIRED: current={current}, minimum=v{minimum}"
+        ))
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -160,19 +177,6 @@ fn catch_macos_maafw_ffi<T>(
             "MACOS_MAAFW_VERSION_REQUIRED: {api} unavailable, minimum=v{MIN_MACOS_MAAFW_VERSION}"
         )
     })
-}
-
-#[cfg(target_os = "macos")]
-fn ensure_macos_maafw_version() -> Result<(), String> {
-    let current = catch_macos_maafw_ffi("MaaVersion", || maa_framework::maa_version().to_string())?;
-
-    if macos_maafw_version_supported(&current) {
-        Ok(())
-    } else {
-        Err(format!(
-            "MACOS_MAAFW_VERSION_REQUIRED: current={current}, minimum=v{MIN_MACOS_MAAFW_VERSION}"
-        ))
-    }
 }
 
 #[cfg(target_os = "linux")]
@@ -217,16 +221,17 @@ fn check_macos_permission(
 }
 
 #[cfg(target_os = "macos")]
-fn ensure_macos_requirements(require_accessibility: bool) -> Result<(), String> {
+fn ensure_macos_requirements(input_method: u64) -> Result<(), String> {
     ensure_macos_system_version()?;
-    ensure_macos_maafw_version()?;
+    let current = catch_macos_maafw_ffi("MaaVersion", || maa_framework::maa_version().to_string())?;
+    check_macos_maafw_version(&current, input_method)?;
 
     let permissions = [
         (MacOSPermission::ScreenCapture, "ScreenCapture", true),
         (
             MacOSPermission::Accessibility,
             "Accessibility",
-            require_accessibility,
+            input_method != 0,
         ),
     ];
     let mut missing = Vec::new();
@@ -277,7 +282,7 @@ fn create_macos_controller(
     #[cfg(target_os = "macos")]
     {
         let window_id = macos_window_id(handle)?;
-        ensure_macos_requirements(input_method != 0)?;
+        ensure_macos_requirements(input_method)?;
         catch_macos_maafw_ffi("MaaMacOSControllerCreate", || {
             Controller::new_macos(window_id, screencap_method, input_method)
         })?
@@ -778,7 +783,7 @@ pub async fn find_win32_windows_impl(
 ) -> Result<Vec<Win32Window>, String> {
     tokio::task::spawn_blocking(move || {
         #[cfg(target_os = "macos")]
-        ensure_macos_requirements(false)?;
+        ensure_macos_requirements(0)?;
 
         #[cfg(target_os = "macos")]
         let windows = catch_macos_maafw_ffi("MaaToolkitDesktopWindowFindAll", || {
@@ -1463,9 +1468,10 @@ pub async fn connect_controller_impl(
 #[cfg(test)]
 mod tests {
     use super::{
-        begin_controller_connection, controller_is_poolable, destroy_instance_impl,
-        macos_maafw_version_supported, macos_system_version_supported, macos_window_id,
+        begin_controller_connection, check_macos_maafw_version, controller_is_poolable,
+        destroy_instance_impl, macos_system_version_supported, macos_window_id,
         resolve_hdc_in_path, wait_for_win32_child_connection, CallbackGuard, Duration, MaaStatus,
+        MACOS_INPUT_METHOD_GESTURE,
     };
     use crate::commands::types::{
         ControllerConfig, ControllerEventSubscribers, InstanceRuntime, MaaState,
@@ -1615,10 +1621,25 @@ mod tests {
 
     #[test]
     fn macos_maafw_version_requires_first_supported_release() {
-        assert!(!macos_maafw_version_supported("v5.10.0-beta.0"));
-        assert!(macos_maafw_version_supported("v5.10.0-beta.1"));
-        assert!(macos_maafw_version_supported("5.10.0"));
-        assert!(!macos_maafw_version_supported("unknown"));
+        for method in [0, 1, 2] {
+            assert!(check_macos_maafw_version("v5.10.0-beta.0", method).is_err());
+            assert!(check_macos_maafw_version("v5.10.0-beta.1", method).is_ok());
+            assert!(check_macos_maafw_version("5.10.0", method).is_ok());
+            assert!(check_macos_maafw_version("unknown", method).is_err());
+        }
+    }
+
+    #[test]
+    fn macos_gesture_requires_maafw_6_1_beta_2() {
+        let gesture = MACOS_INPUT_METHOD_GESTURE;
+        for version in ["v5.12.1", "v6.1.0-beta.1", "unknown"] {
+            assert_eq!(
+                check_macos_maafw_version(version, gesture),
+                Err("CONTROLLER_MAAFW_VERSION_REQUIRED: v6.1.0-beta.2".into())
+            );
+        }
+        assert_eq!(check_macos_maafw_version("v6.1.0-beta.2", gesture), Ok(()));
+        assert_eq!(check_macos_maafw_version("6.1.0", gesture), Ok(()));
     }
 
     #[test]
