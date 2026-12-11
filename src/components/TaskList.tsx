@@ -1,6 +1,6 @@
 import { isTaskSelectedForRun } from '@/utils/taskRunFilter';
 import { PiIcon } from './PiContent';
-import { useCallback, useRef, useEffect } from 'react';
+import { useCallback, useRef, useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   DndContext,
@@ -48,11 +48,11 @@ import {
 import {
   generateId,
   initializeAllOptionValues,
-  isTaskCompatible,
+  getCurrentControllerAndResource,
   sanitizeOptionValues,
 } from '@/stores/helpers';
 import { decryptPasswordOptionValues } from '@/utils/passwordOptionValues';
-import { buildPretaskDef, getPretaskItem, isPretaskName } from '@/types/pretasks';
+import { isQueueTaskVisible, isQueueTaskCompatible, isPretaskName } from '@/types/pretasks';
 import { isPresetCompatible } from '@/utils/presetCompatibility';
 import { loggers } from '@/utils/logger';
 import { toast } from 'sonner';
@@ -279,13 +279,12 @@ function PresetSelector({ instanceId, presets }: { instanceId: string; presets: 
   );
 }
 
-export function TaskQueueHeading() {
+function TaskQueueHeading({ tasks }: { tasks: SelectedTask[] }) {
   const { t } = useTranslation();
-  const tasks = useAppStore((state) => state.getActiveInstance()?.selectedTasks);
   return (
     <header className="queue-heading">
       <h1>{t('taskList.title')}</h1>
-      {!!tasks?.length && (
+      {tasks.length > 0 && (
         <span>
           {t('workspace.selection', {
             selected: tasks.filter(isTaskSelectedForRun).length,
@@ -299,6 +298,7 @@ export function TaskQueueHeading() {
 
 export function TaskList() {
   const { t } = useTranslation();
+  const state = useAppStore();
   const {
     getActiveInstance,
     reorderTasks,
@@ -310,30 +310,22 @@ export function TaskList() {
     lastAddedTaskId,
     clearLastAddedTaskId,
     projectInterface,
-    selectedController,
-    selectedResource,
     skippedPresetInstanceIds,
-  } = useAppStore();
+  } = state;
 
   const instance = getActiveInstance();
   const isInstanceRunning = instance?.isRunning || false;
   // 当前控制器/资源，未选择时回退到第一个
-  const controllerName = instance
-    ? selectedController[instance.id] ||
-      instance.controllerName ||
-      projectInterface?.controller[0]?.name
-    : undefined;
-  const resourceName = instance
-    ? selectedResource[instance.id] || instance.resourceName || projectInterface?.resource[0]?.name
-    : undefined;
-  // 与当前控制器/资源不兼容的 pretask 仍保留在配置中（切换后可恢复），但不显示
-  const isTaskVisible = useCallback(
-    (task: SelectedTask) => {
-      if (!isPretaskName(task.taskName)) return true;
-      const item = getPretaskItem(projectInterface, task.taskName);
-      return !item || isTaskCompatible(buildPretaskDef(item), controllerName, resourceName);
-    },
-    [projectInterface, controllerName, resourceName],
+  const { controllerName, resourceName } = getCurrentControllerAndResource(
+    state,
+    instance?.id ?? '',
+  );
+  const tasks = useMemo(
+    () =>
+      instance?.selectedTasks.filter((task) =>
+        isQueueTaskVisible(projectInterface, task.taskName, controllerName, resourceName),
+      ) ?? [],
+    [instance?.selectedTasks, projectInterface, controllerName, resourceName],
   );
   const { state: menuState, showAt: showMenuAt, hide: hideMenu } = useContextMenu();
   const { importFromClipboard, importFromFile } = useImportConfigActions(instance?.id ?? '');
@@ -404,8 +396,11 @@ export function TaskList() {
       if (!instance) return;
       const position = { x: e.clientX, y: e.clientY };
 
-      const tasks = instance.selectedTasks.filter(isTaskVisible);
-      const hasEnabledTasks = tasks.some((t) => t.enabled || t.runOnce);
+      const selectableTasks = tasks.filter((task) =>
+        isQueueTaskCompatible(projectInterface, task.taskName, controllerName, resourceName),
+      );
+      const allEnabled =
+        selectableTasks.length > 0 && selectableTasks.every((task) => task.enabled);
       const hasExpandedTasks = tasks.some((t) => t.expanded);
       const hasTasks = tasks.length > 0;
       const projectName = projectInterface?.name;
@@ -427,9 +422,10 @@ export function TaskList() {
               { id: 'divider-1', label: '', divider: true },
               {
                 id: 'select-all',
-                label: hasEnabledTasks ? t('contextMenu.deselectAll') : t('contextMenu.selectAll'),
-                icon: hasEnabledTasks ? Square : CheckSquare,
-                onClick: () => selectAllTasks(instance.id, !hasEnabledTasks),
+                disabled: selectableTasks.length === 0,
+                label: allEnabled ? t('contextMenu.deselectAll') : t('contextMenu.selectAll'),
+                icon: allEnabled ? Square : CheckSquare,
+                onClick: () => selectAllTasks(instance.id, !allEnabled),
               },
               {
                 id: 'collapse-all',
@@ -525,24 +521,28 @@ export function TaskList() {
       projectInterface,
       importFromClipboard,
       importFromFile,
-      isTaskVisible,
+      tasks,
+      controllerName,
+      resourceName,
     ],
   );
 
   if (!instance) {
     return (
-      <div
-        data-skin-slot="task-list"
-        className="flex-1 flex items-center justify-center text-text-muted"
-      >
-        {t('taskList.noTasks')}
-      </div>
+      <>
+        <TaskQueueHeading tasks={tasks} />
+        <div
+          data-skin-slot="task-list"
+          className="flex-1 flex items-center justify-center text-text-muted"
+        >
+          {t('taskList.noTasks')}
+        </div>
+      </>
     );
   }
 
-  const tasks = instance.selectedTasks;
   // pretask 伪任务作为卡片置于前置程序之上，其余任务保持在下方
-  const pretaskTasks = tasks.filter((t) => isPretaskName(t.taskName) && isTaskVisible(t));
+  const pretaskTasks = tasks.filter((t) => isPretaskName(t.taskName));
   const normalTasks = tasks.filter((t) => !isPretaskName(t.taskName));
   const hasVisibleTasks = pretaskTasks.length > 0 || normalTasks.length > 0;
 
@@ -557,6 +557,7 @@ export function TaskList() {
   if (!hasVisibleTasks) {
     return (
       <>
+        <TaskQueueHeading tasks={tasks} />
         <div
           data-skin-slot="task-list"
           className={clsx('flex-1 overflow-y-auto', showPreActions && 'flex flex-col p-3 gap-2')}
@@ -611,6 +612,7 @@ export function TaskList() {
                 type="button"
                 className="queue-add-button"
                 onClick={() => setShowAddTaskPanel(true)}
+                aria-expanded={showAddTaskPanel}
                 aria-controls="add-task-panel"
               >
                 <Plus className="size-4" />
@@ -630,6 +632,7 @@ export function TaskList() {
 
   return (
     <>
+      <TaskQueueHeading tasks={tasks} />
       <div
         ref={scrollContainerRef}
         data-skin-slot="task-list"

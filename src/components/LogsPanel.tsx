@@ -1,3 +1,4 @@
+import { InspectorHeader } from './app/InspectorHeader';
 import { BuiltinSkinDecor } from './skins/BuiltinSkinDecor';
 import {
   Fragment,
@@ -226,129 +227,125 @@ export function LogsPanel() {
       id="logs-panel"
       data-skin-slot="logs"
       className={clsx(
-        'flex flex-col bg-bg-secondary rounded-lg ring-1 ring-inset ring-border overflow-hidden',
+        'flex flex-col bg-bg-secondary rounded-lg border border-border overflow-hidden',
         isMobile ? 'h-[65dvh] min-h-64' : 'flex-1 min-h-50',
       )}
     >
-      {/* 标题栏（桌面端可点击展开/折叠上方面板，移动端仅显示标题） */}
-      <div
-        role={isMobile ? undefined : 'button'}
-        tabIndex={isMobile ? undefined : 0}
-        onClick={isMobile ? undefined : toggleSidePanelExpanded}
-        onKeyDown={
-          isMobile
-            ? undefined
-            : (e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  toggleSidePanelExpanded();
-                }
-              }
-        }
-        className={clsx(
-          'flex items-center justify-between px-3 py-2 border-b border-border transition-colors shrink-0 rounded-t-lg',
-          !isMobile &&
-            'hover:bg-bg-hover cursor-pointer focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/50 outline-none',
-        )}
-      >
-        <span className="inline-flex items-center gap-2 text-sm font-medium">
-          <span className="log-switcher inline-flex items-center" role="tablist">
-            {(['logs', 'history'] as const).map((tab) => (
-              <button
-                key={tab}
-                type="button"
-                role="tab"
-                aria-selected={view === tab}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setView(tab);
-                }}
-                onKeyDown={(e) => e.stopPropagation()}
-                className={clsx(
-                  'transition-colors',
-                  view === tab
-                    ? 'bg-bg-secondary text-text-primary shadow-sm'
-                    : 'text-text-secondary hover:text-text-primary',
-                )}
-              >
-                {tab === 'logs' ? t('logs.title') : t('logs.history.title')}
-              </button>
-            ))}
-          </span>
-          <BuiltinSkinDecor slot="logs" />
-        </span>
-        <div className="flex items-center gap-1.5">
-          {view === 'history' ? (
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                setShowClearHistoryConfirm(true);
-              }}
-              disabled={!activeInstanceId}
-              className="p-1 rounded-md transition-colors text-text-secondary hover:bg-bg-tertiary hover:text-text-primary"
-              title={t('logs.history.clear')}
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-            </button>
-          ) : (
-            <>
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleExportLogs();
-                }}
-                disabled={!isTauri() || (exportModal.show && exportModal.status === 'exporting')}
-                className={clsx(
-                  'p-1 rounded-md transition-colors',
-                  !isTauri()
-                    ? 'text-text-muted cursor-not-allowed'
-                    : 'text-text-secondary hover:bg-bg-tertiary hover:text-text-primary',
-                )}
-                title={t('debug.exportLogs')}
-              >
-                <Archive className="w-3.5 h-3.5" />
-              </button>
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleClear();
-                }}
-                disabled={!isTauri() && logs.length === 0}
-                className={clsx(
-                  'p-1 rounded-md transition-colors',
-                  !isTauri() && logs.length === 0
-                    ? 'text-text-muted cursor-not-allowed'
-                    : 'text-text-secondary hover:bg-bg-tertiary hover:text-text-primary',
-                )}
-                title={t('logs.clear')}
-              >
-                <Eraser className="w-3.5 h-3.5" />
-              </button>
-            </>
-          )}
-          {!isMobile && (
+      <InspectorHeader
+        title={
+          <>
             <span
-              className={clsx(
-                'p-0.5 rounded transition-colors',
-                !sidePanelExpanded ? 'text-accent bg-accent-light' : 'text-text-muted',
-              )}
+              className="log-switcher inline-flex items-center"
+              role="tablist"
+              aria-label={t('logs.title')}
             >
-              <ChevronDown
-                className={clsx(
-                  'w-4 h-4 transition-transform duration-150 ease-out',
-                  sidePanelExpanded && 'rotate-180',
-                )}
-              />
+              {(['logs', 'history'] as const).map((tab) => (
+                <button
+                  key={tab}
+                  type="button"
+                  id={`activity-tab-${tab}`}
+                  role="tab"
+                  aria-controls="activity-content"
+                  tabIndex={view === tab ? 0 : -1}
+                  onKeyDown={(event) => {
+                    const next =
+                      event.key === 'Home'
+                        ? 'logs'
+                        : event.key === 'End'
+                          ? 'history'
+                          : event.key === 'ArrowLeft' || event.key === 'ArrowRight'
+                            ? tab === 'logs'
+                              ? 'history'
+                              : 'logs'
+                            : undefined;
+                    if (!next) return;
+                    event.preventDefault();
+                    setView(next);
+                    document.getElementById(`activity-tab-${next}`)?.focus();
+                  }}
+                  aria-selected={view === tab}
+                  onClick={() => setView(tab)}
+                  className={clsx(
+                    'transition-colors',
+                    view === tab
+                      ? 'bg-bg-secondary text-text-primary shadow-sm'
+                      : 'text-text-secondary hover:text-text-primary',
+                  )}
+                >
+                  {tab === 'logs' ? t('logs.title') : t('logs.history.title')}
+                </button>
+              ))}
             </span>
-          )}
-        </div>
-      </div>
+            <BuiltinSkinDecor slot="logs" />
+          </>
+        }
+        actions={
+          <>
+            {view === 'history' ? (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowClearHistoryConfirm(true);
+                }}
+                disabled={!activeInstanceId}
+                className="p-1 rounded-md transition-colors text-text-secondary hover:bg-bg-tertiary hover:text-text-primary"
+                title={t('logs.history.clear')}
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            ) : (
+              <>
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleExportLogs();
+                  }}
+                  disabled={!isTauri() || (exportModal.show && exportModal.status === 'exporting')}
+                  className={clsx(
+                    'p-1 rounded-md transition-colors',
+                    !isTauri()
+                      ? 'text-text-muted cursor-not-allowed'
+                      : 'text-text-secondary hover:bg-bg-tertiary hover:text-text-primary',
+                  )}
+                  title={t('debug.exportLogs')}
+                >
+                  <Archive className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleClear();
+                  }}
+                  disabled={!isTauri() && logs.length === 0}
+                  className={clsx(
+                    'p-1 rounded-md transition-colors',
+                    !isTauri() && logs.length === 0
+                      ? 'text-text-muted cursor-not-allowed'
+                      : 'text-text-secondary hover:bg-bg-tertiary hover:text-text-primary',
+                  )}
+                  title={t('logs.clear')}
+                >
+                  <Eraser className="w-3.5 h-3.5" />
+                </button>
+              </>
+            )}
+          </>
+        }
+        label={t(sidePanelExpanded ? 'logs.collapse' : 'logs.expand')}
+        controls="inspector-device-panels"
+        expanded={sidePanelExpanded}
+        onToggle={isMobile ? undefined : toggleSidePanelExpanded}
+      />
 
       {/* 日志内容 */}
       <div
+        id="activity-content"
+        role="tabpanel"
+        aria-labelledby={`activity-tab-${view}`}
+        tabIndex={0}
         ref={logsContainerRef}
         data-skin-slot="log-scroll"
-        className="flex-1 min-h-0 overflow-y-auto p-2.5 font-mono text-[12px] leading-4 bg-bg-tertiary dark:bg-bg-secondary"
+        className="flex-1 min-h-0 overflow-y-auto p-2.5 font-mono text-[12px] leading-4 bg-bg-secondary"
         onScroll={view === 'logs' ? handleLogsScroll : undefined}
         onContextMenu={view === 'logs' ? handleContextMenu : undefined}
       >

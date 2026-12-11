@@ -181,7 +181,146 @@
   background-image: radial-gradient(var(--color-border-strong) 1px, transparent 1px);
   background-size: 0.875rem 0.875rem;
 }
+[data-skin-slot='connection'],
+[data-skin-slot='screenshot'],
+[data-skin-slot='logs'] {
+  --inspector-accessory: 2.25rem;
+}
+[data-inspector-field='resource'] {
+  padding-inline-end: 0;
+}
+[data-inspector-field='resource'] > svg,
+.connection-mode-chevron {
+  width: var(--inspector-accessory);
+  height: 1rem;
+  flex: none;
+}
+[data-inspector-field='refresh'] {
+  width: var(--inspector-accessory);
+  padding-inline: 0;
+  flex: none;
+}
+.connection-mode-select {
+  appearance: none;
+  max-width: 100%;
+  padding-inline-end: var(--inspector-accessory);
+}
+/* The disclosure covers the header. Its sibling actions retain their own focus and hit targets. */
+.inspector-header {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-height: 2.5rem;
+  padding: 0.25rem 0.75rem;
+}
+.inspector-header:has(.inspector-disclosure) {
+  padding-inline-end: calc(0.75rem + var(--inspector-accessory));
+}
+.inspector-disclosure {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding-inline-end: 0.75rem;
+  color: var(--color-text-secondary);
+}
+.inspector-disclosure svg {
+  width: var(--inspector-accessory);
+  height: 1rem;
+  transition: transform 150ms ease-out;
+}
+.inspector-disclosure:hover {
+  background: var(--color-bg-hover);
+}
+.inspector-disclosure:focus-visible {
+  outline-offset: -2px;
+}
+.inspector-title,
+.inspector-actions {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 0.375rem;
+  pointer-events: none;
+}
+.inspector-title {
+  flex: 1 1 auto;
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+.inspector-title > svg {
+  width: 1rem;
+  height: 1rem;
+}
+.inspector-actions {
+  flex: none;
+  justify-content: flex-end;
+}
+.inspector-actions button,
+.inspector-title button {
+  pointer-events: auto;
+}
+[data-skin-slot='logs'] > .inspector-header {
+  border-bottom: 1px solid var(--color-border);
+}
+[data-skin-slot='sidebar'] {
+  scrollbar-gutter: stable;
+}
+[data-skin-slot='connection'] .inspector-actions {
+  max-width: 60%;
+}
+[data-skin-slot='connection'] .inspector-actions > div {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+[data-skin-slot='connection'] .inspector-actions span {
+  overflow-wrap: anywhere;
+}
+.task-status-mark {
+  position: absolute;
+  inset-inline-start: 0.25rem;
+  inset-block-start: 50%;
+  transform: translateY(-50%);
+  width: 0.1875rem;
+  height: 1.25rem;
+  border-radius: 1rem;
+}
+.task-details {
+  padding: 0.625rem 0.75rem;
+  padding-inline-start: clamp(1.75rem, 6vw, 4.25rem);
+}
+.task-options {
+  max-inline-size: 46rem;
+}
+.task-options > [data-group-anchor] {
+  padding-block: 0.375rem;
+}
+.task-options > [data-group-anchor] + [data-group-anchor] {
+  border-block-start: 1px solid var(--color-border);
+}
+.option-fields > * + * {
+  margin-block-start: 0.5rem;
+}
+.option-fields > [inert] {
+  margin-block-start: 0;
+}
+.option-row {
+  min-height: 2.25rem;
+}
+.option-choice-grid {
+  display: grid;
+  grid-template-columns: repeat(
+    auto-fit,
+    minmax(min(100%, max(6.5rem, calc((100% - 1.125rem) / 4))), 1fr)
+  );
+  gap: 0.375rem;
+}
 .log-switcher {
+  min-width: 0;
+  flex-wrap: wrap;
   gap: 0.125rem;
   padding: 0.125rem;
   background: var(--color-bg-tertiary);

@@ -201,7 +201,7 @@ function FrameRateDropdown({ value, onChange }: FrameRateDropdownProps) {
         role="button"
         aria-haspopup="listbox"
         aria-expanded={open}
-        aria-controls={listboxId}
+        aria-controls={open ? listboxId : undefined}
       >
         <span className="truncate">{t(selectedOption.labelKey)}</span>
         <ChevronDown

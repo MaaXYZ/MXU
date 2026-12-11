@@ -43,10 +43,15 @@ import {
 } from '@/utils/localControllerConnection';
 import { getInterfaceLangKey } from '@/i18n';
 import { getMxuSpecialTask } from '@/types/specialTasks';
-import { isTaskCompatible } from '@/stores/helpers';
+import { isTaskSelectedForRun } from '@/utils/taskRunFilter';
 import { useObjectUrl } from '@/hooks/useObjectUrl';
 import { useScreenshotStream } from '@/hooks/useScreenshotStream';
-import { isPretaskName, getPretaskItem, buildPretaskArgs, buildPretaskDef } from '@/types/pretasks';
+import {
+  isPretaskName,
+  getPretaskItem,
+  buildPretaskArgs,
+  isQueueTaskCompatible,
+} from '@/types/pretasks';
 import { startGlobalCallbackListener } from '@/components/connection/callbackCache';
 import { stopInstanceTasks } from '@/services/taskStopService';
 import { buildPiEnvVars } from '@/utils/piEnv';
@@ -118,20 +123,28 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
   const instance = instances.find((i) => i.id === instanceId);
   const isRunning = instance?.isRunning || false;
   const tasks = instance?.selectedTasks || [];
-  const enabledTasks = tasks.filter((t) => t.enabled);
-  const canRun = isConnected && isResourceLoaded && enabledTasks.length > 0;
-
-  // 获取当前控制器和资源名（用于 pipeline override 生成）
   const currentControllerName =
-    selectedController[instanceId] || projectInterface?.controller[0]?.name;
-  const currentResourceName = selectedResource[instanceId] || projectInterface?.resource[0]?.name;
+    selectedController[instanceId] ||
+    instance?.controllerName ||
+    projectInterface?.controller[0]?.name;
+  const currentResourceName =
+    selectedResource[instanceId] || instance?.resourceName || projectInterface?.resource[0]?.name;
+  const enabledTasks = tasks.filter(
+    (task) =>
+      isTaskSelectedForRun(task) &&
+      isQueueTaskCompatible(
+        projectInterface,
+        task.taskName,
+        currentControllerName,
+        currentResourceName,
+      ),
+  );
+  const canRun = isConnected && isResourceLoaded && enabledTasks.length > 0;
 
   // 获取连接状态信息
   const getStatusInfo = useCallback(() => {
     const controllers = projectInterface?.controller || [];
     const resources = projectInterface?.resource || [];
-    const currentControllerName = selectedController[instanceId] || controllers[0]?.name;
-    const currentResourceName = selectedResource[instanceId] || resources[0]?.name;
     const currentController = controllers.find((c) => c.name === currentControllerName);
     const currentResource = resources.find((r) => r.name === currentResourceName);
 
@@ -176,7 +189,7 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
       : '';
 
     return { controllerLabel, resourceLabel, deviceName };
-  }, [projectInterface, selectedController, selectedResource, instance, instanceId, translations]);
+  }, [projectInterface, currentControllerName, currentResourceName, instance, translations, t]);
 
   const statusInfo = getStatusInfo();
 
@@ -249,19 +262,8 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
         useAppStore.getState().beginInstanceStarting(instanceId);
 
         try {
-          const compatibleEnabledTasks = enabledTasks.filter((task) => {
-            const specialTask = getMxuSpecialTask(task.taskName);
-            const pretask = isPretaskName(task.taskName)
-              ? getPretaskItem(projectInterface, task.taskName)
-              : undefined;
-            const taskDef =
-              specialTask?.taskDef ||
-              (pretask ? buildPretaskDef(pretask) : undefined) ||
-              projectInterface?.task.find((item) => item.name === task.taskName);
-            return isTaskCompatible(taskDef, currentControllerName, currentResourceName);
-          });
           const checkboxViolations = validateInstanceCheckboxCounts(
-            compatibleEnabledTasks,
+            enabledTasks,
             projectInterface,
             currentControllerName,
             currentResourceName,
@@ -271,7 +273,7 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
             for (const violation of checkboxViolations) {
               const message = formatCheckboxCountViolation(
                 violation,
-                compatibleEnabledTasks,
+                enabledTasks,
                 projectInterface,
                 translations,
                 t,
@@ -288,10 +290,7 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
           const enabledPretasks = enabledTasks
             .filter((task) => isPretaskName(task.taskName))
             .map((task) => ({ task, item: getPretaskItem(projectInterface, task.taskName) }))
-            .filter((p): p is { task: (typeof enabledTasks)[0]; item: PretaskItem } => !!p.item)
-            .filter(({ item }) =>
-              isTaskCompatible(buildPretaskDef(item), currentControllerName, currentResourceName),
-            );
+            .filter((p): p is { task: (typeof enabledTasks)[0]; item: PretaskItem } => !!p.item);
           for (const { task, item } of enabledPretasks) {
             const args = buildPretaskArgs(
               item,
@@ -454,6 +453,8 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
       isRunning,
       canRun,
       enabledTasks,
+      currentControllerName,
+      currentResourceName,
       projectInterface,
       basePath,
       updateInstance,

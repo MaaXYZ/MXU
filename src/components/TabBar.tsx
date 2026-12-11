@@ -419,6 +419,7 @@ export function TabBar({
         className="flex-1 flex items-center h-full overflow-x-auto"
       >
         {instances.map((instance, index) => {
+          const isCurrent = !dashboardView && instance.id === activeInstanceId;
           const isAnimatingIn = animatingTabIds.includes(instance.id);
           const isClosing = closingTabIds.includes(instance.id);
 
@@ -426,7 +427,7 @@ export function TabBar({
             <div
               key={instance.id}
               data-skin-slot="tab"
-              data-active={!dashboardView && instance.id === activeInstanceId}
+              data-active={isCurrent}
               data-drag-target={dragState.isDragging && dragState.dragOverIndex === index}
               ref={(el) => {
                 if (el) tabRefs.current.set(instance.id, el);
@@ -447,7 +448,7 @@ export function TabBar({
               }}
               className={clsx(
                 'group flex items-center gap-1 h-full px-2 cursor-pointer border-r border-border min-w-[120px] max-w-[200px]',
-                instance.id === activeInstanceId
+                isCurrent
                   ? 'bg-bg-primary text-accent border-b-2 border-b-accent'
                   : 'bg-bg-tertiary text-text-secondary hover:bg-bg-hover border-b-2 border-b-transparent',
                 dragState.isDragging &&
@@ -539,9 +540,7 @@ export function TabBar({
                   <button
                     type="button"
                     className="min-w-0 flex-1 truncate text-left text-sm"
-                    aria-current={
-                      !dashboardView && instance.id === activeInstanceId ? 'page' : undefined
-                    }
+                    aria-current={isCurrent ? 'page' : undefined}
                     title={instance.name}
                   >
                     {instance.name}

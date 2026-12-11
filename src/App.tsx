@@ -102,7 +102,6 @@ import { WebUIBetaBanner } from './components/app/WebUIBetaBanner';
 import { startGlobalCallbackListener } from './components/connection/callbackCache';
 import { useIsMobile, useMediaQuery } from '@/hooks/useIsMobile';
 import './components/app/workspace.css';
-import { TaskQueueHeading } from './components/TaskList';
 import { ListChecks, Monitor, ScrollText } from 'lucide-react';
 import { defaultConfig, defaultWindowSize, isValidMxuConfig } from '@/types/config';
 
@@ -2016,6 +2015,19 @@ function AppContent() {
     </>
   );
 
+  const addTaskPanel = (
+    <div
+      id="add-task-panel"
+      className="grid transition-[grid-template-rows] duration-150 ease-out"
+      inert={!showAddTaskPanel}
+      style={{ gridTemplateRows: showAddTaskPanel ? '1fr' : '0fr' }}
+    >
+      <div className="overflow-hidden min-h-0">
+        <AddTaskPanel />
+      </div>
+    </div>
+  );
+
   // 设置页面
   if (currentPage === 'settings') {
     return (
@@ -2205,7 +2217,6 @@ function AppContent() {
               </nav>
               <div data-skin-slot="mobile-scroll" className="min-h-0 flex-1 overflow-y-auto">
                 <section id="mobile-queue">
-                  <TaskQueueHeading />
                   <TaskList />
                 </section>
                 <section
@@ -2220,15 +2231,7 @@ function AppContent() {
                   <LogsPanel />
                 </div>
               </div>
-              <div
-                className="grid transition-[grid-template-rows] duration-150 ease-out"
-                inert={!showAddTaskPanel}
-                style={{ gridTemplateRows: showAddTaskPanel ? '1fr' : '0fr' }}
-              >
-                <div className="overflow-hidden min-h-0">
-                  <AddTaskPanel />
-                </div>
-              </div>
+              {addTaskPanel}
 
               {/* 工具栏（任务列表下方） */}
               <Toolbar
@@ -2252,19 +2255,10 @@ function AppContent() {
                   minWidth: `min(${MIN_LEFT_PANEL_WIDTH}px, calc(100% - 244px), var(--skin-task-min-width, ${MIN_LEFT_PANEL_WIDTH}px))`,
                 }}
               >
-                <TaskQueueHeading />
                 <TaskList />
 
                 {/* 添加任务面板 - 使用 grid 动画实现平滑展开/折叠 */}
-                <div
-                  className="grid transition-[grid-template-rows] duration-150 ease-out"
-                  inert={!showAddTaskPanel}
-                  style={{ gridTemplateRows: showAddTaskPanel ? '1fr' : '0fr' }}
-                >
-                  <div className="overflow-hidden min-h-0">
-                    <AddTaskPanel />
-                  </div>
-                </div>
+                {addTaskPanel}
 
                 {/* 底部工具栏 */}
                 <Toolbar
@@ -2316,7 +2310,8 @@ function AppContent() {
                   <h2 className="inspector-heading">{t('workspace.inspector')}</h2>
                   {/* 连接设置和实时截图（可折叠）- 使用 grid 动画 */}
                   <div
-                    className="grid transition-[grid-template-rows] duration-150 ease-out"
+                    id="inspector-device-panels"
+                    className="grid shrink-0 transition-[grid-template-rows] duration-150 ease-out"
                     inert={!sidePanelExpanded}
                     style={{ gridTemplateRows: sidePanelExpanded ? '1fr' : '0fr' }}
                   >

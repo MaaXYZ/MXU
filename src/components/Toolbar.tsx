@@ -1,5 +1,5 @@
 import { getControllerDisplayOptions } from '@/utils/controllerDisplay';
-import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   CheckSquare,
@@ -12,7 +12,6 @@ import {
   Loader2,
 } from 'lucide-react';
 import { useAppStore } from '@/stores/appStore';
-import { isTaskCompatible } from '@/stores/helpers';
 import { maaService, controllerErrorMessage } from '@/services/maaService';
 import { preservesTaskRun } from '@/utils/taskErrors';
 import { ControllerConnectionSupersededError } from '@/utils/controllerErrors';
@@ -33,7 +32,9 @@ import {
   getPretaskItems,
   pretaskName,
   buildPretaskArgs,
+  isQueueTaskCompatible,
   resolveCompatTaskDef,
+  isQueueTaskVisible,
 } from '@/types/pretasks';
 import type { TaskConfig, ControllerConfig, GamescopeInstance } from '@/types/maa';
 import { normalizeAgentConfigs } from '@/types/interface';
@@ -228,7 +229,6 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
 
   const instance = getActiveInstance();
   const tasks = instance?.selectedTasks || [];
-  const anyExpanded = tasks.some((t) => t.expanded);
 
   // 获取当前语言的翻译
   const langKey = getInterfaceLangKey(language);
@@ -251,17 +251,20 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
   );
 
   // 全选状态仅考虑兼容当前控制器/资源的任务
-  const allEnabled = useMemo(() => {
-    if (tasks.length === 0) return false;
-    const compatibleTasks = tasks.filter((t) => {
-      const taskDef = resolveCompatTaskDef(projectInterface, t.taskName);
-      return isTaskCompatible(taskDef, currentControllerName, currentResourceName);
-    });
-    return compatibleTasks.length > 0 && compatibleTasks.every((t) => t.enabled);
-  }, [tasks, projectInterface, currentControllerName, currentResourceName]);
-
-  // 只要有启用的任务就可以运行（连接和资源加载会在 startTasksForInstance 中自动处理）
-  const canRun = tasks.some(isTaskSelectedForRun);
+  const visibleTasks = tasks.filter((task) =>
+    isQueueTaskVisible(projectInterface, task.taskName, currentControllerName, currentResourceName),
+  );
+  const anyExpanded = visibleTasks.some((task) => task.expanded);
+  const compatibleTasks = visibleTasks.filter((task) =>
+    isQueueTaskCompatible(
+      projectInterface,
+      task.taskName,
+      currentControllerName,
+      currentResourceName,
+    ),
+  );
+  const allEnabled = compatibleTasks.length > 0 && compatibleTasks.every((task) => task.enabled);
+  const canRun = compatibleTasks.some(isTaskSelectedForRun);
 
   const handleSelectAll = () => {
     if (!instance) return;
@@ -383,8 +386,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
 
       // 过滤掉不兼容当前控制器/资源的任务
       const compatibleTasks = tasksToRun.filter((t) => {
-        const taskDef = resolveCompatTaskDef(projectInterface, t.taskName);
-        return isTaskCompatible(taskDef, controllerName, resourceName);
+        return isQueueTaskCompatible(projectInterface, t.taskName, controllerName, resourceName);
       });
 
       // 如果有任务因不兼容被跳过，记录警告
@@ -1694,10 +1696,10 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
         {/* 全选/取消全选 */}
         <button
           onClick={handleSelectAll}
-          disabled={tasks.length === 0}
+          disabled={compatibleTasks.length === 0}
           className={clsx(
             'flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-sm transition-colors',
-            tasks.length === 0
+            compatibleTasks.length === 0
               ? 'text-text-muted cursor-not-allowed'
               : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary',
           )}
@@ -1712,10 +1714,10 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
         {/* 展开/折叠 */}
         <button
           onClick={handleCollapseAll}
-          disabled={tasks.length === 0}
+          disabled={visibleTasks.length === 0}
           className={clsx(
             'flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-sm transition-colors',
-            tasks.length === 0
+            visibleTasks.length === 0
               ? 'text-text-muted cursor-not-allowed'
               : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary',
           )}
@@ -1734,6 +1736,8 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
         {/* 添加任务 */}
         <button
           id="add-task-button"
+          aria-controls="add-task-panel"
+          aria-expanded={showAddPanel}
           data-skin-tone={showAddPanel ? 'accent' : undefined}
           onClick={onToggleAddPanel}
           className={clsx(

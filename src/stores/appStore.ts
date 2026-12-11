@@ -48,6 +48,7 @@ import {
   getPretaskItem,
   buildPretaskDef,
   resolveCompatTaskDef,
+  isQueueTaskVisible,
 } from '@/types/pretasks';
 import { decryptCdk, encryptCdk } from '@/utils/cdkCrypto';
 import {
@@ -1117,6 +1118,15 @@ export const useAppStore = create<AppState>()(
             return {
               ...i,
               selectedTasks: i.selectedTasks.map((t) => {
+                if (
+                  !isQueueTaskVisible(
+                    state.projectInterface,
+                    t.taskName,
+                    controllerName,
+                    resourceName,
+                  )
+                )
+                  return t;
                 if (!enabled) return { ...t, enabled: false, runOnce: false };
                 // 全选时不兼容的任务显式禁用
                 const taskDef = resolveCompatTaskDef(state.projectInterface, t.taskName);
@@ -1131,19 +1141,20 @@ export const useAppStore = create<AppState>()(
       }),
 
     collapseAllTasks: (instanceId, expanded) => {
-      get()
-        .instances.find((i) => i.id === instanceId)
-        ?.selectedTasks.forEach((t) => taskViewSync.markChanged(t.id));
-      set((state) => ({
-        instances: state.instances.map((i) =>
-          i.id === instanceId
-            ? {
-                ...i,
-                selectedTasks: i.selectedTasks.map((t) => ({ ...t, expanded })),
-              }
-            : i,
-        ),
-      }));
+      const state = get();
+      const instance = state.instances.find((item) => item.id === instanceId);
+      if (!instance) return;
+      const { controllerName, resourceName } = getCurrentControllerAndResource(state, instanceId);
+      const selectedTasks = instance.selectedTasks.map((task) => {
+        if (
+          task.expanded === expanded ||
+          !isQueueTaskVisible(state.projectInterface, task.taskName, controllerName, resourceName)
+        )
+          return task;
+        taskViewSync.markChanged(task.id);
+        return { ...task, expanded };
+      });
+      state.updateInstance(instanceId, { selectedTasks });
     },
 
     renameTask: (instanceId, taskId, newName) =>

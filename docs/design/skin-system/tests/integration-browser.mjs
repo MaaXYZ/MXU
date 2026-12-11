@@ -421,6 +421,91 @@ try {
     'changing skins and returning to default retain native control focus and the screenshot panel',
   );
 
+  const originalInstance = await page.evaluate(async () => {
+    const { useAppStore } = await import('/src/stores/appStore.ts');
+    const store = useAppStore.getState();
+    const instance = store.getActiveInstance();
+    const snapshot = { tasks: instance.selectedTasks, project: store.projectInterface };
+    useAppStore.setState({
+      projectInterface: {
+        ...store.projectInterface,
+        pretask: [{ name: 'windows-only', exec: 'fixture', controller: ['Windows'] }],
+      },
+    });
+    store.updateInstance(instance.id, {
+      selectedTasks: [
+        { ...instance.selectedTasks[0], enabled: false, runOnce: true },
+        {
+          ...instance.selectedTasks[1],
+          id: 'hidden',
+          taskName: '__MXU_PRETASK__windows-only',
+          enabled: true,
+          expanded: true,
+        },
+        {
+          ...instance.selectedTasks[2],
+          id: 'removed',
+          taskName: 'removed-from-project',
+          enabled: true,
+        },
+      ],
+    });
+    return snapshot;
+  });
+  await page.getByText('已选 1 / 1', { exact: true }).waitFor();
+  assert.equal(await slot('task-item').count(), 1);
+  await slot('toolbar').getByTitle('全部展开', { exact: true }).waitFor();
+  await page.evaluate(async (snapshot) => {
+    const { useAppStore } = await import('/src/stores/appStore.ts');
+    const store = useAppStore.getState();
+    const id = store.activeInstanceId;
+    store.collapseAllTasks(id, false);
+    store.selectAllTasks(id, false);
+    const hidden = useAppStore
+      .getState()
+      .getActiveInstance()
+      .selectedTasks.find((task) => task.id === 'hidden');
+    if (!hidden.enabled || !hidden.expanded) throw new Error('bulk actions changed hidden pretask');
+    useAppStore.setState({ projectInterface: snapshot.project });
+    store.updateInstance(id, { selectedTasks: snapshot.tasks });
+  }, originalInstance);
+  const dashboardButton = slot('tabs-tools').getByTitle('中控台视图');
+  await dashboardButton.click();
+  assert.equal(await slot('tab').locator('[aria-current="page"]').count(), 0);
+  assert.equal(await page.locator('[data-skin-slot="tab"].text-accent').count(), 0);
+  await dashboardButton.click();
+  await slot('tab').locator('[aria-current="page"]').waitFor();
+  checks.push(
+    'queue counts, bulk actions and dashboard navigation agree with visible and active controls',
+  );
+
+  for (const skinId of skins) {
+    await setAppearance(skinId, 'light');
+    const logHeader = slot('logs').locator('button[aria-controls="inspector-device-panels"]');
+    const devicePanels = page.locator('#inspector-device-panels');
+    await logHeader.scrollIntoViewIfNeeded();
+    const before = await devicePanels.boundingBox();
+    await logHeader.locator('.lucide-chevron-down').click();
+    await page.waitForFunction(
+      () => document.getElementById('inspector-device-panels').getBoundingClientRect().height < 1,
+    );
+    assert.equal(await logHeader.getAttribute('aria-expanded'), 'false');
+    await logHeader.focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(
+      (height) =>
+        Math.abs(
+          document.getElementById('inspector-device-panels').getBoundingClientRect().height -
+            height,
+        ) <= 1,
+      before.height,
+    );
+    assert.equal(await logHeader.getAttribute('aria-expanded'), 'true');
+  }
+  checks.push(
+    'the log header collapses and restores connection and screenshot panels in both skins',
+  );
+
   // An empty task list centers its import actions even when a pre-action appears above it.
   await slot('tab').filter({ hasText: '活动安排' }).click();
   const importButton = slot('empty-tasks').getByRole('button', {
@@ -693,28 +778,6 @@ try {
   });
   checks.push('keyboard Space/ArrowDown/Space moves the adjacent task');
 
-  for (const skinId of skins) {
-    await setAppearance(skinId, 'light');
-    const logHeader = slot('logs').locator('> [role="button"]');
-    const before = await slot('logs').boundingBox();
-    await logHeader.locator('.lucide-chevron-down').click();
-    await page.waitForFunction(
-      (top) =>
-        document.querySelector('[data-skin-slot="logs"]').getBoundingClientRect().top < top - 40,
-      before.y,
-    );
-    await logHeader.press('Enter');
-    await page.waitForFunction(
-      (top) =>
-        Math.abs(
-          document.querySelector('[data-skin-slot="logs"]').getBoundingClientRect().top - top,
-        ) <= 1,
-      before.y,
-    );
-  }
-  checks.push(
-    'the log header collapses and restores connection and screenshot panels in both skins',
-  );
   // Controlled backend cache fixture: these are host facts, never inferred from decoration.
   await page.evaluate(async () => {
     const { useAppStore } = await import('/src/stores/appStore.ts');
@@ -730,6 +793,23 @@ try {
       },
     });
   });
+  const statusRow = slot('task-item').first();
+  const statusMark = statusRow.locator('.task-status-mark');
+  const rowDisclosure = statusRow.locator('button[aria-controls]');
+  const wasExpanded = await rowDisclosure.getAttribute('aria-expanded');
+  const markerBefore = await statusMark.boundingBox();
+  await rowDisclosure.press('Enter');
+  assert.notEqual(await rowDisclosure.getAttribute('aria-expanded'), wasExpanded);
+  const statusHead = await statusRow.locator('[data-skin-slot="task-item-head"]').boundingBox();
+  const markerAfter = await statusMark.boundingBox();
+  assert.equal(markerAfter.height, markerBefore.height);
+  assert(
+    markerAfter.y >= statusHead.y &&
+      markerAfter.y + markerAfter.height <= statusHead.y + statusHead.height,
+  );
+  await rowDisclosure.press('Enter');
+  checks.push('a task status mark stays alongside its title across disclosure states');
+
   const taskFacts = await page.evaluate(async () =>
     JSON.stringify(
       (await import('/src/stores/appStore.ts')).useAppStore.getState().instanceTaskRunStatus,
@@ -748,6 +828,10 @@ try {
         .map((animation) => animation.animationName),
     );
   const assertStopped = async () => {
+    // Let the Web Animations timeline commit the reduced-duration CSS transitions.
+    await page.evaluate(
+      () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+    );
     assert.deepEqual(await decorationAnimations(), []);
     assert(
       await companion.locator('video').evaluateAll((clips) => clips.every((clip) => clip.paused)),
@@ -906,6 +990,30 @@ try {
       } else {
         assert(actual.tabs.bottom <= actual.workspace.top + 1);
       }
+      const inspector = await page.evaluate(() => {
+        const element = (name) => document.querySelector(`[data-skin-slot="${name}"]`);
+        const rect = (el) => el.getBoundingClientRect();
+        const chevrons = ['connection', 'screenshot', 'logs'].flatMap((name) => {
+          const icon = element(name).querySelector('.inspector-disclosure svg');
+          return icon ? [rect(icon).left + rect(icon).width / 2] : [];
+        });
+        return {
+          offset: Math.max(...chevrons) - Math.min(...chevrons),
+          logBorder: getComputedStyle(element('logs')).borderBottomWidth,
+          dangling: [...document.querySelectorAll('[aria-controls]')]
+            .filter(
+              (el) =>
+                el.checkVisibility() && !document.getElementById(el.getAttribute('aria-controls')),
+            )
+            .map((el) => el.getAttribute('aria-controls')),
+        };
+      });
+      assert(
+        inspector.offset <= 1,
+        `${skinId} ${width}: inspector disclosure columns separated by ${inspector.offset}px`,
+      );
+      assert.notEqual(inspector.logBorder, '0px');
+      assert.deepEqual(inspector.dangling, []);
       if (width >= 768) {
         assert(actual.sidebar.right <= width + 1, `${skinId} ${width}: sidebar clips`);
       }
@@ -914,8 +1022,8 @@ try {
       for (const control of [
         slot('start-button'),
         ...(skinId === 'gugugaga' ? [] : [companion]),
-        slot('screenshot').locator('> [role="button"]'),
-        slot('connection').locator('> button').first(),
+        slot('screenshot').getByRole('button', { name: '实时截图', exact: true }),
+        slot('connection').getByRole('button', { name: '连接设置', exact: true }),
         page.locator('#add-task-button'),
       ]) {
         await assertHitTarget(control, `${skinId} ${width}x${height}: blocked control`);
@@ -1046,6 +1154,75 @@ try {
   );
   checks.push(
     'all five languages keep task actions inside the viewport in all character skins at 768px and 390px',
+  );
+  await page.evaluate(async () => {
+    const { useAppStore } = await import('/src/stores/appStore.ts');
+    const store = useAppStore.getState();
+    const instance = store.getActiveInstance();
+    const task = instance.selectedTasks[0];
+    const options = {
+      toggle: {
+        type: 'switch',
+        label: '带子选项的开关',
+        cases: [{ name: 'Yes', option: ['nested'] }, { name: 'No' }],
+      },
+      nested: { type: 'input', inputs: [{ name: 'value', default: '1' }] },
+      choose: {
+        type: 'select',
+        label: '选择任务资源',
+        cases: [{ name: '每日' }, { name: '活动' }],
+      },
+      checks: { type: 'checkbox', cases: [{ name: '第一个选项' }, { name: '第二个选项' }] },
+      text: { type: 'input', inputs: [{ name: 'long-input-name', default: 'sample' }] },
+      hotkey: { type: 'hotkey', hotkeys: [{ name: 'key', default: 'F1' }] },
+    };
+    const pi = store.projectInterface;
+    useAppStore.setState({
+      projectInterface: {
+        ...pi,
+        option: options,
+        task: pi.task.map((item) =>
+          item.name === task.taskName
+            ? { ...item, option: ['toggle', 'choose', 'checks', 'text', 'hotkey'] }
+            : item,
+        ),
+      },
+    });
+    store.updateInstance(instance.id, {
+      selectedTasks: [
+        { ...task, expanded: true, optionValues: { toggle: { type: 'switch', value: true } } },
+      ],
+    });
+  });
+  for (const width of [1340, 960, 390, 320]) {
+    await page.setViewportSize({ width, height: 850 });
+    const groups = page.locator('.task-options > [data-group-anchor]');
+    await groups.first().waitFor();
+    assert.equal(await groups.count(), 5);
+    const bounds = await groups.evaluateAll((elements) =>
+      elements.map((el) => {
+        const r = el.getBoundingClientRect();
+        return { left: r.left, right: r.right, overflow: el.scrollWidth - el.clientWidth };
+      }),
+    );
+    assert(
+      bounds.every(
+        (box) =>
+          box.left === bounds[0].left &&
+          box.right === bounds[0].right &&
+          box.overflow <= 1 &&
+          box.right <= width,
+      ),
+      `option alignment at ${width}px: ${JSON.stringify(bounds)}`,
+    );
+    const toggle = page.locator('[data-option-key="toggle"] button[aria-expanded]').first();
+    if ((await toggle.getAttribute('aria-expanded')) === 'false') await toggle.click();
+    const nested = page.locator('[data-option-key="nested"]').first();
+    await nested.waitFor();
+    assert((await nested.boundingBox()).x > bounds[0].left, 'nested fields retain an indent');
+  }
+  checks.push(
+    'switch, select, checkbox, input, hotkey and nested options align from 320px to 1340px',
   );
   assert.deepEqual(errors, [], 'no browser runtime errors');
   console.log(

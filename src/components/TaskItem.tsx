@@ -1,5 +1,5 @@
 import { PiIcon } from './PiContent';
-import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
+import { useId, useState, useCallback, useMemo, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
@@ -266,7 +266,7 @@ function OptionListRenderer({
   };
 
   return (
-    <div className="space-y-3">
+    <div className="task-options">
       {groups.map((group, index) => {
         const anchorKey = group.type === 'switchGrid' ? `__grid_${index}` : group.optionKey;
         const anchorDef =
@@ -536,6 +536,7 @@ function useGroupNav(
 }
 
 export function TaskItem({ instanceId, task }: TaskItemProps) {
+  const detailId = useId();
   const { t } = useTranslation();
   const [isEditing, setIsEditing] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
@@ -560,6 +561,8 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
     showOptionPreview,
     instanceTaskRunStatus,
     instances,
+    selectedController,
+    selectedResource,
     findMaaTaskIdBySelectedTaskId,
     basePath,
     interfaceTranslations,
@@ -589,8 +592,12 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
 
   // 检查任务是否与当前控制器/资源兼容
   // 未选择时，使用第一个控制器/资源作为默认值判断兼容性
-  const currentControllerName = instance?.controllerName || projectInterface?.controller[0]?.name;
-  const currentResourceName = instance?.resourceName || projectInterface?.resource[0]?.name;
+  const currentControllerName =
+    selectedController[instanceId] ||
+    instance?.controllerName ||
+    projectInterface?.controller[0]?.name;
+  const currentResourceName =
+    selectedResource[instanceId] || instance?.resourceName || projectInterface?.resource[0]?.name;
   const langKey = getInterfaceLangKey(language);
 
   const isControllerIncompatible = useMemo(() => {
@@ -1146,17 +1153,6 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
         isAnimating && 'animate-task-slide-in',
       )}
     >
-      {/* 任务状态指示器（左侧竖条） */}
-      {taskRunStatus !== 'idle' && (
-        <div
-          className={clsx(
-            'absolute left-0 top-0 bottom-0 w-1.5 transition-colors z-20',
-            getStatusIndicatorClass(),
-          )}
-          title={t(`taskItem.status.${taskRunStatus}`)}
-        />
-      )}
-
       {/* 吸顶块：标题行 +（展开时）面包屑与分段条，保证滚动时始终能定位 */}
       <div
         data-task-sticky
@@ -1168,7 +1164,17 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
             : 'rounded-[inherit]',
         )}
       >
-        <div data-skin-slot="task-item-head" className="flex items-center gap-2 p-3">
+        <div data-skin-slot="task-item-head" className="relative flex items-center gap-2 p-3">
+          {/* 任务状态指示器 */}
+          {taskRunStatus !== 'idle' && (
+            <div
+              role="img"
+              aria-label={t(`taskItem.status.${taskRunStatus}`)}
+              className={clsx('task-status-mark', getStatusIndicatorClass())}
+              title={t(`taskItem.status.${taskRunStatus}`)}
+            />
+          )}
+
           {/* 拖拽手柄 */}
           <div
             {...attributes}
@@ -1321,14 +1327,23 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
                       </div>
                     )}
                     {/* 展开/折叠箭头 */}
-                    <div className="flex shrink-0 items-center justify-end pl-2 ml-auto">
+                    <button
+                      type="button"
+                      aria-controls={detailId}
+                      aria-expanded={task.expanded}
+                      aria-label={[
+                        displayName,
+                        t(task.expanded ? 'taskItem.collapse' : 'taskItem.expand'),
+                      ].join(' ')}
+                      className="flex shrink-0 items-center justify-end min-h-7 pl-2 ml-auto"
+                    >
                       <ChevronRight
                         className={clsx(
                           'w-4 h-4 text-text-secondary transition-transform duration-150 ease-out',
                           task.expanded && 'rotate-90',
                         )}
                       />
-                    </div>
+                    </button>
                   </div>
                 )}
               </>
@@ -1361,13 +1376,15 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
       {canExpand && (
         <div
           className="grid transition-[grid-template-rows] duration-150 ease-out"
+          id={detailId}
+          inert={!task.expanded}
           style={{ gridTemplateRows: task.expanded ? '1fr' : '0fr' }}
         >
           <div className={clsx('min-h-0', task.expanded ? 'overflow-visible' : 'overflow-hidden')}>
-            <div ref={panelRef} className="bg-bg-tertiary p-3 rounded-b-lg">
+            <div ref={panelRef} className="task-details bg-bg-tertiary">
               {/* 任务描述 */}
               {hasDescription && (
-                <div className={hasOptions || isIncompatible ? 'mb-5' : ''}>
+                <div className={hasOptions || isIncompatible ? 'mb-3' : ''}>
                   <DescriptionContent
                     html={resolvedDescription.html}
                     loading={resolvedDescription.loading}
