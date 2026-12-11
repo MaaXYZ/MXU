@@ -210,6 +210,10 @@ export interface Win32Config {
 export interface MacOSConfig {
   title_regex?: string;
   screencap?: string;
+  /**
+   * GlobalEvent 或 PostToPid 沿用 MacOS 控制器的版本要求。
+   * 仅 Gesture 需要 MaaFramework v6.1.0-beta.2 或更新版本。
+   */
   input?: string;
 }
 

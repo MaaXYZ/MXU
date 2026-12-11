@@ -190,6 +190,7 @@ export const MacOSInputMethod = {
   None: 0n,
   GlobalEvent: 1n,
   PostToPid: 1n << 1n,
+  Gesture: 1n << 2n,
 } as const;
 
 /** macOS 截图方法名称映射 */
@@ -201,6 +202,7 @@ export const MacOSScreencapMethodNames: Record<string, bigint> = {
 export const MacOSInputMethodNames: Record<string, bigint> = {
   GlobalEvent: MacOSInputMethod.GlobalEvent,
   PostToPid: MacOSInputMethod.PostToPid,
+  Gesture: MacOSInputMethod.Gesture,
 };
 
 /** 解析 Win32 截图方法名称，支持单个字符串或字符串数组（数组时按位或合并） */
