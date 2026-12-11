@@ -192,18 +192,10 @@ export function AppearanceSection({
                   <i />
                 </span>
                 <span className="skin-choice-preview__tabs">
+                  {id === 'gugugaga' && <img src={SKIN_THUMBNAILS[id]} alt="" draggable={false} />}
                   <i />
                   <i />
                 </span>
-                {id === 'gugugaga' && (
-                  <span className="skin-choice-preview__hero">
-                    <span>
-                      <i />
-                      <i />
-                    </span>
-                    <img src={SKIN_THUMBNAILS[id]} alt="" draggable={false} />
-                  </span>
-                )}
                 <span className="skin-choice-preview__workspace">
                   <span className="skin-choice-preview__tasks">
                     <span className="skin-choice-preview__row" />

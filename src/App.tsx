@@ -204,9 +204,7 @@ function AppContent() {
 
   const { t } = useTranslation();
   const isMobile = useIsMobile();
-  const wide = useMediaQuery('(min-width: 1200px)');
-  const defaultSkin = useAppStore((state) => state.skinId === 'default');
-  const useInstanceRail = wide && defaultSkin;
+  const useInstanceRail = useMediaQuery('(min-width: 1200px)');
   const workspaceRef = useRef<HTMLDivElement>(null);
 
   // 启用 MAA 回调日志监听

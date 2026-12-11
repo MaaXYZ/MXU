@@ -16,6 +16,7 @@ const server = await createServer({
 let browser;
 const checks = [];
 const skins = ['deepseek', 'naiwa'];
+const characterSkins = [...skins, 'gugugaga'];
 const sampleTasks = [
   { name: 'StartUp', label: '开始唤醒', description: '启动应用并进入主界面。' },
   { name: 'Award', label: '领取奖励', description: '收取每日登录与邮件奖励。' },
@@ -305,9 +306,15 @@ try {
         }),
       );
     });
-  const assertSameLayout = (standard, actual, context) => {
+  const assertSameLayout = (standard, actual, context, skinId) => {
     assert.deepEqual(Object.keys(actual), Object.keys(standard), context);
     for (const [name, box] of Object.entries(standard)) {
+      if (skinId === 'gugugaga' && name === 'start-button') {
+        // The penguin gets the trailing space in a wide toolbar.
+        const action = actual[name];
+        assert(action.left >= actual.toolbar.left && action.right <= actual.toolbar.right, context);
+        continue;
+      }
       for (const edge of ['left', 'top', 'right', 'bottom']) {
         const difference = Math.abs(actual[name][edge] - box[edge]);
         // Allow one host panel gutter for the stickers' borders and insets.
@@ -392,7 +399,7 @@ try {
   // Skin switching also retains focus and the component instance holding the captured frame.
   await slot('task-item').first().getByRole('checkbox').first().focus();
   const handle = await slot('screenshot').elementHandle();
-  for (const skinId of [...skins, 'gugugaga', 'default']) {
+  for (const skinId of [...characterSkins, 'default']) {
     await setAppearance(skinId, 'dark');
     if (skinId === 'gugugaga' || skinId === 'default') {
       assert.equal(await companion.count(), 0);
@@ -453,6 +460,23 @@ try {
   await slot('tab').filter({ hasText: '日常任务' }).click();
   checks.push('empty and pre-action-only lists keep the import control centered and clickable');
 
+  await setAppearance('gugugaga', 'light');
+  const emptyLogs = slot('empty-logs');
+  assert.equal(await emptyLogs.count(), 0, 'populated logs have no sitting penguin');
+  await slot('tab').filter({ hasText: '活动安排' }).click();
+  await emptyLogs.waitFor();
+  assert.match(
+    await emptyLogs.evaluate((el) => getComputedStyle(el, '::after').backgroundImage),
+    /gugugaga-sit/,
+  );
+  await slot('logs').getByRole('tab', { name: '历史记录' }).click();
+  await emptyLogs.waitFor({ state: 'detached' });
+  await slot('logs').getByRole('tab', { name: '运行日志' }).click();
+  await slot('tab').filter({ hasText: '日常任务' }).click();
+  checks.push(
+    'the penguin decorates only empty live logs and leaves history and log entries clear',
+  );
+
   // Feed an image through the WebUI screenshot API and verify empty-state art goes away.
   const setConnected = (connected) =>
     page.evaluate(async (value) => {
@@ -482,7 +506,7 @@ try {
     'a frame from the WebUI screenshot endpoint replaces the empty-state artwork on both skins',
   );
 
-  // Exercise the horizontal tab hit-testing, not just its CSS orientation.
+  // Drag between actual tab centers on both navigation axes.
   await setAppearance('deepseek', 'light');
   const instanceOrder = await page.evaluate(async () =>
     (await import('/src/stores/appStore.ts')).useAppStore
@@ -493,32 +517,41 @@ try {
     async () => (await import('/src/stores/appStore.ts')).useAppStore.getState().activeInstanceId,
   );
   const tabs = page.locator('[data-skin-slot="tab"]');
-  const drag = await tabs.first().locator('.drag-handle').boundingBox();
-  const targetTab = await tabs.nth(1).boundingBox();
-  assert(drag && targetTab);
-  await page.mouse.move(drag.x + drag.width / 2, drag.y + drag.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(targetTab.x + targetTab.width / 2, targetTab.y + targetTab.height / 2, {
-    steps: 8,
-  });
-  await page.mouse.up();
-  const reorderedIds = [instanceOrder[1], instanceOrder[0], ...instanceOrder.slice(2)];
-  await page.waitForFunction(async (expected) => {
-    const { useAppStore } = await import('/src/stores/appStore.ts');
-    return (
-      JSON.stringify(useAppStore.getState().instances.map((instance) => instance.id)) ===
-      JSON.stringify(expected)
-    );
-  }, reorderedIds);
-  await page.evaluate(
-    async ({ id }) => {
+  for (const [width, orientation] of [
+    [1000, 'horizontal'],
+    [1280, 'vertical'],
+  ]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.locator(`[data-skin-slot="tabs"][data-orientation="${orientation}"]`).waitFor();
+    const drag = await tabs.first().locator('.drag-handle').boundingBox();
+    const targetTab = await tabs.nth(1).boundingBox();
+    assert(drag && targetTab);
+    await page.mouse.move(drag.x + drag.width / 2, drag.y + drag.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(targetTab.x + targetTab.width / 2, targetTab.y + targetTab.height / 2, {
+      steps: 8,
+    });
+    await page.mouse.up();
+    const reorderedIds = [instanceOrder[1], instanceOrder[0], ...instanceOrder.slice(2)];
+    await page.waitForFunction(async (expected) => {
       const { useAppStore } = await import('/src/stores/appStore.ts');
-      useAppStore.getState().reorderInstances(1, 0);
-      useAppStore.getState().setActiveInstance(id);
-    },
-    { id: activeBeforeReorder },
+      return (
+        JSON.stringify(useAppStore.getState().instances.map((instance) => instance.id)) ===
+        JSON.stringify(expected)
+      );
+    }, reorderedIds);
+    await page.evaluate(
+      async ({ id }) => {
+        const { useAppStore } = await import('/src/stores/appStore.ts');
+        useAppStore.getState().reorderInstances(1, 0);
+        useAppStore.getState().setActiveInstance(id);
+      },
+      { id: activeBeforeReorder },
+    );
+  }
+  checks.push(
+    'horizontal and vertical navigation reorder instances using their actual hit regions',
   );
-  checks.push('horizontal instance navigation reorders tabs using their actual hit regions');
 
   // Native task controls keep operating in both decorated layouts.
   for (const skinId of skins) {
@@ -664,13 +697,13 @@ try {
     await setAppearance(skinId, 'light');
     const logHeader = slot('logs').locator('> [role="button"]');
     const before = await slot('logs').boundingBox();
-    await logHeader.click({ position: { x: 15, y: 12 } });
+    await logHeader.locator('.lucide-chevron-down').click();
     await page.waitForFunction(
       (top) =>
         document.querySelector('[data-skin-slot="logs"]').getBoundingClientRect().top < top - 40,
       before.y,
     );
-    await logHeader.click({ position: { x: 15, y: 12 } });
+    await logHeader.press('Enter');
     await page.waitForFunction(
       (top) =>
         Math.abs(
@@ -833,6 +866,8 @@ try {
   };
   for (const [width, height] of [
     [1280, 900],
+    [1200, 900],
+    [1199, 900],
     [850, 525],
     [800, 900],
     [775, 900],
@@ -840,14 +875,37 @@ try {
     [680, 420],
     [566, 350],
     [390, 844],
+    [320, 640],
   ]) {
     await page.setViewportSize({ width, height });
     await setAppearance('default', 'dark');
     const normal = await layout();
-    for (const skinId of skins) {
+    for (const skinId of characterSkins) {
       await setAppearance(skinId, 'dark');
       const actual = await layout();
-      assertSameLayout(normal, actual, `${skinId} ${width}x${height}`);
+      const orientation = width >= 1200 ? 'vertical' : 'horizontal';
+      assert.equal(await slot('tabs').getAttribute('data-orientation'), orientation);
+      assertSameLayout(normal, actual, `${skinId} ${width}x${height}`, skinId);
+      if (skinId === 'gugugaga' && (width === 1280 || width === 850)) {
+        const stickerVisible = await slot('start-button').evaluate(
+          (el) => getComputedStyle(el, '::after').display !== 'none',
+        );
+        assert.equal(
+          stickerVisible,
+          width === 1280,
+          'the penguin yields its place in a narrow toolbar',
+        );
+      }
+      if (orientation === 'vertical') {
+        assert(actual.tabs.right <= actual['task-panel'].left + 1);
+        const newTab = await slot('tabs-new').boundingBox();
+        assert(
+          newTab.width >= actual.tab.right - actual.tab.left - 1,
+          'rail action fits its label',
+        );
+      } else {
+        assert(actual.tabs.bottom <= actual.workspace.top + 1);
+      }
       if (width >= 768) {
         assert(actual.sidebar.right <= width + 1, `${skinId} ${width}: sidebar clips`);
       }
@@ -855,7 +913,7 @@ try {
       assert.equal(await slot('mobile-scroll').count(), width < 768 ? 1 : 0);
       for (const control of [
         slot('start-button'),
-        companion,
+        ...(skinId === 'gugugaga' ? [] : [companion]),
         slot('screenshot').locator('> [role="button"]'),
         slot('connection').locator('> button').first(),
         page.locator('#add-task-button'),
@@ -909,11 +967,12 @@ try {
   await page.mouse.click(2, 2);
   await updatePopover.waitFor({ state: 'detached' });
   for (const [width, height] of [
+    [1280, 900],
     [850, 525],
     [390, 844],
   ]) {
     await page.setViewportSize({ width, height });
-    for (const skinId of skins) {
+    for (const skinId of characterSkins) {
       await setAppearance(skinId, 'light');
       for (const [title, slot] of [
         ['发现新版本', 'update-popover'],
@@ -946,7 +1005,7 @@ try {
     useAppStore.setState(previous);
   }, priorPopoverState);
   checks.push(
-    'native update and recently-closed popovers open, fit and dismiss from both skins at 850x525 and 390x844 without downloading or reopening',
+    'native update and recently-closed popovers open, fit and dismiss from all character skins on wide, compact and mobile layouts without downloading or reopening',
   );
 
   for (const language of ['zh-CN', 'zh-TW', 'en-US', 'ja-JP', 'ko-KR']) {
@@ -960,7 +1019,7 @@ try {
       [390, 844],
     ]) {
       await page.setViewportSize({ width, height });
-      for (const skinId of skins) {
+      for (const skinId of characterSkins) {
         await setAppearance(skinId, 'light');
         await page.evaluate(
           () =>
@@ -986,7 +1045,7 @@ try {
     (await import('/src/stores/appStore.ts')).useAppStore.getState().setLanguage('zh-CN'),
   );
   checks.push(
-    'all five languages keep task actions inside the viewport in both skins at 768px and 390px',
+    'all five languages keep task actions inside the viewport in all character skins at 768px and 390px',
   );
   assert.deepEqual(errors, [], 'no browser runtime errors');
   console.log(
