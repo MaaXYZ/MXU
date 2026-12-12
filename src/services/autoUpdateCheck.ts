@@ -5,6 +5,7 @@ import type { CheckAndDownloadOptions } from './updateService';
 type AutoUpdateCheckState = Pick<
   AppState,
   | 'projectInterface'
+  | 'autoUpdateEnabled'
   | 'updateCheckLoading'
   | 'setUpdateCheckLoading'
   | 'downloadStatus'
@@ -37,7 +38,7 @@ export async function runAutoUpdateCheck(
   if (!resourceId || !currentVersion || isCancelled?.()) return;
 
   const state = getState();
-  if (state.updateCheckLoading || isUpdateBusy(state)) return;
+  if (!state.autoUpdateEnabled || state.updateCheckLoading || isUpdateBusy(state)) return;
   state.setUpdateCheckLoading(true);
   const { mirrorChyanSettings, proxySettings } = state;
 
@@ -58,6 +59,7 @@ export async function runAutoUpdateCheck(
     // 比较实际参数，避免其他客户端同步等价配置时误丢弃结果。
     if (
       isCancelled?.() ||
+      !current.autoUpdateEnabled ||
       isUpdateBusy(current) ||
       current.projectInterface?.mirrorchyan_rid !== resourceId ||
       current.projectInterface.version !== currentVersion ||

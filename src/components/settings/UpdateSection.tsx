@@ -35,6 +35,7 @@ import { resolveI18nText } from '@/services/contentResolver';
 import { getInterfaceLangKey } from '@/i18n';
 import { loggers } from '@/utils/logger';
 import { SwitchButton, TimeInput } from '../FormControls';
+import { ConfirmDialog } from '../ConfirmDialog';
 import { DesktopOnlyWrapper } from '@/components/ui/DesktopOnlyWrapper';
 import { ReleaseNotes, DownloadProgressBar } from '../UpdateInfoCard';
 
@@ -48,6 +49,8 @@ export function UpdateSection() {
     mirrorChyanSettings,
     setMirrorChyanCdk,
     setMirrorChyanChannel,
+    autoUpdateEnabled,
+    setAutoUpdateEnabled,
     scheduledUpdateCheckEnabled,
     scheduledUpdateCheckTime,
     setScheduledUpdateCheckEnabled,
@@ -70,6 +73,7 @@ export function UpdateSection() {
     setShowInstallConfirmModal,
   } = useAppStore();
 
+  const [confirmDisableAutoUpdate, setConfirmDisableAutoUpdate] = useState(false);
   const [showCdk, setShowCdk] = useState(false);
   const cdkInputRef = useRef<HTMLInputElement>(null);
   const [proxyInput, setProxyInput] = useState(proxySettings?.url || '');
@@ -192,6 +196,7 @@ export function UpdateSection() {
     async (newCdk: string) => {
       const previousCdk = mirrorChyanSettings.cdk;
       setMirrorChyanCdk(newCdk);
+      if (!useAppStore.getState().autoUpdateEnabled) return;
 
       const isEnteringCdk = !previousCdk && newCdk.trim().length > 0;
 
@@ -243,7 +248,7 @@ export function UpdateSection() {
             projectName: projectInterface!.name,
           });
 
-          if (result) {
+          if (result && useAppStore.getState().autoUpdateEnabled) {
             setUpdateInfo(result);
             if (result.hasUpdate && result.downloadUrl && result.downloadSource === 'mirrorchyan') {
               addDebugLog(`已切换到 Mirror酱 下载: ${result.versionName}`);
@@ -398,7 +403,7 @@ export function UpdateSection() {
         setUpdateInfo(result);
         if (result.hasUpdate) {
           addDebugLog(`发现新版本: ${result.versionName}`);
-          if (result.downloadUrl) {
+          if (result.downloadUrl && useAppStore.getState().autoUpdateEnabled) {
             addDebugLog(
               `下载来源: ${result.downloadSource === 'github' ? 'GitHub' : 'Mirror酱 CDN'}`,
             );
@@ -474,8 +479,34 @@ export function UpdateSection() {
               </div>
             </div>
 
-            {/* 定时检查更新 */}
+            {/* 自动更新 */}
             <div className="pt-4 border-t border-border space-y-3">
+              <label className="flex items-center justify-between gap-3 cursor-pointer">
+                <span className="flex items-center gap-3 font-medium text-text-primary">
+                  <RefreshCw className="w-5 h-5 text-accent" />
+                  {t('settings.autoUpdate')}
+                </span>
+                <SwitchButton
+                  value={autoUpdateEnabled}
+                  onChange={(enabled) => {
+                    if (enabled) setAutoUpdateEnabled(true);
+                    else setConfirmDisableAutoUpdate(true);
+                  }}
+                />
+              </label>
+              <ConfirmDialog
+                open={confirmDisableAutoUpdate}
+                title={t('settings.disableAutoUpdateTitle')}
+                message={t('settings.disableAutoUpdateWarning')}
+                confirmText={t('settings.disableAutoUpdateConfirm')}
+                cancelText={t('common.cancel')}
+                destructive
+                onConfirm={() => {
+                  setAutoUpdateEnabled(false);
+                  setConfirmDisableAutoUpdate(false);
+                }}
+                onCancel={() => setConfirmDisableAutoUpdate(false)}
+              />
               <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-3">
                   <Clock className="w-5 h-5 text-accent" />
@@ -484,11 +515,12 @@ export function UpdateSection() {
                   </span>
                 </div>
                 <SwitchButton
-                  value={scheduledUpdateCheckEnabled}
+                  disabled={!autoUpdateEnabled}
+                  value={autoUpdateEnabled && scheduledUpdateCheckEnabled}
                   onChange={setScheduledUpdateCheckEnabled}
                 />
               </div>
-              {scheduledUpdateCheckEnabled && (
+              {autoUpdateEnabled && scheduledUpdateCheckEnabled && (
                 <label className="flex items-center justify-between gap-3">
                   <span className="text-sm text-text-secondary">
                     {t('settings.scheduledUpdateCheckTime')}
@@ -745,28 +777,20 @@ export function UpdateSection() {
                     )}
 
                     {/* 下载进度 */}
-                    {updateInfo.downloadUrl && downloadStatus !== 'idle' && (
+                    {updateInfo.downloadUrl && (
                       <DownloadProgressBar
                         downloadStatus={downloadStatus}
                         downloadProgress={downloadProgress}
                         fileSize={updateInfo.fileSize}
                         downloadSource={updateInfo.downloadSource}
                         onInstallClick={handleInstallNow}
-                        onRetryClick={() => {
+                        onDownloadClick={() => {
                           resetDownloadState();
                           startDownload();
                         }}
                         progressBgClass="bg-bg-secondary"
                         onSlowDownloadHintClick={handleScrollToCdkInput}
                       />
-                    )}
-
-                    {/* 等待下载 */}
-                    {updateInfo.downloadUrl && downloadStatus === 'idle' && (
-                      <div className="flex items-center gap-2 text-xs text-text-muted">
-                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                        <span>{t('mirrorChyan.preparingDownload')}</span>
-                      </div>
                     )}
                   </div>
                 )}

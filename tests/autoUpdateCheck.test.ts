@@ -22,6 +22,7 @@ function createCheck() {
   };
   let state: CheckState = {
     projectInterface: project,
+    autoUpdateEnabled: true,
     updateCheckLoading: false,
     setUpdateCheckLoading: (loading) => {
       state = { ...state, updateCheckLoading: loading };
@@ -86,6 +87,20 @@ test('overlapping startup and scheduled checks share one request and cannot over
   assert.equal(check.state.updateCheckLoading, false);
 });
 
+test('disabling automatic updates skips checks until re-enabled', async () => {
+  const check = createCheck();
+  check.setState({ autoUpdateEnabled: false });
+  await runAutoUpdateCheck(check.project, check.dependencies);
+  assert.equal(check.requests.length, 0);
+  assert.equal(check.state.updateCheckLoading, false);
+
+  check.setState({ autoUpdateEnabled: true });
+  const request = runAutoUpdateCheck(check.project, check.dependencies);
+  check.resolve(update);
+  await request;
+  assert.deepEqual(check.results, [update]);
+});
+
 test('an active manual check keeps ownership of the shared loading state', async () => {
   const check = createCheck();
   check.setState({ updateCheckLoading: true });
@@ -128,6 +143,7 @@ test('failed and empty responses release the loading state for the next check', 
 
 test('startup and scheduled responses are discarded when their update parameters change', async () => {
   const changes: Partial<CheckState>[] = [
+    { autoUpdateEnabled: false },
     { mirrorChyanSettings: { cdk: 'new-cdk', channel: 'stable' } },
     { mirrorChyanSettings: { cdk: '', channel: 'beta' } },
     { mirrorChyanSettings: { cdk: '', channel: 'stable', githubPat: 'new-pat' } },

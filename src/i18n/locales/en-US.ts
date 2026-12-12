@@ -77,6 +77,11 @@ export default {
     appearance: 'Appearance',
     hotkeys: 'Hotkeys',
     general: 'General',
+    autoUpdate: 'Automatic Updates',
+    disableAutoUpdateTitle: 'Turn off automatic updates?',
+    disableAutoUpdateWarning:
+      'Startup and scheduled checks will stop. Updates will no longer download or install automatically. Check manually from time to time to avoid missing important fixes.',
+    disableAutoUpdateConfirm: 'Turn Off',
     scheduledUpdateCheck: 'Scheduled Update Checks',
     scheduledUpdateCheckTime: 'Daily Check Time (Local Time)',
     taskSettings: 'Task Settings',
@@ -858,7 +863,6 @@ export default {
     noDownloadUrl: 'No download URL available. Please fill in CDK or check network environment',
     openFolder: 'Open Folder',
     retry: 'Retry',
-    preparingDownload: 'Preparing download...',
     downloadFromGitHub: 'Download from GitHub',
     downloadFromMirrorChyan: 'Download via MirrorChyan CDN',
     // Update installation

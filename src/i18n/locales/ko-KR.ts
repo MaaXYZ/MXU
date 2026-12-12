@@ -72,6 +72,11 @@ export default {
     appearance: '외관',
     hotkeys: '단축키',
     general: '일반',
+    autoUpdate: '자동 업데이트',
+    disableAutoUpdateTitle: '자동 업데이트를 끄시겠습니까?',
+    disableAutoUpdateWarning:
+      '시작 시 및 예약된 업데이트 확인이 중지되며 업데이트가 자동으로 다운로드되거나 설치되지 않습니다. 중요한 수정 사항을 놓치지 않도록 정기적으로 직접 업데이트를 확인하세요.',
+    disableAutoUpdateConfirm: '끄기',
     scheduledUpdateCheck: '예약 업데이트 확인',
     scheduledUpdateCheckTime: '매일 확인 시간 (현지 시간)',
     taskSettings: '작업 설정',
@@ -838,7 +843,6 @@ export default {
     noDownloadUrl: '다운로드 URL이 없습니다. CDK를 입력하거나 네트워크 환경을 확인하세요',
     openFolder: '폴더 열기',
     retry: '재시도',
-    preparingDownload: '다운로드 준비 중...',
     downloadFromGitHub: 'GitHub에서 다운로드',
     downloadFromMirrorChyan: 'Mirror짱 CDN에서 다운로드',
     // 업데이트 설치

@@ -71,6 +71,11 @@ export default {
     appearance: '外觀',
     hotkeys: '快捷鍵',
     general: '一般',
+    autoUpdate: '自動更新',
+    disableAutoUpdateTitle: '關閉自動更新？',
+    disableAutoUpdateWarning:
+      '關閉後，程式將不再於啟動時或指定時間檢查更新，也不會自動下載或安裝更新。為避免錯過重要修正，請定期手動檢查更新。',
+    disableAutoUpdateConfirm: '確認關閉',
     scheduledUpdateCheck: '定時檢查更新',
     scheduledUpdateCheckTime: '每日檢查時間（本地時間）',
     taskSettings: '任務設定',
@@ -805,7 +810,6 @@ export default {
     noDownloadUrl: '無可用下載連結，請填寫 CDK 或檢查網路環境',
     openFolder: '開啟目錄',
     retry: '重試',
-    preparingDownload: '準備下載...',
     downloadFromGitHub: '透過 海外渠道（GitHub）下載',
     downloadFromMirrorChyan: '透過 Mirror酱 CDN 下載',
     // 更新安裝

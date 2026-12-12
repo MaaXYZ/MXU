@@ -301,7 +301,7 @@ function AppContent() {
       onboardingCompleted: state.onboardingCompleted,
       backgroundImage: state.backgroundImage,
       backgroundOpacity: state.backgroundOpacity,
-      scheduledUpdateCheckEnabled: state.scheduledUpdateCheckEnabled,
+      scheduledUpdateCheckEnabled: state.autoUpdateEnabled && state.scheduledUpdateCheckEnabled,
       scheduledUpdateCheckTime: state.scheduledUpdateCheckTime,
     })),
   );
@@ -467,6 +467,7 @@ function AppContent() {
   // 尝试自动安装更新（无任务运行中时触发）
   const tryAutoInstallUpdate = useCallback(() => {
     const state = useAppStore.getState();
+    if (!state.autoUpdateEnabled) return;
     if (state.downloadStatus !== 'completed') return;
     if (state.installStatus !== 'idle') return;
     if (state.autoInstallPending) return;
@@ -1162,9 +1163,9 @@ function AppContent() {
 
       // 检查是否有待安装的更新（上次下载完成但未安装）
       // 调试版本跳过待安装更新检测
-      if (!isDebugVersion(result.interface.version)) {
+      if (useAppStore.getState().autoUpdateEnabled && !isDebugVersion(result.interface.version)) {
         const pendingUpdate = await getPendingUpdateInfo(result.interface.version);
-        if (pendingUpdate) {
+        if (pendingUpdate && useAppStore.getState().autoUpdateEnabled) {
           log.info('检测到待安装更新:', pendingUpdate.versionName);
           // 恢复更新状态
           setUpdateInfo({

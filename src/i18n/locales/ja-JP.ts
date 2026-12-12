@@ -73,6 +73,11 @@ export default {
     appearance: '外観',
     hotkeys: 'ショートカットキー',
     general: '一般',
+    autoUpdate: '自動更新',
+    disableAutoUpdateTitle: '自動更新をオフにしますか？',
+    disableAutoUpdateWarning:
+      '起動時と定時の更新確認が停止し、更新の自動ダウンロードと自動インストールも行われなくなります。重要な修正を見逃さないよう、定期的に手動で更新を確認してください。',
+    disableAutoUpdateConfirm: 'オフにする',
     scheduledUpdateCheck: '更新の定時確認',
     scheduledUpdateCheckTime: '毎日の確認時刻（現地時間）',
     taskSettings: 'タスク設定',
@@ -857,7 +862,6 @@ export default {
       'ダウンロード URL がありません。CDK を入力するか、ネットワーク環境を確認してください',
     openFolder: 'フォルダを開く',
     retry: '再試行',
-    preparingDownload: 'ダウンロードを準備中...',
     downloadFromGitHub: 'GitHub からダウンロード',
     downloadFromMirrorChyan: 'Mirror醤 CDN からダウンロード',
     // アップデートインストール

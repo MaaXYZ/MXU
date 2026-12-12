@@ -1637,6 +1637,7 @@ export const useAppStore = create<AppState>()(
         confirmBeforeDelete: config.settings.confirmBeforeDelete ?? false,
         maxLogsPerInstance: config.settings.maxLogsPerInstance ?? DEFAULT_MAX_LOGS_PER_INSTANCE,
         autoClearLogsOnLaunch: config.settings.autoClearLogsOnLaunch ?? false,
+        autoUpdateEnabled: config.settings.autoUpdateEnabled !== false,
         scheduledUpdateCheckEnabled: config.settings.scheduledUpdateCheckEnabled === true,
         scheduledUpdateCheckTime: normalizeScheduledUpdateCheckTime(
           config.settings.scheduledUpdateCheckTime,
@@ -2226,7 +2227,9 @@ export const useAppStore = create<AppState>()(
         mirrorChyanSettings: { ...state.mirrorChyanSettings, channel },
       })),
 
-    // 定时检查更新
+    // 自动更新
+    autoUpdateEnabled: true,
+    setAutoUpdateEnabled: (enabled) => set({ autoUpdateEnabled: enabled }),
     scheduledUpdateCheckEnabled: false,
     scheduledUpdateCheckTime: defaultScheduledUpdateCheckTime,
     setScheduledUpdateCheckEnabled: (enabled) => set({ scheduledUpdateCheckEnabled: enabled }),
@@ -2734,6 +2737,7 @@ function generateConfig(): MxuConfig {
           confirmBeforeDelete: state.confirmBeforeDelete,
           maxLogsPerInstance: state.maxLogsPerInstance,
           autoClearLogsOnLaunch: state.autoClearLogsOnLaunch,
+          autoUpdateEnabled: state.autoUpdateEnabled,
           scheduledUpdateCheckEnabled: state.scheduledUpdateCheckEnabled,
           scheduledUpdateCheckTime: state.scheduledUpdateCheckTime,
           helpImproveSoftware: state.helpImproveSoftware,
@@ -2834,6 +2838,7 @@ useAppStore.subscribe(
     autoClearLogsOnLaunch: state.autoClearLogsOnLaunch,
     helpImproveSoftware: state.helpImproveSoftware,
     mirrorChyanSettings: state.mirrorChyanSettings,
+    autoUpdateEnabled: state.autoUpdateEnabled,
     scheduledUpdateCheckEnabled: state.scheduledUpdateCheckEnabled,
     scheduledUpdateCheckTime: state.scheduledUpdateCheckTime,
     proxySettings: state.proxySettings,

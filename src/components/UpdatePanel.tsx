@@ -1,14 +1,6 @@
 import { useEffect, useRef, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import {
-  X,
-  Download,
-  ChevronRight,
-  Maximize2,
-  AlertCircle,
-  RefreshCw,
-  AlertTriangle,
-} from 'lucide-react';
+import { X, Download, ChevronRight, Maximize2, AlertCircle, AlertTriangle } from 'lucide-react';
 import { useAppStore, type DownloadProgress } from '@/stores/appStore';
 import { simpleMarkdownToHtml } from '@/services/contentResolver';
 import {
@@ -112,8 +104,6 @@ export function UpdatePanel({ onClose, anchorRef }: UpdatePanelProps) {
     setDownloadProgress,
     setDownloadSavePath,
   ]);
-
-  // 自动下载已由 App.tsx 在检查更新后立即触发，此处不再重复处理
 
   // 打开更新详情/安装弹窗
   const handleOpenModal = useCallback(() => {
@@ -349,27 +339,19 @@ export function UpdatePanel({ onClose, anchorRef }: UpdatePanelProps) {
           )}
 
           {/* 下载进度 */}
-          {updateInfo.downloadUrl && downloadStatus !== 'idle' && (
+          {updateInfo.downloadUrl && (
             <DownloadProgressBar
               downloadStatus={downloadStatus}
               downloadProgress={downloadProgress}
               fileSize={updateInfo.fileSize}
               downloadSource={updateInfo.downloadSource}
               onInstallClick={handleInstallNow}
-              onRetryClick={() => {
+              onDownloadClick={() => {
                 resetDownloadState();
                 startDownload();
               }}
               onSlowDownloadHintClick={handleOpenUpdateSettings}
             />
-          )}
-
-          {/* 等待下载（有链接但未开始） */}
-          {updateInfo.downloadUrl && downloadStatus === 'idle' && (
-            <div className="flex items-center gap-2 text-xs text-text-muted">
-              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-              <span>{t('mirrorChyan.preparingDownload')}</span>
-            </div>
           )}
         </div>
       </div>
