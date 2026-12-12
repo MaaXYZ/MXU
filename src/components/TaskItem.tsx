@@ -1,9 +1,11 @@
+import { preferredScrollBehavior } from '@/utils/scroll';
 import { PiIcon } from './PiContent';
 import { useId, useState, useCallback, useMemo, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import {
+  CornerLeftUp,
   GripVertical,
   ChevronRight,
   X,
@@ -286,7 +288,9 @@ function OptionListRenderer({
           <div
             key={anchorKey}
             data-group-anchor={anchorKey}
-            data-group-label={anchorLabel || anchorKey}
+            data-group-label={
+              anchorLabel || (group.type === 'switchGrid' ? group.optionKeys[0] : anchorKey)
+            }
           >
             {group.type === 'switchGrid' ? (
               <SwitchGrid
@@ -333,206 +337,107 @@ function OptionListRenderer({
   }
 }
 
-/** 分组导航：为面包屑与分段条提供「当前组 / 各组权重」 */
-interface GroupNav {
-  labels: string[];
-  activeIndex: number;
-  subLabel: string;
-  nestedGroupCount: number;
-  jumpTo: (index: number) => void;
-}
-
+/** 只在选项滚到吸顶标题下方时显示当前位置。未吸顶的其他任务不参与定位。 */
 function useGroupNav(
   panelRef: React.RefObject<HTMLDivElement | null>,
   cardRef: React.RefObject<HTMLDivElement | null>,
   enabled: boolean,
-  resolveKeyLabel: (key: string) => string,
-): GroupNav {
-  const layoutRef = useRef<{ anchors: HTMLElement[]; key: string; stickyHeight: number }>({
-    anchors: [],
-    key: '',
-    stickyHeight: 0,
-  });
-  const [labels, setLabels] = useState<string[]>([]);
-  const [nestedGroupCount, setNestedGroupCount] = useState(0);
-  const [active, setActive] = useState<{ index: number; sub: string }>({ index: 0, sub: '' });
-
-  // 布局测量：只在展开状态/尺寸变化时跑，且结果没变就不 setState
-  const measureLayout = useCallback(() => {
-    const panel = panelRef.current;
-    if (!panel) {
-      if (layoutRef.current.key !== '') {
-        layoutRef.current = { anchors: [], key: '', stickyHeight: 0 };
-        setLabels([]);
-        setNestedGroupCount(0);
-      }
-      return;
-    }
-    const anchors = Array.from(panel.querySelectorAll<HTMLElement>('[data-group-anchor]'));
-    const nextLabels = anchors.map((a) => a.dataset.groupLabel ?? '');
-    const nextNested = anchors.filter(
-      (a) => a.querySelector('[data-option-depth="1"]') !== null,
-    ).length;
-    // 吸顶块高度缓存下来，滚动时不再重复读取
-    const stickyHeight =
-      cardRef.current?.querySelector<HTMLElement>('[data-task-sticky]')?.getBoundingClientRect()
-        .height ?? 0;
-    const key = `${nextLabels.join('\u0001')}#${nextNested}#${Math.round(stickyHeight)}`;
-    // 标签/嵌套数/吸顶高度相同，但 DOM 节点被替换（重排、重挂载）时也必须刷新，
-    // 否则观察器会继续盯着已脱离文档的旧锚点
-    const prevAnchors = layoutRef.current.anchors;
-    const anchorReplaced = anchors.length !== prevAnchors.length || anchors[0] !== prevAnchors[0];
-    if (!anchorReplaced && key === layoutRef.current.key) return;
-    layoutRef.current = { anchors, key, stickyHeight };
-    setLabels(nextLabels);
-    setNestedGroupCount(nextNested);
-  }, [panelRef, cardRef]);
-
-  // 子组名只在「当前分组变化」时算一次，不在滚动帧里算
-  const resolveSubLabel = useCallback(
-    (index: number) => {
-      const panel = panelRef.current;
-      const scroller = panel?.closest('[data-skin-slot="task-list"]');
-      if (!panel || !scroller) return '';
-      const anchors = panel.querySelectorAll<HTMLElement>('[data-group-anchor]');
-      const nested = anchors[index]?.querySelectorAll<HTMLElement>('[data-option-depth="1"]');
-      if (!nested) return '';
-      const scrollerTop = scroller.getBoundingClientRect().top;
-      const threshold = layoutRef.current.stickyHeight + 4;
-      let sub = '';
-      for (const node of nested) {
-        if (node.getBoundingClientRect().top - scrollerTop > threshold) break;
-        const key = node.dataset.optionKey;
-        if (key) sub = resolveKeyLabel(key);
-      }
-      return sub;
-    },
-    [panelRef, resolveKeyLabel],
-  );
+) {
+  const [active, setActive] = useState<{
+    anchor: HTMLElement;
+    label: string;
+    subKey?: string;
+  } | null>(null);
 
   useEffect(() => {
-    if (!enabled) return;
     const panel = panelRef.current;
-    const card = cardRef.current;
-    if (!panel || !card) return;
-    const scroller = panel.closest('[data-skin-slot="task-list"]') as HTMLElement | null;
-    if (!scroller) return;
+    const sticky = cardRef.current?.querySelector<HTMLElement>('[data-task-sticky]');
+    const scroller = panel?.closest<HTMLElement>('[data-skin-slot="task-list"]');
+    if (!enabled || !panel || !sticky || !scroller) {
+      setActive(null);
+      return;
+    }
 
-    let observer: IntersectionObserver | null = null;
-    let bottomObserver: IntersectionObserver | null = null;
-    let resizeObserver: ResizeObserver | null = null;
-    let debounceTimer = 0;
-    let lastSignature = '';
-
-    const applyActive = (index: number) => {
-      setActive((prev) => {
-        if (prev.index === index) return prev;
-        // 换组时才读一次 DOM 求子组名
-        const sub = resolveSubLabel(index);
-        return { index, sub };
-      });
-    };
-
-    // 用 IntersectionObserver 代替 scroll + rAF + getBoundingClientRect：
-    // 滚动时主线程完全不跑测量代码，判定由浏览器合成阶段完成。
+    let observer: IntersectionObserver | undefined;
+    let frame = 0;
     const attach = () => {
-      measureLayout();
-      const anchors = layoutRef.current.anchors;
-      if (!anchors.length) return;
-
-      const stickyHeight = Math.round(layoutRef.current.stickyHeight);
-      const viewHeight = scroller.clientHeight;
-      // 签名覆盖所有会改变相交带的输入：锚点集合、吸顶高度、滚动视口高度；
-      // 锚点身份的变化由 measureLayout 负责刷新 anchors，这里只需感知结果
-      const signature = `${anchors.map((a) => a.dataset.groupAnchor ?? '').join(',')}|${stickyHeight}|${viewHeight}`;
-      if (signature === lastSignature) return;
-      lastSignature = signature;
-
       observer?.disconnect();
-      bottomObserver?.disconnect();
-      // 目标带：吸顶头下沿起、高 1px 的一条横线
-      const top = stickyHeight + 2;
+      observer = undefined;
+      const anchors = Array.from(panel.querySelectorAll<HTMLElement>('[data-group-anchor]'));
+      const nested = anchors.map((a) => a.querySelectorAll<HTMLElement>('[data-option-depth="1"]'));
+      const top = Math.round(sticky.getBoundingClientRect().height) + 2;
+      if (nested.filter((group) => group.length).length < 2 || scroller.clientHeight <= top) {
+        setActive(null);
+        return;
+      }
+
+      // 在吸顶标题下方观察 1px 横线。分组和子项会分别进出，且不一定在同一批回调中。
+      const current = new Set<HTMLElement>();
       observer = new IntersectionObserver(
-        (entries) => {
+        (entries, source) => {
+          if (source !== observer) return;
           for (const entry of entries) {
-            if (!entry.isIntersecting) continue;
-            const index = anchors.indexOf(entry.target as HTMLElement);
-            if (index >= 0) applyActive(index);
+            const el = entry.target as HTMLElement;
+            if (entry.isIntersecting) current.add(el);
+            else current.delete(el);
           }
+          const targets = Array.from(current).reverse();
+          const anchor = targets.find((el) => el.hasAttribute('data-group-anchor'));
+          const label = anchor?.dataset.groupLabel;
+          if (!anchor || !label) {
+            setActive(null);
+            return;
+          }
+          const subKey = targets.find((el) => el !== anchor && anchor.contains(el))?.dataset
+            .optionKey;
+          setActive({ anchor, label, subKey });
         },
         {
           root: scroller,
-          rootMargin: `-${top}px 0px -${Math.max(1, viewHeight - top - 1)}px 0px`,
+          rootMargin: `-${top}px 0px -${scroller.clientHeight - top - 1}px 0px`,
         },
       );
       for (const anchor of anchors) observer.observe(anchor);
-
-      // 最后一个分组可能短到滚不到顶部相交带（滚到底了它也没越过顶线），
-      // 因此单独盯一个贴在面板末尾的哨兵：它进入视口底部区域即判定为"到底"。
-      const sentinel = panel.querySelector('[data-group-sentinel]');
-      if (sentinel) {
-        bottomObserver = new IntersectionObserver(
-          (entries) => {
-            for (const entry of entries) {
-              if (entry.isIntersecting) applyActive(anchors.length - 1);
-            }
-          },
-          {
-            root: scroller,
-            rootMargin: `-${Math.max(0, viewHeight - 40)}px 0px 0px 0px`,
-          },
-        );
-        bottomObserver.observe(sentinel);
-      }
+      for (const group of nested) for (const child of group) observer.observe(child);
     };
 
-    attach();
-    applyActive(0);
-
-    // 展开/折叠动画期间面板每帧都在变尺寸，防抖后再重算，避开动画帧
-    const scheduleAttach = () => {
-      window.clearTimeout(debounceTimer);
-      debounceTimer = window.setTimeout(attach, 150);
+    // 选项值变化可能等高替换子树，单靠尺寸观察无法更新锚点。
+    const schedule = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(attach);
     };
-    resizeObserver = new ResizeObserver(scheduleAttach);
-    resizeObserver.observe(panel);
-    // 滚动容器自身高度变化（窗口缩放/侧栏折叠）也要重建相交带
-    resizeObserver.observe(scroller);
-
+    const resize = new ResizeObserver(schedule);
+    resize.observe(scroller);
+    resize.observe(sticky);
+    const changes = new MutationObserver(schedule);
+    changes.observe(panel, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['data-group-label', 'data-option-key'],
+    });
     return () => {
-      window.clearTimeout(debounceTimer);
+      cancelAnimationFrame(frame);
+      changes.disconnect();
+      resize.disconnect();
       observer?.disconnect();
-      bottomObserver?.disconnect();
-      resizeObserver?.disconnect();
+      observer = undefined;
     };
-  }, [enabled, measureLayout, resolveSubLabel, panelRef]);
+  }, [enabled, panelRef, cardRef]);
 
-  const jumpTo = useCallback(
-    (index: number) => {
-      const panel = panelRef.current;
-      const scroller = panel?.closest('[data-skin-slot="task-list"]');
-      if (!panel || !scroller) return;
-      const target = panel.querySelectorAll<HTMLElement>('[data-group-anchor]')[index];
-      if (!target) return;
-      const sticky = cardRef.current?.querySelector<HTMLElement>('[data-task-sticky]');
-      const offset = (sticky?.getBoundingClientRect().height ?? 0) + 6;
-      const top =
-        target.getBoundingClientRect().top -
-        scroller.getBoundingClientRect().top +
-        scroller.scrollTop -
-        offset;
-      scroller.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
-    },
-    [panelRef, cardRef],
-  );
-
-  return {
-    labels,
-    activeIndex: active.index,
-    subLabel: active.sub,
-    nestedGroupCount,
-    jumpTo,
+  if (!enabled || !active) return null;
+  const jumpTo = () => {
+    const scroller = panelRef.current?.closest('[data-skin-slot="task-list"]');
+    const sticky = cardRef.current?.querySelector('[data-task-sticky]');
+    if (!scroller || !sticky || !active.anchor.isConnected) return;
+    const top =
+      scroller.scrollTop +
+      active.anchor.getBoundingClientRect().top -
+      scroller.getBoundingClientRect().top -
+      sticky.getBoundingClientRect().height;
+    scroller.scrollTo({ top: Math.max(0, top), behavior: preferredScrollBehavior() });
   };
+  return { label: active.label, subKey: active.subKey, jumpTo };
 }
 
 export function TaskItem({ instanceId, task }: TaskItemProps) {
@@ -797,7 +702,7 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
     },
     [projectInterface?.option, resolveI18nText, langKey, t],
   );
-  // 至少存在 2 个「带子选项的顶层分组」时，面包屑与分段条才有意义；
+  // 至少存在 2 个「带子选项的顶层分组」时，面包屑才有意义；
   // 只有 1 个分组或者全是平铺叶子项时收起这套导航，避免噪音。
   const hasNestedGroups = useMemo(() => {
     const keys = taskDef?.option ?? [];
@@ -813,8 +718,8 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
   }, [taskDef?.option, projectInterface?.option]);
 
   const navEnabled = canExpand && Boolean(task.expanded) && hasNestedGroups;
-  const nav = useGroupNav(panelRef, cardRef, navEnabled, resolveKeyLabel);
-  const navVisible = navEnabled && nav.nestedGroupCount >= 2;
+  const nav = useGroupNav(panelRef, cardRef, navEnabled);
+  const subLabel = nav?.subKey && resolveKeyLabel(nav.subKey);
 
   // 生成选项预览信息（最多显示3个）
   const optionPreviews = useMemo(() => {
@@ -1153,7 +1058,7 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
         isAnimating && 'animate-task-slide-in',
       )}
     >
-      {/* 吸顶块：标题行 +（展开时）面包屑与分段条，保证滚动时始终能定位 */}
+      {/* 吸顶块：标题行 +（展开时）面包屑，保证滚动时始终能定位 */}
       <div
         data-task-sticky
         className={clsx(
@@ -1273,7 +1178,7 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
                 {canExpand && (
                   <div
                     onClick={() => toggleTaskExpanded(instanceId, task.id)}
-                    className="flex-1 min-w-0 flex items-center self-stretch min-h-[28px] cursor-pointer"
+                    className="flex-1 min-w-6 flex items-center self-stretch min-h-[28px] cursor-pointer"
                     title={task.expanded ? t('taskItem.collapse') : t('taskItem.expand')}
                   >
                     {/* 选项预览标签 - 未展开时显示：不兼容时显示警告，否则显示选项预览 */}
@@ -1301,30 +1206,26 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
                       </div>
                     )}
                     {/* 展开时：面包屑占住标题与箭头之间的空位（不再单独占一行） */}
-                    {task.expanded && navVisible && (
-                      <div
-                        className="ml-2 flex min-w-0 flex-1 items-center gap-1 text-[11px] text-text-muted"
-                        // 面包屑在「点击展开/折叠」区域内，点它不应该顺手把任务折叠掉
-                        onClick={(event) => event.stopPropagation()}
+                    {nav && (
+                      <button
+                        type="button"
+                        className="task-group-jump ml-2 inline-flex min-w-0 overflow-hidden items-center gap-1 rounded px-1.5 min-h-6 text-xs text-text-secondary hover:bg-bg-hover hover:text-text-primary"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          nav.jumpTo();
+                        }}
+                        aria-label={t('taskItem.jumpToGroup', { name: nav.label })}
+                        title={t('taskItem.jumpToGroup', { name: nav.label })}
                       >
-                        <button
-                          type="button"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            nav.jumpTo(nav.activeIndex);
-                          }}
-                          className="max-w-[50%] truncate text-accent-light hover:underline"
-                          title={nav.labels[nav.activeIndex]}
-                        >
-                          {nav.labels[nav.activeIndex]}
-                        </button>
-                        {nav.subLabel && (
+                        <CornerLeftUp aria-hidden="true" className="size-3 shrink-0" />
+                        <span className="truncate">{nav.label}</span>
+                        {subLabel && (
                           <>
-                            <span className="shrink-0 text-border-strong">›</span>
-                            <span className="min-w-0 truncate">{nav.subLabel}</span>
+                            <ChevronRight aria-hidden="true" className="size-3 shrink-0" />
+                            <span className="truncate">{subLabel}</span>
                           </>
                         )}
-                      </div>
+                      </button>
                     )}
                     {/* 展开/折叠箭头 */}
                     <button
@@ -1350,7 +1251,7 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
             )}
           </div>
 
-          {/* 删除按钮 - hover 时显示，运行时隐藏 */}
+          {/* 删除按钮 - 悬停或聚焦时显示，运行时隐藏 */}
           {!isEditing && canDelete && (
             <button
               onClick={() => {
@@ -1361,7 +1262,7 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
                 setShowDeleteConfirm(true);
               }}
               className={clsx(
-                'p-1 rounded opacity-0 group-hover:opacity-100 transition-all',
+                'p-1 rounded row-action transition-all',
                 'text-text-muted hover:bg-error/10 hover:text-error',
               )}
               title={t('taskItem.remove')}
@@ -1420,8 +1321,6 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
                   currentResourceName={currentResourceName}
                 />
               )}
-              {/* 哨兵：供「滚到底时选中最后一个分组」判定，不参与布局 */}
-              {hasOptions && <div data-group-sentinel className="h-px w-full" aria-hidden="true" />}
             </div>
           </div>
         </div>

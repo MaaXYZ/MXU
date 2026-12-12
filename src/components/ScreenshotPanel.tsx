@@ -445,8 +445,8 @@ export function ScreenshotPanel() {
                   />
                   {/* 流模式指示器 */}
                   {isStreaming && (
-                    <div className="absolute top-2 right-2 flex items-center gap-1 px-1.5 py-0.5 bg-success/80 rounded text-white text-xs">
-                      <span className="w-1.5 h-1.5 bg-white rounded-full animate-pulse" />
+                    <div className="absolute top-2 right-2 flex items-center gap-1 px-1.5 py-0.5 bg-success rounded text-on-accent text-xs">
+                      <span className="w-1.5 h-1.5 bg-current rounded-full animate-pulse" />
                       LIVE
                     </div>
                   )}
@@ -493,8 +493,8 @@ export function ScreenshotPanel() {
                 </span>
                 {/* 流模式指示器 */}
                 {isStreaming && (
-                  <div className="flex items-center gap-1 px-2 py-0.5 bg-success/90 rounded text-white text-xs ml-2">
-                    <span className="w-1.5 h-1.5 bg-white rounded-full animate-pulse" />
+                  <div className="flex items-center gap-1 px-2 py-0.5 bg-success rounded text-on-accent text-xs ml-2">
+                    <span className="w-1.5 h-1.5 bg-current rounded-full animate-pulse" />
                     LIVE
                   </div>
                 )}

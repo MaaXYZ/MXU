@@ -245,6 +245,7 @@ export function LogsPanel() {
                   type="button"
                   id={`activity-tab-${tab}`}
                   role="tab"
+                  aria-label={tab === 'logs' ? t('logs.title') : t('logs.history.title')}
                   aria-controls="activity-content"
                   tabIndex={view === tab ? 0 : -1}
                   onKeyDown={(event) => {
@@ -272,7 +273,12 @@ export function LogsPanel() {
                       : 'text-text-secondary hover:text-text-primary',
                   )}
                 >
-                  {tab === 'logs' ? t('logs.title') : t('logs.history.title')}
+                  <span className="log-tab-label">
+                    {tab === 'logs' ? t('logs.title') : t('logs.history.title')}
+                  </span>
+                  <span className="log-tab-compact">
+                    {tab === 'logs' ? t('logs.compactTitle') : t('logs.compactHistory')}
+                  </span>
                 </button>
               ))}
             </span>

@@ -1788,14 +1788,14 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
           className={clsx(
             'flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-colors',
             isStopping
-              ? 'bg-warning text-white'
+              ? 'bg-warning text-black'
               : isStartStopRunning
-                ? 'bg-error hover:bg-error/90 text-white'
+                ? 'bg-error hover:bg-error/90 text-black'
                 : isStarting
-                  ? 'bg-success text-white'
+                  ? 'bg-success text-on-accent'
                   : isDisabled
                     ? 'bg-bg-active text-text-tertiary cursor-not-allowed'
-                    : 'bg-accent hover:bg-accent-hover text-white',
+                    : 'accent-action',
           )}
           title={getButtonTitle()}
         >

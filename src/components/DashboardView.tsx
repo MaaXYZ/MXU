@@ -666,8 +666,8 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
             <img src={screenshotUrl} alt="Screenshot" className="w-full h-full object-contain" />
             {/* 流状态指示器 */}
             {isStreaming && (
-              <div className="absolute top-2 right-2 flex items-center gap-1 px-1.5 py-0.5 bg-success/80 rounded text-white text-xs">
-                <span className="w-1.5 h-1.5 bg-white rounded-full animate-pulse" />
+              <div className="absolute top-2 right-2 flex items-center gap-1 px-1.5 py-0.5 bg-success rounded text-on-accent text-xs">
+                <span className="w-1.5 h-1.5 bg-current rounded-full animate-pulse" />
                 LIVE
               </div>
             )}
@@ -689,13 +689,13 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
             className={clsx(
               'absolute bottom-2 right-2 p-1.5 rounded-md transition-all',
               isStarting || isStopping
-                ? 'bg-yellow-500/80 text-white'
+                ? 'bg-warning text-black'
                 : isRunning
-                  ? 'bg-red-500/80 hover:bg-red-600/80 text-white'
+                  ? 'bg-error hover:bg-error/90 text-black'
                   : canRun
-                    ? 'bg-success/80 hover:bg-success text-white'
+                    ? 'accent-action'
                     : 'bg-black/30 text-white/50 cursor-not-allowed',
-              'opacity-0 group-hover:opacity-100',
+              'row-action',
             )}
             title={
               isStarting
@@ -765,11 +765,11 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
             className={clsx(
               'flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors flex-shrink-0',
               isRunning || taskStatus === 'Running'
-                ? 'bg-success text-white'
+                ? 'bg-success text-on-accent'
                 : taskStatus === 'Failed'
-                  ? 'bg-error text-white'
+                  ? 'bg-error text-black'
                   : taskStatus === 'Succeeded'
-                    ? 'bg-accent text-white'
+                    ? 'bg-accent text-on-accent'
                     : isConnected
                       ? 'bg-bg-tertiary text-text-secondary'
                       : 'bg-bg-active text-text-tertiary',
@@ -838,8 +838,8 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
                 <span className="text-sm font-medium text-text-primary">{instanceName}</span>
                 {/* 流模式指示器 */}
                 {isStreaming && (
-                  <div className="flex items-center gap-1 px-2 py-0.5 bg-success/90 rounded text-white text-xs ml-2">
-                    <span className="w-1.5 h-1.5 bg-white rounded-full animate-pulse" />
+                  <div className="flex items-center gap-1 px-2 py-0.5 bg-success rounded text-on-accent text-xs ml-2">
+                    <span className="w-1.5 h-1.5 bg-current rounded-full animate-pulse" />
                     LIVE
                   </div>
                 )}

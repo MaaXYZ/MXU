@@ -306,6 +306,31 @@ try {
         }),
       );
     });
+  const assertTextContrast = async (locator, surface) => {
+    const { ratio, context } = await locator.evaluate(async (el, selector) => {
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const luminance = (rgb) => {
+        const [r, g, b] = rgb.match(/[\d.]+/g).map((value) => {
+          const s = Number(value) / 255;
+          return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+        });
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      };
+      const a = luminance(getComputedStyle(el).color);
+      const b = luminance(getComputedStyle(selector ? el.closest(selector) : el).backgroundColor);
+      return {
+        ratio: (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05),
+        context: [
+          document.body.dataset.mxuSkin,
+          document.documentElement.className,
+          getComputedStyle(el).color,
+          getComputedStyle(selector ? el.closest(selector) : el).backgroundColor,
+          getComputedStyle(el).getPropertyValue('--color-accent'),
+        ].join(' '),
+      };
+    }, surface);
+    assert(ratio >= 4.5, `${locator} text contrast ${ratio.toFixed(2)}:1 ${context}`);
+  };
   const assertSameLayout = (standard, actual, context, skinId) => {
     assert.deepEqual(Object.keys(actual), Object.keys(standard), context);
     for (const [name, box] of Object.entries(standard)) {
@@ -504,6 +529,35 @@ try {
   }
   checks.push(
     'the log header collapses and restores connection and screenshot panels in both skins',
+  );
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const start = slot('start-button');
+  const log = page.locator('[data-log-type="success"]').first();
+  for (const skinId of ['default', ...characterSkins]) {
+    for (const theme of ['light', 'dark']) {
+      await setAppearance(skinId, theme);
+      for (const accent of ['pearl', 'deepsea', 'emerald']) {
+        await page.mouse.move(5, 5);
+        await page.evaluate(
+          async (name) =>
+            (await import('/src/stores/appStore.ts')).useAppStore.getState().setAccentColor(name),
+          accent,
+        );
+        await assertTextContrast(log, '[data-skin-slot="log-scroll"]');
+        await assertTextContrast(start);
+        await start.hover();
+        await assertTextContrast(start);
+      }
+    }
+  }
+  await page.mouse.move(5, 5);
+  await page.evaluate(async () =>
+    (await import('/src/stores/appStore.ts')).useAppStore.getState().setAccentColor('deepsea'),
+  );
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  checks.push(
+    'light, dark and green accent fills and log text meet 4.5:1 in every skin and appearance',
   );
 
   // An empty task list centers its import actions even when a pre-action appears above it.
@@ -752,12 +806,16 @@ try {
     'native pointer drag from the first task to the second swaps adjacent tasks without skipping an entry',
   );
 
+  // PointerSensor consumes all clicks (including keyboard-generated ones) for 50 ms after drop.
+  await page.waitForTimeout(55);
   const keyboardHandle = page
     .locator('[data-skin-slot="task-item"]')
     .first()
     .locator('[aria-roledescription="sortable"]');
   await keyboardHandle.focus();
   await page.keyboard.press('Space');
+  // KeyboardSensor attaches the document key listener on the next turn.
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0)));
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('Space');
   await page.waitForFunction(async (expected) => {
@@ -793,13 +851,24 @@ try {
       },
     });
   });
+  // dnd-kit restores keyboard focus on the frame after a drop.
+  await page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+  );
   const statusRow = slot('task-item').first();
   const statusMark = statusRow.locator('.task-status-mark');
   const rowDisclosure = statusRow.locator('button[aria-controls]');
   const wasExpanded = await rowDisclosure.getAttribute('aria-expanded');
   const markerBefore = await statusMark.boundingBox();
   await rowDisclosure.press('Enter');
-  assert.notEqual(await rowDisclosure.getAttribute('aria-expanded'), wasExpanded);
+  await page.waitForFunction(
+    (previous) =>
+      document
+        .querySelector('[data-skin-slot="task-item"] button[aria-controls]')
+        ?.getAttribute('aria-expanded') === String(previous !== 'true'),
+    wasExpanded,
+    { timeout: 3000 },
+  );
   const statusHead = await statusRow.locator('[data-skin-slot="task-item-head"]').boundingBox();
   const markerAfter = await statusMark.boundingBox();
   assert.equal(markerAfter.height, markerBefore.height);
@@ -1037,6 +1106,9 @@ try {
       assert(await addPanelOpen());
       await page.locator('#add-task-button').click();
       assert.equal(await addPanelOpen(), false);
+      await page.waitForFunction(
+        () => document.getElementById('add-task-panel').getBoundingClientRect().height < 1,
+      );
       if (output && width === 390) {
         await slot('connection').scrollIntoViewIfNeeded();
         await takeScreenshot(`main-${skinId}-mobile.png`);
@@ -1122,6 +1194,43 @@ try {
         (await import('/src/stores/appStore.ts')).useAppStore.getState().setLanguage(language),
       language,
     );
+    // A wide desktop can still have a narrow inspector. Test the panel, not the viewport.
+    await page.setViewportSize({ width: 1280, height: 900 });
+    for (const skinId of ['default', ...characterSkins]) {
+      await setAppearance(skinId, 'light');
+      for (const width of [240, 272, 288, 320, 360]) {
+        await page.evaluate(async (value) => {
+          (await import('/src/stores/appStore.ts')).useAppStore
+            .getState()
+            .setRightPanelWidth(value);
+        }, width);
+        const header = await slot('logs')
+          .locator('.inspector-header')
+          .evaluate((el) => {
+            const rect = (selector) => el.querySelector(selector).getBoundingClientRect();
+            const [first, second] = [...el.querySelectorAll('[role="tab"]')].map((tab) =>
+              tab.getBoundingClientRect(),
+            );
+            const actions = rect('.inspector-actions');
+            const decor = el.querySelector('.skin-decor--logs')?.getBoundingClientRect();
+            return {
+              sameRow: first.top === second.top && second.height <= 30,
+              fits:
+                second.right <= actions.left &&
+                (!decor?.width || (decor.left >= second.right && decor.right <= actions.left)),
+              width: el.closest('[data-skin-slot="sidebar"]').getBoundingClientRect().width,
+            };
+          });
+        assert.deepEqual(
+          header,
+          { sameRow: true, fits: true, width },
+          `${language} ${skinId} inspector ${width}`,
+        );
+      }
+    }
+    await page.evaluate(async () => {
+      (await import('/src/stores/appStore.ts')).useAppStore.getState().setRightPanelWidth(320);
+    });
     for (const [width, height] of [
       [768, 900],
       [390, 844],
@@ -1153,6 +1262,7 @@ try {
     (await import('/src/stores/appStore.ts')).useAppStore.getState().setLanguage('zh-CN'),
   );
   checks.push(
+    'log tabs and actions share one row in all five languages and four skins at inspector widths 240–360px',
     'all five languages keep task actions inside the viewport in all character skins at 768px and 390px',
   );
   await page.evaluate(async () => {
@@ -1166,6 +1276,12 @@ try {
         label: '带子选项的开关',
         cases: [{ name: 'Yes', option: ['nested'] }, { name: 'No' }],
       },
+      second: {
+        type: 'switch',
+        label: '记录结果',
+        cases: [{ name: 'Yes', option: ['detail'] }, { name: 'No' }],
+      },
+      detail: { type: 'input', inputs: [{ name: 'message', default: 'ok' }] },
       nested: { type: 'input', inputs: [{ name: 'value', default: '1' }] },
       choose: {
         type: 'select',
@@ -1183,14 +1299,22 @@ try {
         option: options,
         task: pi.task.map((item) =>
           item.name === task.taskName
-            ? { ...item, option: ['toggle', 'choose', 'checks', 'text', 'hotkey'] }
+            ? { ...item, option: ['toggle', 'choose', 'checks', 'text', 'hotkey', 'second'] }
             : item,
         ),
       },
     });
     store.updateInstance(instance.id, {
       selectedTasks: [
-        { ...task, expanded: true, optionValues: { toggle: { type: 'switch', value: true } } },
+        {
+          ...task,
+          expanded: true,
+          collapsedOptions: { toggle: false, second: false },
+          optionValues: {
+            toggle: { type: 'switch', value: true },
+            second: { type: 'switch', value: true },
+          },
+        },
       ],
     });
   });
@@ -1198,7 +1322,7 @@ try {
     await page.setViewportSize({ width, height: 850 });
     const groups = page.locator('.task-options > [data-group-anchor]');
     await groups.first().waitFor();
-    assert.equal(await groups.count(), 5);
+    assert.equal(await groups.count(), 6);
     const bounds = await groups.evaluateAll((elements) =>
       elements.map((el) => {
         const r = el.getBoundingClientRect();
@@ -1223,6 +1347,49 @@ try {
   }
   checks.push(
     'switch, select, checkbox, input, hotkey and nested options align from 320px to 1340px',
+  );
+  await page.setViewportSize({ width: 1280, height: 465 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const jump = page.locator('.task-group-jump');
+  const list = slot('task-list');
+  const group = page.locator('[data-group-anchor="toggle"]');
+  const remove = slot('task-item-head').getByTitle('移除任务');
+  await page.mouse.move(5, 5);
+  await remove.focus();
+  assert.equal(await remove.evaluate((button) => getComputedStyle(button).opacity), '1');
+  for (const skinId of ['default', ...characterSkins]) {
+    for (const theme of ['light', 'dark']) {
+      await setAppearance(skinId, theme);
+      await list.evaluate((el) => {
+        el.scrollTop = 0;
+      });
+      await jump.waitFor({ state: 'detached' });
+      await group.evaluate((el) => {
+        const list = el.closest('[data-skin-slot="task-list"]');
+        const header = document.querySelector('[data-task-sticky]');
+        list.scrollTop +=
+          el.getBoundingClientRect().top -
+          list.getBoundingClientRect().top -
+          header.getBoundingClientRect().height +
+          32;
+      });
+      await jump.waitFor({ timeout: 3000 });
+      assert.match(await jump.getAttribute('aria-label'), /带子选项的开关/);
+      await assertTextContrast(jump, '[data-task-sticky]');
+      await jump.focus();
+      await page.keyboard.press('Enter');
+      assert(
+        Math.abs(
+          (await group.boundingBox()).y -
+            (await slot('task-item-head').boundingBox()).y -
+            (await slot('task-item-head').boundingBox()).height,
+        ) < 3,
+        'jump returns to the group without collapsing',
+      );
+    }
+  }
+  checks.push(
+    'keyboard focus reveals row actions and the sticky jump follows only the current group',
   );
   assert.deepEqual(errors, [], 'no browser runtime errors');
   console.log(

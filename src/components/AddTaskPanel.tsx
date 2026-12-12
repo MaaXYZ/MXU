@@ -125,13 +125,13 @@ function TaskButton({
       >
         {/* 不兼容警告标记 */}
         {disabled && incompatibleReason && (
-          <span className="absolute -top-1.5 -right-1.5 flex items-center justify-center w-4 h-4 rounded-full bg-warning text-white">
+          <span className="absolute -top-1.5 -right-1.5 flex items-center justify-center w-4 h-4 rounded-full bg-warning text-black">
             <AlertCircle className="w-3 h-3" />
           </span>
         )}
         {/* 新增任务标记 - 仅在非禁用时显示 */}
         {isNew && !disabled && (
-          <span className="absolute -top-2 -right-2 flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-bold uppercase rounded-full bg-accent text-white animate-pulse-glow-accent">
+          <span className="absolute -top-2 -right-2 flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-bold uppercase rounded-full bg-accent text-on-accent animate-pulse-glow-accent">
             <Sparkles className="w-3 h-3" />
             new
           </span>

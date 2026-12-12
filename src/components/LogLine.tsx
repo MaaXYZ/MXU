@@ -45,7 +45,7 @@ export function LogLine({ type, timestamp, message, html, locale }: LogLineProps
       data-log-type={type}
       className={clsx('py-1.5 px-2 rounded-md flex items-start gap-3', getLogColor(type))}
     >
-      <span className="text-text-muted/90 w-[64px] flex-shrink-0 tabular-nums text-[11px] leading-4">
+      <span className="text-text-secondary w-[64px] flex-shrink-0 tabular-nums text-[11px] leading-4">
         {formatLogTime(timestamp, locale)}
       </span>
       {html ? (

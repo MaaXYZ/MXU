@@ -774,7 +774,7 @@ export function OptionEditor({
                 className={clsx(
                   'px-2 py-1.5 text-xs rounded border transition-colors min-w-0',
                   isChecked
-                    ? 'bg-accent text-white border-accent'
+                    ? 'bg-accent text-on-accent border-accent'
                     : 'bg-bg-primary text-text-secondary border-border hover:border-accent hover:text-accent',
                   isCaseDisabled && 'opacity-60 cursor-not-allowed',
                 )}
@@ -1730,7 +1730,7 @@ export function SwitchGrid({ instanceId, taskId, items, disabled = false }: Swit
               className={clsx(
                 'px-2 py-1.5 text-xs rounded border transition-colors truncate',
                 item.isChecked
-                  ? 'bg-accent text-white border-accent'
+                  ? 'bg-accent text-on-accent border-accent'
                   : 'bg-bg-primary text-text-secondary border-border hover:border-accent hover:text-accent',
                 itemDisabled && 'opacity-60 cursor-not-allowed',
               )}

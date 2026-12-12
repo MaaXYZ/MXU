@@ -305,6 +305,7 @@ export default {
 
   // 任务项
   taskItem: {
+    jumpToGroup: '返回“{{name}}”分组开头',
     options: '配置选项',
     noOptions: '无可配置选项',
     enabled: '已启用',
@@ -554,6 +555,8 @@ export default {
 
   // 日志/信息流
   logs: {
+    compactTitle: '日志',
+    compactHistory: '历史',
     title: '运行日志',
     clear: '清空',
     autoscroll: '自动滚动',

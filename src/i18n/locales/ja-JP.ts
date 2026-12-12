@@ -317,6 +317,7 @@ export default {
 
   // タスク項目
   taskItem: {
+    jumpToGroup: '「{{name}}」の先頭に戻る',
     options: 'オプション設定',
     noOptions: '設定可能なオプションはありません',
     enabled: '有効',
@@ -584,6 +585,8 @@ export default {
 
   // ログ
   logs: {
+    compactTitle: 'ログ',
+    compactHistory: '履歴',
     title: '実行ログ',
     clear: 'クリア',
     autoscroll: '自動スクロール',

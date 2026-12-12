@@ -301,6 +301,7 @@ export default {
 
   // 任務项
   taskItem: {
+    jumpToGroup: '回到「{{name}}」群組開頭',
     options: '設定選項',
     noOptions: '無可設定選項',
     enabled: '已啟用',
@@ -550,6 +551,8 @@ export default {
 
   // 日誌/資訊流
   logs: {
+    compactTitle: '日誌',
+    compactHistory: '歷史',
     title: '執行日誌',
     clear: '清空',
     autoscroll: '自動捲動',

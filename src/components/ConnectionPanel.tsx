@@ -1703,7 +1703,7 @@ export function ConnectionPanel() {
                         className={clsx(
                           'inline-flex items-center gap-1.5 px-2 py-0.5 text-xs rounded-md transition-colors',
                           currentControllerName === controller.name
-                            ? 'bg-accent text-white'
+                            ? 'bg-accent text-on-accent'
                             : 'bg-bg-tertiary text-text-secondary hover:bg-bg-hover',
                           (isConnecting || isSearching || isRunning) &&
                             'opacity-50 cursor-not-allowed',
@@ -1857,7 +1857,7 @@ export function ConnectionPanel() {
                         ? 'bg-success/20 border-success/50 cursor-not-allowed'
                         : isConnecting || !canConnect() || isRunning
                           ? 'bg-bg-tertiary border-border opacity-50 cursor-not-allowed'
-                          : 'bg-accent border-accent text-white hover:bg-accent-hover',
+                          : 'accent-action border-accent',
                   )}
                   title={t(
                     canCancelLocal

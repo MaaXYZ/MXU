@@ -309,6 +309,7 @@ export default {
 
   // 작업 항목
   taskItem: {
+    jumpToGroup: '{{name}} 그룹의 처음으로 이동',
     options: '옵션 설정',
     noOptions: '설정 가능한 옵션이 없습니다',
     enabled: '활성화됨',
@@ -570,6 +571,8 @@ export default {
 
   // 로그
   logs: {
+    compactTitle: '로그',
+    compactHistory: '기록',
     title: '실행 로그',
     clear: '지우기',
     autoscroll: '자동 스크롤',

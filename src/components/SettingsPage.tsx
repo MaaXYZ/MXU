@@ -1,3 +1,4 @@
+import { preferredScrollBehavior } from '@/utils/scroll';
 import { PiDescription } from './PiContent';
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -318,7 +319,7 @@ export function SettingsPage({ onClose }: SettingsPageProps) {
       const elementTop = element.offsetTop - container.offsetTop;
       container.scrollTo({
         top: elementTop - SECTION_SCROLL_OFFSET,
-        behavior: 'smooth',
+        behavior: preferredScrollBehavior(),
       });
     }
     setDrawerOpen(false);
