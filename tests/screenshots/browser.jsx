@@ -465,6 +465,49 @@ async function probeProjectConnections() {
       connections.at(-1).handle === 42 &&
       JSON.stringify(JSON.parse(submitted[0].pipeline_override)) === JSON.stringify([pipeline]),
   );
+
+  render(null);
+  const custom = { name: 'custom', type: 'Custom', custom: { library: 'fixture' } };
+  const other = { ...instance(custom), id: 'other' };
+  for (const result of ['Succeeded', 'Failed']) {
+    const pending = deferred();
+    let requested = false;
+    maaService.connectController = async () => {
+      requested = true;
+      await pending.promise;
+      const ctrl_id = result === 'Succeeded' ? 301 : 302;
+      callback(`Controller.Action.${result}`, { ctrl_id });
+      return ctrl_id;
+    };
+    useAppStore.setState({
+      activeInstanceId: custom.name,
+      instances: [instance(custom), other],
+      projectInterface: { ...useAppStore.getState().projectInterface, controller: [custom] },
+      selectedController: { custom: custom.name, other: custom.name },
+      instanceConnectionStatus: { custom: 'Disconnected', other: 'Disconnected' },
+      instanceResourceLoaded: {},
+    });
+    render(<ConnectionPanel />);
+    await settle();
+    button('controller.connect')?.click();
+    await waitFor(() => requested);
+    useAppStore.setState({ activeInstanceId: other.id });
+    await settle();
+    pending.resolve();
+    const expected = result === 'Succeeded' ? 'Connected' : 'Disconnected';
+    await waitFor(() => useAppStore.getState().instanceConnectionStatus.custom === expected);
+    await settle();
+    const connect = button('controller.connect');
+    check(
+      `late connection result (${result}) stays with the original instance`,
+      requested &&
+        useAppStore.getState().instanceConnectionStatus.custom === expected &&
+        connect &&
+        !connect.disabled &&
+        !document.body.textContent.includes(i18n.t('controller.connectionFailed')),
+    );
+    render(null);
+  }
 }
 
 async function probeDashboardQueue() {

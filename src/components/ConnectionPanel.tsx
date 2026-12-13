@@ -91,8 +91,8 @@ export function ConnectionPanel() {
 
   // 设备相关状态
   const [isSearching, setIsSearching] = useState(false);
-  const [isConnecting, setIsConnecting] = useState(false);
-  const [isConnected, setIsConnected] = useState(false);
+  const isConnecting = storedConnectionStatus === 'Connecting';
+  const isConnected = storedConnectionStatus === 'Connected';
   const [deviceError, setDeviceError] = useState<string | null>(null);
   const [selectedAdbDevice, setSelectedAdbDevice] = useState<AdbDevice | null>(null);
   const [selectedWindow, setSelectedWindow] = useState<Win32Window | null>(null);
@@ -268,15 +268,12 @@ export function ConnectionPanel() {
   // 当实例切换时，重置和恢复状态
   useEffect(() => {
     // 从 store 恢复连接状态
-    const isInstanceConnected = storedConnectionStatus === 'Connected';
     const isInstanceResourceLoaded = storedResourceLoaded;
 
-    setIsConnected(isInstanceConnected);
     setIsResourceLoaded(isInstanceResourceLoaded);
 
     // 重置临时状态
     setIsSearching(false);
-    setIsConnecting(false);
     setIsLoadingResource(false);
     setDeviceError(null);
     setResourceError(null);
@@ -319,24 +316,12 @@ export function ConnectionPanel() {
     }
 
     // 如果已连接但未展开，自动折叠
-    if (isInstanceConnected && isInstanceResourceLoaded) {
+    if (isConnected && isInstanceResourceLoaded) {
       setConnectionPanelExpanded(false);
     } else {
       setConnectionPanelExpanded(true);
     }
   }, [activeInstanceId]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // 监听 store 中连接状态变化（当 Toolbar 自动连接时同步状态）
-  useEffect(() => {
-    const isInstanceConnected = storedConnectionStatus === 'Connected';
-    // 只在状态从非连接变为已连接时更新，避免覆盖正在连接中的状态
-    if (isInstanceConnected && !isConnecting) {
-      setIsConnected(true);
-      setIsConnecting(false);
-    } else if (storedConnectionStatus === 'Disconnected' && !isConnecting) {
-      setIsConnected(false);
-    }
-  }, [storedConnectionStatus, isConnecting]);
 
   // 监听 store 中资源加载状态变化
   useEffect(() => {
@@ -385,9 +370,6 @@ export function ConnectionPanel() {
 
     // 如果已连接或正在连接/搜索，不触发自动重连
     if (isConnected || isConnecting || isSearching) return;
-
-    // 后端已报告连接成功（如 WebUI 刷新后 restoreBackendStates 恢复），跳过重连
-    if (storedConnectionStatus === 'Connected' || storedConnectionStatus === 'Connecting') return;
 
     // 如果该实例已经尝试过自动重连，不再重复
     if (autoReconnectAttempted.has(instanceId)) return;
@@ -590,6 +572,13 @@ export function ConnectionPanel() {
     }
   };
 
+  const isActiveInstance = () => useAppStore.getState().activeInstanceId === instanceId;
+
+  const handleConnectionFailure = (error: unknown) => {
+    setInstanceConnectionStatus(instanceId, 'Disconnected');
+    if (isActiveInstance()) setDeviceError(controllerErrorMessage(error));
+  };
+
   // 连接控制器的内部实现（使用缓存机制解决竞态问题）
   const connectControllerInternal = async (
     config: ControllerConfig,
@@ -606,9 +595,7 @@ export function ConnectionPanel() {
     const result = await waitForCtrlResult(ctrlId);
 
     if (result === 'succeeded') {
-      setIsConnected(true);
       setInstanceConnectionStatus(instanceId, 'Connected');
-      setIsConnecting(false);
       const controllerDisplayName = currentController
         ? getControllerDisplayName(currentController)
         : '';
@@ -620,10 +607,7 @@ export function ConnectionPanel() {
         : t('controller.connectedLog', { name: controllerDisplayName });
       addLog(instanceId, { type: 'info', message: logMessage });
     } else {
-      setDeviceError(t('controller.connectionFailed'));
-      setIsConnected(false);
-      setInstanceConnectionStatus(instanceId, 'Disconnected');
-      setIsConnecting(false);
+      handleConnectionFailure(t('controller.connectionFailed'));
     }
   };
 
@@ -631,7 +615,7 @@ export function ConnectionPanel() {
   const handleConnect = async (selectedIosUdid = iosUdid) => {
     if (!currentController) return;
 
-    setIsConnecting(true);
+    setInstanceConnectionStatus(instanceId, 'Connecting');
     setDeviceError(null);
 
     try {
@@ -673,7 +657,7 @@ export function ConnectionPanel() {
         config = buildIosControllerConfig(currentController, selectedIosUdid);
         deviceName = selectedIosUdid;
         setInstanceSavedDevice(instanceId, { iosUdid: selectedIosUdid });
-        setShowDeviceDropdown(false);
+        if (isActiveInstance()) setShowDeviceDropdown(false);
       } else if (controllerType === 'Custom') {
         config = buildCustomControllerConfig(currentController);
         deviceName = getControllerDisplayName(currentController);
@@ -695,10 +679,7 @@ export function ConnectionPanel() {
 
       await connectControllerInternal(config, deviceName, targetType);
     } catch (err) {
-      setDeviceError(controllerErrorMessage(err));
-      setIsConnected(false);
-      setInstanceConnectionStatus(instanceId, 'Disconnected');
-      setIsConnecting(false);
+      handleConnectionFailure(err);
     }
   };
 
@@ -885,14 +866,13 @@ export function ConnectionPanel() {
     });
 
     // 自动连接
-    setIsConnecting(true);
+    setInstanceConnectionStatus(instanceId, 'Connecting');
     setDeviceError(null);
 
     try {
       // 先断开旧连接
       if (isConnected) {
         await maaService.destroyInstance(instanceId).catch(() => {});
-        setIsConnected(false);
         setInstanceResourceLoaded(instanceId, false);
       }
 
@@ -915,10 +895,7 @@ export function ConnectionPanel() {
 
       await connectControllerInternal(config, device.name || device.address, 'device');
     } catch (err) {
-      setDeviceError(controllerErrorMessage(err));
-      setIsConnected(false);
-      setInstanceConnectionStatus(instanceId, 'Disconnected');
-      setIsConnecting(false);
+      handleConnectionFailure(err);
     }
   };
 
@@ -947,14 +924,13 @@ export function ConnectionPanel() {
     setInstanceSavedDevice(instanceId, { windowName: win.window_name });
 
     // 自动连接
-    setIsConnecting(true);
+    setInstanceConnectionStatus(instanceId, 'Connecting');
     setDeviceError(null);
 
     try {
       // 先断开旧连接
       if (isConnected) {
         await maaService.destroyInstance(instanceId).catch(() => {});
-        setIsConnected(false);
         setInstanceResourceLoaded(instanceId, false);
       }
 
@@ -977,10 +953,7 @@ export function ConnectionPanel() {
         void fetchAndStoreProcessPath(win.handle);
       }
     } catch (err) {
-      setDeviceError(controllerErrorMessage(err));
-      setIsConnected(false);
-      setInstanceConnectionStatus(instanceId, 'Disconnected');
-      setIsConnecting(false);
+      handleConnectionFailure(err);
     }
   };
 
@@ -1008,7 +981,7 @@ export function ConnectionPanel() {
 
   // Linux：执行连接（断开旧连接、初始化、创建实例、构建配置并连接）
   const connectLinuxDevice = async (instance: GamescopeInstance | null, wlr: string | null) => {
-    setIsConnecting(true);
+    setInstanceConnectionStatus(instanceId, 'Connecting');
     setDeviceError(null);
 
     try {
@@ -1029,7 +1002,6 @@ export function ConnectionPanel() {
 
       if (isConnected) {
         await maaService.destroyInstance(instanceId).catch(() => {});
-        setIsConnected(false);
         setInstanceResourceLoaded(instanceId, false);
       }
 
@@ -1055,10 +1027,7 @@ export function ConnectionPanel() {
       );
       await connectControllerInternal(config, deviceName, 'device');
     } catch (err) {
-      setDeviceError(controllerErrorMessage(err));
-      setIsConnected(false);
-      setInstanceConnectionStatus(instanceId, 'Disconnected');
-      setIsConnecting(false);
+      handleConnectionFailure(err);
     }
   };
 
@@ -1475,12 +1444,13 @@ export function ConnectionPanel() {
                           await maaService.createInstance(instanceId).catch(() => {});
 
                           setSelectedController(instanceId, controller.name);
-                          setIsConnected(false);
                           setInstanceConnectionStatus(instanceId, 'Disconnected');
-                          setSelectedAdbDevice(null);
-                          setSelectedWindow(null);
-                          setSelectedWlrootsSocket(null);
-                          setSelectedGamescopeInstance(null);
+                          if (isActiveInstance()) {
+                            setSelectedAdbDevice(null);
+                            setSelectedWindow(null);
+                            setSelectedWlrootsSocket(null);
+                            setSelectedGamescopeInstance(null);
+                          }
 
                           // 检查当前资源是否支持新控制器，如果不支持则切换到第一个可用资源
                           const newControllerResources = allResources.filter((r) => {
@@ -1497,14 +1467,11 @@ export function ConnectionPanel() {
                           if (!currentResourceSupported && newControllerResources.length > 0) {
                             // 当前资源不支持新控制器，切换到第一个可用资源
                             setSelectedResource(instanceId, newControllerResources[0].name);
-                            // 资源切换后需要重新加载
+                          }
+                          // 销毁实例后需要重新绑定资源。
+                          setInstanceResourceLoaded(instanceId, false);
+                          if (isActiveInstance()) {
                             setIsResourceLoaded(false);
-                            setInstanceResourceLoaded(instanceId, false);
-                            lastLoadedResourceRef.current = null;
-                          } else {
-                            // 资源不变，但新实例需要重新绑定资源
-                            setIsResourceLoaded(false);
-                            setInstanceResourceLoaded(instanceId, false);
                             lastLoadedResourceRef.current = null;
                           }
                         }}
