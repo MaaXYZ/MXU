@@ -228,24 +228,46 @@ html.dark [data-mxu-skin='gugugaga'] > .skin-atmosphere::after {
   --gugugaga-pose: url('../../assets/skins/gugugaga-sad.webp');
 }
 
-/* Only the empty state has room for a sticker beside the message. */
-.skin-shell[data-mxu-skin='gugugaga'] [data-skin-slot='empty-logs'] {
-  position: relative;
+/* Sitting on a snow mound in the blank space below the tasks. */
+.gugugaga-perch {
+  container: gugugaga-perch / size;
 }
 
-.skin-shell[data-mxu-skin='gugugaga'] [data-skin-slot='empty-logs']::after {
+.gugugaga-perch::before {
   content: '';
   position: absolute;
-  right: 8px;
-  bottom: 4px;
-  width: min(24%, 76px);
-  height: min(80%, 84px);
-  background:
-    url('../../assets/skins/gugugaga-sit.webp') center bottom 6px / contain no-repeat,
-    radial-gradient(ellipse 36px 7px at 50% calc(100% - 7px), var(--gugugaga-snow) 55%, transparent)
-      no-repeat;
+  right: clamp(4px, 4%, 42px);
+  bottom: min(4%, 14px);
+  width: min(40%, 160px);
+  height: 18px;
+  border-radius: 50%;
+  background: radial-gradient(ellipse at 50% 40%, var(--gugugaga-snow), var(--gugugaga-mound) 70%);
+}
+
+.gugugaga-perch__art {
+  position: absolute;
+  right: calc(clamp(4px, 4%, 42px) + min(5%, 20px));
+  bottom: calc(min(4%, 14px) + 6px);
+  height: min(85%, 160px);
+  width: auto;
   filter: var(--gugugaga-outline);
-  pointer-events: none;
+}
+
+@container gugugaga-perch (max-height: 66px) {
+  .gugugaga-perch::before,
+  .gugugaga-perch__art {
+    display: none;
+  }
+}
+
+.gugugaga-log-flake {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: #7fa8d4;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 /* Settings preview */
@@ -282,7 +304,8 @@ html.dark [data-mxu-skin='gugugaga'] > .skin-atmosphere::after {
 @media (forced-colors: active) {
   .skin-shell[data-mxu-skin='gugugaga'] [data-skin-slot='tabs-project']::before,
   .skin-shell[data-mxu-skin='gugugaga'] [data-skin-slot='start-button']::after,
-  .skin-shell[data-mxu-skin='gugugaga'] [data-skin-slot='empty-logs']::after {
+  .gugugaga-perch,
+  .gugugaga-log-flake {
     display: none;
   }
 }
