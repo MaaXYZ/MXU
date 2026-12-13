@@ -623,6 +623,8 @@ export default {
       agentStarted: 'Agent が起動しました',
       agentConnected: 'Agent が接続しました',
       agentDisconnected: 'Agent が切断しました',
+      agentExited:
+        'Agent プロセスが予期せず終了しました（{{status}}）。タスクを停止しました。システムメモリが不足していないか確認し、メモリを解放してから再試行してください',
       agentFailed: 'Agent の起動に失敗しました',
       agentLogFloodWarning:
         'Agent がログスパム状態です。性能問題を避けるためログ表示を一時停止しました。完全なログはローカルのログファイルで確認できます。',

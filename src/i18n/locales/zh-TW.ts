@@ -590,6 +590,8 @@ export default {
       agentStarted: 'Agent 已啟動',
       agentConnected: 'Agent 已連接',
       agentDisconnected: 'Agent 已中斷',
+      agentExited:
+        'Agent 程序意外結束（{{status}}），已停止任務。請檢查系統記憶體是否已滿，釋放記憶體後重試',
       agentFailed: 'Agent 啟動失敗',
       agentLogFloodWarning:
         'Agent 處於日誌風暴狀態，為避免效能問題已暫停顯示日誌，完整日誌可在本機日誌檔案中查看',

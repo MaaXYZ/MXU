@@ -570,6 +570,14 @@ function handleCallback(
       // 没有 focus 配置时不显示这些消息
       break;
 
+    // ==================== MXU 自身消息 ====================
+    case 'MXU.Agent.Exited':
+      addLog(instanceId, {
+        type: 'error',
+        message: t('logs.messages.agentExited', { status: details.exit_status ?? '' }),
+      });
+      break;
+
     default:
       // 未知消息类型，可以选择记录到控制台
       // log.debug('Unknown maa callback:', message, details);

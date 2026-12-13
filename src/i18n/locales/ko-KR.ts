@@ -609,6 +609,8 @@ export default {
       agentStarted: 'Agent가 시작되었습니다',
       agentConnected: 'Agent가 연결되었습니다',
       agentDisconnected: 'Agent 연결이 끊어졌습니다',
+      agentExited:
+        'Agent 프로세스가 예기치 않게 종료되었습니다 ({{status}}). 작업을 중지했습니다. 시스템 메모리가 부족하지 않은지 확인하고, 메모리를 확보한 후 다시 시도해 주세요',
       agentFailed: 'Agent 시작에 실패했습니다',
       agentLogFloodWarning:
         'Agent가 로그 폭주 상태입니다. 성능 문제를 방지하기 위해 로그 표시를 일시 중지했습니다. 전체 로그는 로컬 로그 파일에서 확인할 수 있습니다.',
