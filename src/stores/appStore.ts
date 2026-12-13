@@ -2102,6 +2102,12 @@ export const useAppStore = create<AppState>()(
           }
         }
 
+        // 快照只包含 connected，重建实例期间甚至可能缺少该实例。
+        // 面板发起的连接由对应的请求结果结束，不能被中途的快照解锁。
+        for (const [instanceId, status] of Object.entries(currentState.instanceConnectionStatus)) {
+          if (status === 'Connecting') connectionStatus[instanceId] = status;
+        }
+
         return {
           instances: updatedInstances,
           instanceConnectionStatus: connectionStatus,

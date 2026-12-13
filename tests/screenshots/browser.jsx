@@ -479,15 +479,8 @@ async function probeProjectConnections() {
   const custom = { name: 'custom', type: 'Custom', custom: { library: 'fixture' } };
   const other = { ...instance(custom), id: 'other' };
   for (const result of ['Succeeded', 'Failed']) {
-    const pending = deferred();
-    let requested = false;
-    maaService.connectController = async () => {
-      requested = true;
-      await pending.promise;
-      const ctrl_id = result === 'Succeeded' ? 301 : 302;
-      callback(`Controller.Action.${result}`, { ctrl_id });
-      return ctrl_id;
-    };
+    const ctrl_id = result === 'Succeeded' ? 301 : 302;
+    maaService.connectController = async () => ctrl_id;
     useAppStore.setState({
       activeInstanceId: custom.name,
       instances: [instance(custom), other],
@@ -499,18 +492,33 @@ async function probeProjectConnections() {
     render(<ConnectionPanel />);
     await settle();
     button('controller.connect')?.click();
-    await waitFor(() => requested);
+    await waitFor(() => useAppStore.getState().ctrlIdToName[ctrl_id] !== undefined);
+    useAppStore.getState().restoreBackendStates(
+      {
+        instances: result === 'Succeeded' ? { custom: { connected: false } } : {},
+        cachedAdbDevices: [],
+        cachedWin32Windows: [],
+        cachedWlrootsSockets: [],
+        cachedGamescopeInstances: [],
+      },
+      { skipRunningState: true },
+    );
+    await settle();
+    check(
+      `pending connection survives a ${result === 'Succeeded' ? 'disconnected' : 'missing'} backend snapshot`,
+      useAppStore.getState().instanceConnectionStatus.custom === 'Connecting' &&
+        button('controller.connect')?.disabled,
+    );
     useAppStore.setState({ activeInstanceId: other.id });
     await settle();
-    pending.resolve();
+    callback(`Controller.Action.${result}`, { ctrl_id });
     const expected = result === 'Succeeded' ? 'Connected' : 'Disconnected';
     await waitFor(() => useAppStore.getState().instanceConnectionStatus.custom === expected);
     await settle();
     const connect = button('controller.connect');
     check(
       `late connection result (${result}) stays with the original instance`,
-      requested &&
-        useAppStore.getState().instanceConnectionStatus.custom === expected &&
+      useAppStore.getState().instanceConnectionStatus.custom === expected &&
         connect &&
         !connect.disabled &&
         !document.body.textContent.includes(i18n.t('controller.connectionFailed')),
