@@ -1,4 +1,3 @@
-import { gte, parse } from 'semver';
 import { getControllerDisplayOptions } from '@/utils/controllerDisplay';
 import type { ControllerItem, ControllerType, SavedDeviceInfo } from '@/types/interface';
 import type { AdbDevice, ControllerConfig } from '@/types/maa';
@@ -13,11 +12,6 @@ import {
   parseWin32InputMethod,
   parseWin32ScreencapMethod,
 } from '@/types/maa';
-
-export function supportsDeferredWin32Target(version: string | null): boolean {
-  const parsed = parse(version ?? '');
-  return parsed !== null && gte(parsed, '6.0.0');
-}
 
 export type DesktopWindowControllerType = Extract<ControllerType, 'Win32' | 'MacOS' | 'Gamepad'>;
 
@@ -89,6 +83,7 @@ export function buildDesktopWindowControllerConfig(
   handle: number,
 ): ControllerConfig | null {
   if (controller?.type === 'Win32') {
+    if (!handle) return null;
     return {
       type: 'Win32',
       handle,

@@ -453,28 +453,6 @@ export default {
 
   // コントローラー
   controller: {
-    connectionMode: '接続方式',
-    harmonyOS: 'HarmonyOS（HDC）',
-    harmonyOSDescription:
-      'MXU を実行するホストに hdc をインストールして PATH に追加してください。接続済みの端末が 1 台だけの場合はシリアル番号を省略できます。',
-    harmonyOSSerial: 'HDC 端末のシリアル番号（任意）',
-    harmonyOSHdcNotFound: 'MXU ホストの PATH に hdc が見つかりません。',
-    harmonyOSSerialInvalid: '空白のない有効な HDC 端末のシリアル番号を入力してください。',
-    harmonyOSUnavailable:
-      'インストール済みの MaaFramework で HarmonyOS コントローラーを作成できませんでした。',
-    win32ChildSession: 'Windows 子デスクトップ（RDP）',
-    localControllerHostAccessRequired:
-      'この接続は、MXU のデスクトップアプリか、MXU ホスト上で localhost を開いたブラウザーから開始してください。',
-    win32ChildSessionBusy:
-      '別の Windows 子デスクトップ接続が開始中です。Windows のサインイン画面で手続きを完了するか画面を閉じてからやり直してください。',
-    win32ChildSessionConnectTimeout:
-      'Windows 子デスクトップの Provider から応答がありませんでした。もう一度接続してください。',
-    win32ChildSessionDescription:
-      'メインデスクトップのウィンドウではなく、子デスクトップ全体を操作します。Windows のサインイン画面が表示されたら、その画面でサインインするか取り消してください。',
-    win32ChildSessionUnsupportedPlatform:
-      'Windows 子デスクトップは Windows ホストでのみ利用できます。',
-    win32ChildSessionStartFailed:
-      'Windows 子デスクトップを起動できませんでした。Windows エディションの対応状況、MaaFramework Provider のインストール、子セッションが使用中でないことを確認してください。',
     title: 'コントローラー',
     selectController: 'コントローラーを選択',
     adb: 'Android デバイス',
@@ -511,7 +489,7 @@ export default {
     disconnect: '切断',
     selectDevice: 'デバイスを選択してください',
     frameworkVersionRequired: 'この接続には MaaFramework {{version}} 以降が必要です',
-    deferredWindowDescription: 'StartApp でアプリを起動し、BindTarget でウィンドウを選択します。',
+    windowRegexInvalid: 'interface.json のウィンドウ検索用の正規表現を確認してください。',
     customControllerNotDeclared:
       '選択したカスタムコントローラーはプロジェクトに定義されていません。',
     customConfigInvalid:
@@ -522,7 +500,6 @@ export default {
       'iOS の画面取得には Stream または ScreenshotService を指定します。| またはコンマで組み合わせられます。',
     iosToolkitRequired:
       'iOS デバイスを検索するには、MaaFramework と同じ場所に MaaToolkit をインストールしてください。',
-    deferredWindow: 'ウィンドウを後でバインド',
     selectWindow: 'ウィンドウを選択してください',
     noDevices: 'デバイスが見つかりません',
     noWindows: 'ウィンドウが見つかりません',

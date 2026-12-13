@@ -189,8 +189,7 @@
 [data-inspector-field='resource'] {
   padding-inline-end: 0;
 }
-[data-inspector-field='resource'] > svg,
-.connection-mode-chevron {
+[data-inspector-field='resource'] > svg {
   width: var(--inspector-accessory);
   height: 1rem;
   flex: none;
@@ -199,11 +198,6 @@
   width: var(--inspector-accessory);
   padding-inline: 0;
   flex: none;
-}
-.connection-mode-select {
-  appearance: none;
-  max-width: 100%;
-  padding-inline-end: var(--inspector-accessory);
 }
 /* The disclosure covers the header. Its sibling actions retain their own focus and hit targets. */
 .inspector-header {

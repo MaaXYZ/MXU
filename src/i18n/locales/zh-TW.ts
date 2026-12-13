@@ -435,25 +435,6 @@ export default {
 
   // 控制器
   controller: {
-    connectionMode: '連線方式',
-    harmonyOS: 'HarmonyOS（HDC）',
-    harmonyOSDescription:
-      '請在執行 MXU 的主機上安裝 hdc 並將其加入 PATH。只有一台裝置連線時可留空序號。',
-    harmonyOSSerial: 'HDC 裝置序號（選填）',
-    harmonyOSHdcNotFound: '在 MXU 主機的 PATH 中找不到 hdc。',
-    harmonyOSSerialInvalid: '請輸入有效的 HDC 裝置序號，序號不能含空白。',
-    harmonyOSUnavailable: '已安裝的 MaaFramework 無法建立 HarmonyOS 控制器。',
-    win32ChildSession: 'Windows 子桌面（RDP）',
-    localControllerHostAccessRequired:
-      '請在執行 MXU 的主機上使用桌面應用程式，或透過 localhost 開啟的 Web UI 發起連線。',
-    win32ChildSessionBusy:
-      '另一個 Windows 子桌面連線正在啟動。請先完成或關閉 Windows 登入視窗，再重試。',
-    win32ChildSessionConnectTimeout: 'Windows 子桌面的 Provider 回應逾時。請重新連線。',
-    win32ChildSessionDescription:
-      '控制整個子桌面，不使用主桌面的視窗。如果 Windows 彈出登入視窗，請在系統視窗中完成或取消登入。',
-    win32ChildSessionUnsupportedPlatform: '只有 Windows 主機支援 Windows 子桌面。',
-    win32ChildSessionStartFailed:
-      '無法啟動 Windows 子桌面。請確認目前的 Windows 版本支援子工作階段、已安裝 MaaFramework Provider，且工作階段未被占用。',
     title: '控制器',
     selectController: '選擇控制器',
     adb: 'Android 裝置',
@@ -485,13 +466,12 @@ export default {
     disconnect: '中斷連接',
     selectDevice: '請選擇裝置',
     frameworkVersionRequired: '此連線需要 MaaFramework {{version}} 或更新版本',
-    deferredWindowDescription: '用 StartApp 啟動程式，再用 BindTarget 選擇視窗。',
+    windowRegexInvalid: '請檢查 interface.json 中的視窗比對正規表示式。',
     customControllerNotDeclared: '目前專案未宣告所選的自訂控制器。',
     customConfigInvalid: '請檢查 interface.json 中自訂控制器的 library 和 config 欄位。',
     customLibraryInvalid: '自訂控制器動態程式庫必須是專案目錄中可讀取的檔案。',
     iosCaptureMethodInvalid: 'iOS 截圖方式支援 Stream 和 ScreenshotService，可用 | 或逗號組合。',
     iosToolkitRequired: '請將 MaaToolkit 安裝至 MaaFramework 執行階段目錄，以搜尋 iOS 裝置。',
-    deferredWindow: '任務執行時再綁定視窗',
     selectWindow: '請選擇視窗',
     noDevices: '未找到裝置',
     noWindows: '未找到視窗',
