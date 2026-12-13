@@ -246,6 +246,8 @@ export function InstallConfirmModal() {
   // 自动安装：由 tryAutoInstallUpdate 触发，通过 autoInstallPending 标记
   useEffect(() => {
     if (showInstallConfirmModal && autoInstallPending && installStatus === 'idle') {
+      const current = useAppStore.getState();
+      if (!current.autoUpdateEnabled || !current.autoInstallPending) return;
       setAutoInstallPending(false);
       // 标记已触发，防止 handleInstall 设置 installStatus='installing' 后
       // 上方的 installStatus==='installing' effect 再次调用 installUpdate（竞态双发）

@@ -49,6 +49,7 @@ import { isConfigRevisionError, type ConfigChangedEvent } from '@/utils/configSy
 import { clearIconDataUrlCache, loadIconAsDataUrl } from '@/services/contentResolver';
 import * as wsService from '@/services/wsService';
 import {
+  cancelDownload,
   downloadUpdate,
   getUpdateSavePath,
   consumeUpdateCompleteInfo,
@@ -459,7 +460,7 @@ function AppContent() {
   }, []);
 
   const initialized = useRef(false);
-  const downloadStartedRef = useRef(false);
+  const autoDownloadRef = useRef<UpdateInfo | null>(null);
   const pendingAutoTasksRef = useRef(false);
   // 自动任务已分发但尚未完成启动时，也要阻止下载完成触发自动安装。
   // 否则小体积更新可能在 500ms 的任务分发延迟或连接准备期间先完成下载。
@@ -484,15 +485,32 @@ function AppContent() {
     state.setShowInstallConfirmModal(true);
   }, []);
 
-  // 监听任务结束 或 下载完成 后自动安装更新
+  // 任务结束、下载完成或重新开启自动更新时尝试安装
   useEffect(() => {
     return useAppStore.subscribe((state, prev) => {
+      // 仅取消自动下载，手动下载或切换下载源后不再接管。
+      if (state.downloadStatus !== 'downloading') autoDownloadRef.current = null;
+      if (!state.autoUpdateEnabled && autoDownloadRef.current) {
+        const cancelled = autoDownloadRef.current;
+        autoDownloadRef.current = null;
+        void cancelDownload().then(() => {
+          if (useAppStore.getState().updateInfo !== cancelled) return;
+          state.resetDownloadState();
+          state.setShowUpdateDialog(false);
+          state.setUpdateInfo(null);
+        });
+      }
+      if (!state.autoUpdateEnabled && state.autoInstallPending) {
+        useAppStore.setState({ autoInstallPending: false, showInstallConfirmModal: false });
+        return;
+      }
+      const reenabled = !prev.autoUpdateEnabled && state.autoUpdateEnabled;
       // 启动失败时不会经过 isRunning=true，需要把“启动中”一并算作忙碌，结束后补一次检查
       const wasRunning = isAnyInstanceBusy(prev);
       const nowRunning = isAnyInstanceBusy(state);
       const downloadJustCompleted =
         prev.downloadStatus !== 'completed' && state.downloadStatus === 'completed';
-      if ((wasRunning && !nowRunning) || downloadJustCompleted) {
+      if (reenabled || (wasRunning && !nowRunning) || downloadJustCompleted) {
         tryAutoInstallUpdate();
       }
     });
@@ -501,9 +519,10 @@ function AppContent() {
   // 自动下载函数
   const startAutoDownload = useCallback(
     async (updateResult: NonNullable<Awaited<ReturnType<typeof checkAndPrepareDownload>>>) => {
-      if (!updateResult.downloadUrl || downloadStartedRef.current) return;
+      if (!updateResult.downloadUrl || autoDownloadRef.current) return;
+      if (!useAppStore.getState().autoUpdateEnabled) return;
 
-      downloadStartedRef.current = true;
+      autoDownloadRef.current = updateResult;
       setDownloadStatus('downloading');
       setDownloadProgress({
         downloadedSize: 0,
@@ -514,6 +533,7 @@ function AppContent() {
 
       try {
         const savePath = await getUpdateSavePath(updateResult.filename);
+        if (autoDownloadRef.current !== updateResult) return;
         setDownloadSavePath(savePath);
 
         const appState = useAppStore.getState();
@@ -529,10 +549,11 @@ function AppContent() {
           totalSize: updateResult.fileSize,
           proxySettings: proxyForDownload,
           onProgress: (progress: DownloadProgress) => {
-            setDownloadProgress(progress);
+            if (autoDownloadRef.current === updateResult) setDownloadProgress(progress);
           },
         });
 
+        if (autoDownloadRef.current !== updateResult) return;
         if (result.success) {
           // 使用实际保存路径（可能与请求路径不同，如果从 302 重定向检测到正确文件名）
           setDownloadSavePath(result.actualSavePath);
@@ -555,15 +576,12 @@ function AppContent() {
           tryAutoInstallUpdate();
         } else {
           setDownloadStatus('failed');
-          // 下载失败时重置标志，允许后续重新下载（如填入 CDK 后切换下载源）
-          downloadStartedRef.current = false;
           log.warn('更新下载失败');
         }
       } catch (error) {
+        if (autoDownloadRef.current !== updateResult) return;
         log.error('更新下载出错:', error);
         setDownloadStatus('failed');
-        // 下载出错时也重置标志
-        downloadStartedRef.current = false;
       }
     },
     [setDownloadStatus, setDownloadProgress, setDownloadSavePath, tryAutoInstallUpdate],
@@ -1178,9 +1196,8 @@ function AppContent() {
             downloadSource: pendingUpdate.downloadSource,
           });
           setDownloadSavePath(pendingUpdate.downloadSavePath);
-          // 先设置 installStatus，再设置 downloadStatus，
-          // 避免 subscribe 在 installStatus 还是 idle 时触发 tryAutoInstallUpdate 造成双发
-          useAppStore.getState().setInstallStatus('installing');
+          // 先标记排队，避免下载完成订阅重复触发安装。
+          useAppStore.getState().setAutoInstallPending(true);
           setDownloadStatus('completed');
           setShowInstallConfirmModal(true);
           // 安装后会重启，重启后任务在新版本上执行
