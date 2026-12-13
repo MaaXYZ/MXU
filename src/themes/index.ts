@@ -110,7 +110,7 @@ function applyCSSVariables(mode: ModeTheme, accent: AccentTheme, isDark: boolean
     readableTint(tint, mode.text.primary, mode.bg.tertiary),
   );
   root.style.setProperty('--color-on-accent', textOnFill(accent.default));
-  root.style.setProperty('--color-icon-on-accent', textOnFill(accent.default, 3));
+  root.style.setProperty('--color-icon-on-accent', textOnFill(accent.default));
   root.style.setProperty('--color-on-accent-hover', textOnFill(accent.hover));
 
   // 在较深的浅色表面 / 较亮的深色表面上校验文字，保留原有填充色。
