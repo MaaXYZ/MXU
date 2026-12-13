@@ -843,6 +843,7 @@ export default {
     noDownloadUrl: '다운로드 URL이 없습니다. CDK를 입력하거나 네트워크 환경을 확인하세요',
     openFolder: '폴더 열기',
     retry: '재시도',
+    preparingDownload: '다운로드 준비 중...',
     downloadFromGitHub: 'GitHub에서 다운로드',
     downloadFromMirrorChyan: 'Mirror짱 CDN에서 다운로드',
     // 업데이트 설치

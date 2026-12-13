@@ -863,6 +863,7 @@ export default {
     noDownloadUrl: 'No download URL available. Please fill in CDK or check network environment',
     openFolder: 'Open Folder',
     retry: 'Retry',
+    preparingDownload: 'Preparing download...',
     downloadFromGitHub: 'Download from GitHub',
     downloadFromMirrorChyan: 'Download via MirrorChyan CDN',
     // Update installation

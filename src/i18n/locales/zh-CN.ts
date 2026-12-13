@@ -814,6 +814,7 @@ export default {
     noDownloadUrl: '无可用下载链接，请填写 CDK 或检查网络环境',
     openFolder: '打开目录',
     retry: '重试',
+    preparingDownload: '准备下载...',
     downloadFromGitHub: '通过 海外渠道（GitHub）下载',
     downloadFromMirrorChyan: '通过 Mirror酱 CDN 下载',
     // 更新安装

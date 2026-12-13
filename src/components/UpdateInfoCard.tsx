@@ -1,6 +1,6 @@
 import { useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ChevronRight, Download, RefreshCw, PackageCheck, Globe, Zap } from 'lucide-react';
+import { ChevronRight, RefreshCw, PackageCheck, Globe, Zap } from 'lucide-react';
 import {
   useAppStore,
   SLOW_DOWNLOAD_DURATION_MS,
@@ -195,8 +195,8 @@ interface DownloadProgressBarProps {
   downloadSource?: 'mirrorchyan' | 'github';
   /** 下载完成时的安装按钮点击回调 */
   onInstallClick?: () => void;
-  /** 手动下载或重试 */
-  onDownloadClick?: () => void;
+  /** 下载失败时的重试按钮点击回调 */
+  onRetryClick?: () => void;
   /** 是否显示操作按钮（立即安装/重试），默认 true */
   showActions?: boolean;
   /** 进度条背景色类名 */
@@ -212,26 +212,14 @@ export function DownloadProgressBar({
   fileSize,
   downloadSource,
   onInstallClick,
-  onDownloadClick,
+  onRetryClick,
   showActions = true,
   progressBgClass = 'bg-bg-tertiary',
   onSlowDownloadHintClick,
 }: DownloadProgressBarProps) {
   const { t } = useTranslation();
 
-  if (downloadStatus === 'idle') {
-    if (!showActions || !onDownloadClick) return null;
-    return (
-      <button
-        type="button"
-        onClick={onDownloadClick}
-        className="flex items-center gap-2 text-sm font-medium text-accent hover:underline"
-      >
-        <Download className="w-4 h-4" />
-        {t('mirrorChyan.downloadNow')}
-      </button>
-    );
-  }
+  if (downloadStatus === 'idle') return null;
 
   return (
     <div className="space-y-2">
@@ -287,9 +275,9 @@ export function DownloadProgressBar({
             <span>{t('mirrorChyan.installNow')}</span>
           </button>
         )}
-        {showActions && downloadStatus === 'failed' && onDownloadClick && (
+        {showActions && downloadStatus === 'failed' && onRetryClick && (
           <button
-            onClick={onDownloadClick}
+            onClick={onRetryClick}
             className="flex items-center gap-1 text-accent hover:underline"
           >
             <RefreshCw className="w-3 h-3" />

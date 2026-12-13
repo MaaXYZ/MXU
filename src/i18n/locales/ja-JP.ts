@@ -862,6 +862,7 @@ export default {
       'ダウンロード URL がありません。CDK を入力するか、ネットワーク環境を確認してください',
     openFolder: 'フォルダを開く',
     retry: '再試行',
+    preparingDownload: 'ダウンロードを準備中...',
     downloadFromGitHub: 'GitHub からダウンロード',
     downloadFromMirrorChyan: 'Mirror醤 CDN からダウンロード',
     // アップデートインストール

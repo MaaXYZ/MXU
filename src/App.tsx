@@ -594,7 +594,7 @@ function AppContent() {
           getState: useAppStore.getState,
           checkAndPrepareDownload,
           onResult: handleAutoUpdateCheckResult,
-          isCancelled,
+          isCancelled: () => !useAppStore.getState().autoUpdateEnabled || !!isCancelled?.(),
         });
       } catch (err) {
         log.warn('自动检查更新失败:', err);

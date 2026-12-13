@@ -810,6 +810,7 @@ export default {
     noDownloadUrl: '無可用下載連結，請填寫 CDK 或檢查網路環境',
     openFolder: '開啟目錄',
     retry: '重試',
+    preparingDownload: '準備下載...',
     downloadFromGitHub: '透過 海外渠道（GitHub）下載',
     downloadFromMirrorChyan: '透過 Mirror酱 CDN 下載',
     // 更新安裝

@@ -403,7 +403,7 @@ export function UpdateSection() {
         setUpdateInfo(result);
         if (result.hasUpdate) {
           addDebugLog(`发现新版本: ${result.versionName}`);
-          if (result.downloadUrl && useAppStore.getState().autoUpdateEnabled) {
+          if (result.downloadUrl) {
             addDebugLog(
               `下载来源: ${result.downloadSource === 'github' ? 'GitHub' : 'Mirror酱 CDN'}`,
             );
@@ -777,20 +777,28 @@ export function UpdateSection() {
                     )}
 
                     {/* 下载进度 */}
-                    {updateInfo.downloadUrl && (
+                    {updateInfo.downloadUrl && downloadStatus !== 'idle' && (
                       <DownloadProgressBar
                         downloadStatus={downloadStatus}
                         downloadProgress={downloadProgress}
                         fileSize={updateInfo.fileSize}
                         downloadSource={updateInfo.downloadSource}
                         onInstallClick={handleInstallNow}
-                        onDownloadClick={() => {
+                        onRetryClick={() => {
                           resetDownloadState();
                           startDownload();
                         }}
                         progressBgClass="bg-bg-secondary"
                         onSlowDownloadHintClick={handleScrollToCdkInput}
                       />
+                    )}
+
+                    {/* 等待下载 */}
+                    {updateInfo.downloadUrl && downloadStatus === 'idle' && (
+                      <div className="flex items-center gap-2 text-xs text-text-muted">
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                        <span>{t('mirrorChyan.preparingDownload')}</span>
+                      </div>
                     )}
                   </div>
                 )}

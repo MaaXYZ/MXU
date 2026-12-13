@@ -405,6 +405,8 @@ export interface AppState {
   // 自动更新
   autoUpdateEnabled: boolean;
   setAutoUpdateEnabled: (enabled: boolean) => void;
+
+  // 定时检查更新
   scheduledUpdateCheckEnabled: boolean;
   scheduledUpdateCheckTime: string;
   setScheduledUpdateCheckEnabled: (enabled: boolean) => void;

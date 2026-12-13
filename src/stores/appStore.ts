@@ -2230,6 +2230,8 @@ export const useAppStore = create<AppState>()(
     // 自动更新
     autoUpdateEnabled: true,
     setAutoUpdateEnabled: (enabled) => set({ autoUpdateEnabled: enabled }),
+
+    // 定时检查更新
     scheduledUpdateCheckEnabled: false,
     scheduledUpdateCheckTime: defaultScheduledUpdateCheckTime,
     setScheduledUpdateCheckEnabled: (enabled) => set({ scheduledUpdateCheckEnabled: enabled }),
