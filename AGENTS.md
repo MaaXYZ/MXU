@@ -30,6 +30,14 @@
 
 ## 3. 开发准则与最佳实践
 
+### 首要原则：MXU 只看 PI 协议
+
+**MXU 接入项目能力的唯一依据是 ProjectInterface（PI）协议。** MaaFramework、MaaToolkit、语言绑定新增了接口，或 Pipeline 新增了动作，都不能作为 MXU 直接接入的依据。
+
+- 适配前先核对 [PI 协议文档](https://github.com/MaaXYZ/MaaFramework/blob/main/docs/zh_cn/3.3-ProjectInterfaceV2协议.md) 和 [interface.json Schema](https://github.com/MaaXYZ/MaaFramework/blob/main/tools/interface.schema.json)，明确对应的字段、可选值和默认行为。协议未定义或两者不一致时，先指出缺口，暂停该能力的接入。
+- **先改 PI，再改 MXU。** 即使新接口符合一贯的接入模式且需求明确，也必须先提醒用户向 MaaFramework 提交 PI 协议 PR，说明具体使用场景并同步文档与 Schema。等上游合并、协议明确后，再按协议适配 MXU。
+- **项目声明什么，MXU 就按什么展示和执行。** 只在 PI 允许的范围内提供用户选择。不得通过额外的 UI 选项、实例配置、历史重连或自动启动绕过项目声明。例如，不能给 `Adb` 附加 HarmonyOS、给 `Win32` 附加子桌面，或把 Pipeline 的 `BindTarget` 变成用户可选的连接方式。
+
 ### 3.1 代码质量与重构
 
 - **DRY 原则**：优先复用 `src/components/ui/` 中的原子组件及 `src/utils/` 中的工具函数。

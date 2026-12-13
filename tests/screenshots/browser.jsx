@@ -5,11 +5,9 @@ import { DashboardView } from '@/components/DashboardView';
 import { ConnectionPanel } from '@/components/ConnectionPanel';
 import { ScreenshotPanel } from '@/components/ScreenshotPanel';
 import { Toolbar } from '@/components/Toolbar';
-import { autoReconnectAttempted } from '@/components/connection/callbackCache';
 import { useAppStore } from '@/stores/appStore';
 import { maaService } from '@/services/maaService';
 import { taskStartService } from '@/services/taskStartService';
-import { pretaskName } from '@/types/pretasks';
 import i18n from '@/i18n';
 
 const id = 'dashboard-fixture';
@@ -347,13 +345,25 @@ async function probe() {
   );
 }
 
-async function probeLocalConnectionPanel() {
-  const instance = 'child-desktop-fixture';
-  const other = 'child-desktop-fixture-other';
-  let reply = deferred();
+async function probeProjectConnections() {
+  const desktop = {
+    name: 'desktop',
+    type: 'Win32',
+    win32: {
+      class_regex: '^UnityWndClass$',
+      window_regex: '^Endfield$',
+      mouse: 'AnchoredTouch',
+      keyboard: 'PostMessage',
+    },
+  };
+  const phone = { name: 'phone', type: 'Adb' };
+  const pipeline = { Launch: { action: 'BindTarget', win32: { window_regex: '^Game$' } } };
+  const task = { name: 'launch', entry: 'Launch', pipeline_override: pipeline };
+  const windows = [{ handle: 42, window_name: 'Endfield', class_name: 'UnityWndClass' }];
+  const searches = [];
+  const connections = [];
   let callback;
-  let requests = 0;
-  let resourceLoads = 0;
+  let submitted;
   Object.assign(maaService, {
     onCallback: async (listener) => {
       callback = listener;
@@ -362,183 +372,159 @@ async function probeLocalConnectionPanel() {
     getVersion: async () => 'v6.1.0-beta.1',
     createInstance: async () => {},
     destroyInstance: async () => {},
-    connectController: async () => {
-      requests++;
-      return reply.promise;
+    isWorkstationLocked: async () => false,
+    getProcessPathFromHwnd: async () => '',
+    findWin32Windows: async (...filters) => {
+      searches.push(filters);
+      return windows;
     },
-    loadResource: async () => {
-      resourceLoads++;
-      callback?.('Resource.Loading.Succeeded', { res_id: 300 });
-      return [300];
+    findAdbDevices: async () => [{ name: 'Emulator', address: 'localhost:5555' }],
+    connectController: async (_id, config) => {
+      const ctrl_id = 200 + connections.push(config);
+      callback('Controller.Action.Succeeded', { ctrl_id });
+      return ctrl_id;
+    },
+    getInstanceState: async () => ({ connectionStatus: 'Connected', resourceLoaded: true }),
+    startTasks: async (_id, configs) => {
+      submitted = configs;
+      return [42];
     },
   });
-  autoReconnectAttempted.add(instance);
+  const instance = (controller, savedDevice) => ({
+    id: controller.name,
+    name: controller.name,
+    controllerName: controller.name,
+    isRunning: false,
+    savedDevice,
+    selectedTasks: [{ id: 'launch', taskName: task.name, enabled: true, optionValues: {} }],
+  });
+  const legacyDesktop = instance(desktop, {
+    localConnection: { type: 'Win32ChildSession' },
+    deferredWin32Target: true,
+    windowName: 'Endfield',
+  });
   useAppStore.setState({
-    activeInstanceId: instance,
-    localControllerAccess: true,
+    activeInstanceId: desktop.name,
     maaVersion: 'v6.1.0-beta.1',
     projectInterface: {
-      name: 'Child desktop fixture',
-      controller: [{ name: 'desktop', type: 'Win32' }],
-      resource: [{ name: 'RDP resources', path: ['./resources'] }],
-      task: [],
+      name: 'PI fixture',
+      controller: [desktop, phone],
+      resource: [{ name: 'Base', path: ['./resources'] }],
+      task: [task],
     },
-    selectedController: { [instance]: 'desktop', [other]: 'desktop' },
-    selectedResource: { [instance]: 'RDP resources' },
+    cachedWin32Windows: [{ handle: 7, window_name: 'Other', class_name: 'Unrelated' }],
+    selectedController: { desktop: desktop.name, phone: phone.name },
+    selectedResource: { desktop: 'Base', phone: 'Base' },
     instances: [
-      {
-        id: instance,
-        name: 'child desktop',
-        selectedTasks: [],
-        savedDevice: { localConnection: { type: 'Win32ChildSession' } },
-      },
-      { id: other, name: 'other', selectedTasks: [] },
+      legacyDesktop,
+      instance(phone, { localConnection: { type: 'HarmonyOS' }, adbDeviceName: 'Emulator' }),
     ],
     instanceConnectionStatus: {},
     instanceResourceLoaded: {},
   });
   render(<ConnectionPanel />);
-  await waitFor(() => button('controller.connect') && !button('controller.connect').disabled);
-  button('controller.connect')?.click();
-  await waitFor(() => requests === 1);
-  check('child desktop request begins in the first panel', requests === 1);
-  render(null);
-  render(<ConnectionPanel />);
-  await waitFor(() => button('common.cancel'));
+  await waitFor(() => connections.length === 1);
   check(
-    'remounted panel remains cancellable while waiting for Windows',
-    button('common.cancel') && !button('common.cancel').disabled,
+    'Win32 reconnect uses the project filters and a real handle despite legacy overrides',
+    searches[0]?.join() === '^UnityWndClass$,^Endfield$' &&
+      connections[0]?.type === 'Win32' &&
+      connections[0].handle === 42 &&
+      connections[0].mouse_method === 1024 &&
+      connections[0].keyboard_method === 4,
+  );
+  const deviceButton = () =>
+    document
+      .querySelector('[data-inspector-field="refresh"]')
+      ?.previousElementSibling?.querySelector('button');
+  deviceButton()?.click();
+  await settle();
+  const items = document.querySelectorAll('#connection-content .mxu-overlay-surface button');
+  check(
+    'Win32 offers only the matching window and no transport selector',
+    !document.querySelector('#connection-content select') &&
+      items.length === 1 &&
+      items[0].textContent.includes('Endfield'),
+  );
+  useAppStore.setState({ activeInstanceId: phone.name });
+  await waitFor(() => connections.length >= 2);
+  check(
+    'Adb reconnect cannot be redirected to HarmonyOS',
+    !document.querySelector('#connection-content select') &&
+      connections.at(-1)?.type === 'Adb' &&
+      connections.at(-1)?.address === 'localhost:5555',
   );
 
-  callback?.('Controller.Action.Succeeded', { ctrl_id: 201 });
-  reply.resolve(201);
-  await waitFor(() => button('controller.disconnect') && !button('controller.disconnect').disabled);
-  check(
-    'remounted panel exits Connecting on success',
-    button('controller.disconnect') && !button('controller.disconnect').disabled,
-  );
-
-  useAppStore.getState().setInstanceResourceLoaded(instance, true);
-  await settle();
-  button('controller.disconnect')?.click();
-  await waitFor(() => button('controller.connect') && !button('controller.connect').disabled);
-  const selectResource = () =>
-    [...document.querySelectorAll('button')].find(
-      (el) => el.textContent.trim() === 'RDP resources',
-    );
-  selectResource()?.click();
-  await settle();
-  [...document.querySelectorAll('button')]
-    .find((el) => el.textContent.trim() === 'RDP resources' && el !== selectResource())
-    ?.click();
-  await waitFor(() => resourceLoads === 1);
-  check('resource can be loaded again after destroying the local connection', resourceLoads === 1);
-
-  reply = deferred();
-  button('controller.connect')?.click();
-  await waitFor(() => requests === 2);
-  useAppStore.setState({ activeInstanceId: other });
-  await settle();
-  callback?.('Controller.Action.Failed', { ctrl_id: 202 });
-  reply.resolve(202);
-  await waitFor(() => useAppStore.getState().instanceConnectionStatus[instance] === 'Disconnected');
-  useAppStore.setState({ activeInstanceId: instance });
-  await waitFor(() => button('controller.connect') && !button('controller.connect').disabled);
-  check(
-    'returning to the tab after a failed handshake enables retry',
-    button('controller.connect') && !button('controller.connect').disabled,
-  );
-
-  const preparation = { name: 'prepare', exec: 'prepare-on-host.exe' };
-  const pipeline = {
-    Launch: {
-      action: 'StartApp',
-      package: '"C:\\Program Files\\Example\\Example.exe" --windowed',
-      next: ['Exit'],
-    },
-    Exit: { action: 'StopApp', package: 'Example.exe' },
-  };
-  const task = {
-    name: 'launch',
-    entry: 'Launch',
-    controller: ['desktop'],
-    pipeline_override: pipeline,
-  };
-  const instanceSetup = {
-    id: instance,
-    name: 'child desktop',
-    isRunning: false,
-    savedDevice: { localConnection: { type: 'Win32ChildSession' } },
-    selectedTasks: [
-      {
-        id: 'host-preparation',
-        enabled: true,
-        taskName: pretaskName(preparation),
-        optionValues: {},
-      },
-      { id: 'launch-task', enabled: true, taskName: task.name, optionValues: {} },
-    ],
-    preActions: [{ id: 'host-action', enabled: true, program: 'action-on-host.exe', args: '' }],
-  };
-  const operations = [];
-  let stateConnected = true;
-  let connId = 203;
-  Object.assign(maaService, {
-    setPreActionStop: async () => {},
-    runPretask: async (_id, exec) => {
-      operations.push(`pretask:${exec}`);
-      return 0;
-    },
-    runAction: async (_id, exec) => {
-      operations.push(`preaction:${exec}`);
-      return 0;
-    },
-    getInstanceState: async () => ({
-      connectionStatus: stateConnected ? 'Connected' : 'Disconnected',
-      resourceLoaded: true,
-    }),
-    connectController: async (_id, config) => {
-      operations.push(`connect:${config.type}`);
-      stateConnected = true;
-      callback('Controller.Action.Succeeded', { ctrl_id: connId++ });
-      return connId - 1;
-    },
-    startTasks: async (_id, configs) => {
-      operations.push('submit');
-      check(
-        `${operations.includes('connect:Win32ChildSession') ? 'reconnected' : 'reused'} child desktop receives the exact StartApp and StopApp pipeline`,
-        configs.length === 1 &&
-          configs[0].entry === 'Launch' &&
-          JSON.stringify(JSON.parse(configs[0].pipeline_override)) === JSON.stringify([pipeline]),
-      );
-      return [42];
-    },
+  useAppStore.setState({
+    activeInstanceId: desktop.name,
+    instances: [legacyDesktop],
+    instanceConnectionStatus: { desktop: 'Disconnected' },
+    instanceResourceLoaded: { desktop: true },
   });
-  useAppStore.setState((state) => ({
-    instances: [instanceSetup],
-    instanceConnectionStatus: { [instance]: 'Connected' },
-    instanceResourceLoaded: { [instance]: true },
-    projectInterface: { ...state.projectInterface, pretask: [preparation], task: [task] },
-  }));
   render(<Toolbar showAddPanel={false} onToggleAddPanel={() => {}} />);
   await settle();
-  const start = async () => taskStartService.start(useAppStore.getState().instances[0]);
+  const started = await taskStartService.start(legacyDesktop);
   check(
-    'host preparation runs before submitting to the existing child desktop',
-    (await start()) &&
-      operations.join() === 'pretask:prepare-on-host.exe,preaction:action-on-host.exe,submit',
+    'task startup finds a real window and forwards the project BindTarget unchanged',
+    started &&
+      searches.length === 2 &&
+      searches[1].join() === '^UnityWndClass$,^Endfield$' &&
+      connections.at(-1)?.type === 'Win32' &&
+      connections.at(-1).handle === 42 &&
+      connections.at(-1).mouse_method === 1024 &&
+      connections.at(-1).keyboard_method === 4 &&
+      JSON.stringify(JSON.parse(submitted[0].pipeline_override)) === JSON.stringify([pipeline]),
   );
 
-  operations.length = 0;
-  stateConnected = false;
-  useAppStore.setState({ instances: [instanceSetup] });
-  await settle();
-  check(
-    'a genuinely disconnected child desktop reconnects before task submission',
-    (await start()) &&
-      operations.join() ===
-        'pretask:prepare-on-host.exe,preaction:action-on-host.exe,connect:Win32ChildSession,submit',
-  );
+  render(null);
+  const custom = { name: 'custom', type: 'Custom', custom: { library: 'fixture' } };
+  const other = { ...instance(custom), id: 'other' };
+  for (const result of ['Succeeded', 'Failed']) {
+    const ctrl_id = result === 'Succeeded' ? 301 : 302;
+    maaService.connectController = async () => ctrl_id;
+    useAppStore.setState({
+      activeInstanceId: custom.name,
+      instances: [instance(custom), other],
+      projectInterface: { ...useAppStore.getState().projectInterface, controller: [custom] },
+      selectedController: { custom: custom.name, other: custom.name },
+      instanceConnectionStatus: { custom: 'Disconnected', other: 'Disconnected' },
+      instanceResourceLoaded: {},
+    });
+    render(<ConnectionPanel />);
+    await settle();
+    button('controller.connect')?.click();
+    await waitFor(() => useAppStore.getState().ctrlIdToName[ctrl_id] !== undefined);
+    useAppStore.getState().restoreBackendStates(
+      {
+        instances: result === 'Succeeded' ? { custom: { connected: false } } : {},
+        cachedAdbDevices: [],
+        cachedWin32Windows: [],
+        cachedWlrootsSockets: [],
+        cachedGamescopeInstances: [],
+      },
+      { skipRunningState: true },
+    );
+    await settle();
+    check(
+      `pending connection survives a ${result === 'Succeeded' ? 'disconnected' : 'missing'} backend snapshot`,
+      useAppStore.getState().instanceConnectionStatus.custom === 'Connecting' &&
+        button('controller.connect')?.disabled,
+    );
+    useAppStore.setState({ activeInstanceId: other.id });
+    await settle();
+    callback(`Controller.Action.${result}`, { ctrl_id });
+    const expected = result === 'Succeeded' ? 'Connected' : 'Disconnected';
+    await waitFor(() => useAppStore.getState().instanceConnectionStatus.custom === expected);
+    await settle();
+    const connect = button('controller.connect');
+    check(
+      `late connection result (${result}) stays with the original instance`,
+      useAppStore.getState().instanceConnectionStatus.custom === expected &&
+        connect &&
+        !connect.disabled &&
+        !document.body.textContent.includes(i18n.t('controller.connectionFailed')),
+    );
+    render(null);
+  }
 }
 
 async function probeDashboardQueue() {
@@ -606,7 +592,7 @@ async function probeDashboardQueue() {
 }
 
 probe()
-  .then(probeLocalConnectionPanel)
+  .then(probeProjectConnections)
   .then(probeDashboardQueue)
   .catch((error) => results.push({ name: String(error.stack || error), passed: false }))
   .finally(() => {

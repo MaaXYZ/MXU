@@ -462,28 +462,6 @@ export default {
 
   // Controller
   controller: {
-    connectionMode: 'Connection mode',
-    harmonyOS: 'HarmonyOS (HDC)',
-    harmonyOSDescription:
-      'Install hdc on the MXU host and add it to PATH. Leave the serial blank only if exactly one device is connected.',
-    harmonyOSSerial: 'HDC device serial (optional)',
-    harmonyOSHdcNotFound: 'MXU could not find hdc on the host’s PATH.',
-    harmonyOSSerialInvalid: 'Enter a valid HDC device serial without spaces.',
-    harmonyOSUnavailable:
-      'The installed MaaFramework package could not create a HarmonyOS controller.',
-    win32ChildSession: 'Windows child desktop (RDP)',
-    localControllerHostAccessRequired:
-      'Start this connection in the MXU desktop app or in a browser at localhost on the MXU host.',
-    win32ChildSessionBusy:
-      'Another Windows child desktop connection is still starting. Finish or dismiss the Windows sign-in prompt before retrying.',
-    win32ChildSessionConnectTimeout:
-      'The Windows child desktop Provider did not respond in time. Try connecting again.',
-    win32ChildSessionDescription:
-      'Controls the whole child desktop instead of a window on the main desktop. Complete or dismiss any sign-in prompt in Windows.',
-    win32ChildSessionUnsupportedPlatform:
-      'Windows child desktops are only available on Windows hosts.',
-    win32ChildSessionStartFailed:
-      'Could not start the Windows child desktop. Check that your Windows edition supports child sessions, that the MaaFramework Provider is installed, and that the session is free.',
     title: 'Controller',
     selectController: 'Select Controller',
     adb: 'Android Device',
@@ -519,7 +497,8 @@ export default {
     disconnect: 'Disconnect',
     selectDevice: 'Select a device',
     frameworkVersionRequired: 'This connection requires MaaFramework {{version}} or later',
-    deferredWindowDescription: 'Start the app with StartApp and select its window with BindTarget.',
+    methodInvalid: 'Invalid {{field}} in interface.json. Specify one method supported by PI.',
+    windowRegexInvalid: 'Check the window matching regular expressions in interface.json.',
     customControllerNotDeclared: 'This project does not declare the selected custom controller.',
     customConfigInvalid:
       'Check the custom controller’s library and config fields in interface.json.',
@@ -528,7 +507,6 @@ export default {
     iosCaptureMethodInvalid:
       'Use Stream or ScreenshotService for iOS capture, or combine them with | or a comma.',
     iosToolkitRequired: 'Install MaaToolkit alongside MaaFramework to discover iOS devices.',
-    deferredWindow: 'Bind the window during the task',
     selectWindow: 'Select a window',
     noDevices: 'No devices found',
     noWindows: 'No windows found',
