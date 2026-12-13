@@ -124,7 +124,7 @@ export function WebServerSection() {
               {t('webserver.address')}:{' '}
               <button
                 onClick={handleOpenWebServer}
-                className="inline-flex items-center gap-1 font-mono text-accent hover:text-accent/80 hover:underline transition-colors"
+                className="inline-flex items-center gap-1 font-mono text-accent hover:underline transition-colors"
               >
                 {webServerAddress}
                 <ExternalLink className="w-3 h-3" />
@@ -202,7 +202,7 @@ export function WebServerSection() {
                 </button>
                 <button
                   onClick={handleRestart}
-                  className="px-3 py-1 bg-accent text-white rounded hover:bg-accent/90 transition-colors"
+                  className="px-3 py-1 accent-action rounded transition-colors"
                 >
                   {t('webserver.restartNow')}
                 </button>

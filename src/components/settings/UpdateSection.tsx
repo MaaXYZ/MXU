@@ -1,3 +1,4 @@
+import { preferredScrollBehavior } from '@/utils/scroll';
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -286,7 +287,7 @@ export function UpdateSection() {
 
   // 慢速下载引导：本身已在更新分区内，把 CDK 输入框滚进视野即可，不抢焦点
   const handleScrollToCdkInput = useCallback(() => {
-    cdkInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    cdkInputRef.current?.scrollIntoView({ behavior: preferredScrollBehavior(), block: 'center' });
   }, []);
 
   // 获取错误码对应的翻译文本
@@ -454,7 +455,7 @@ export function UpdateSection() {
                   className={clsx(
                     'flex-1 px-4 py-2.5 rounded-lg text-sm font-medium transition-colors',
                     mirrorChyanSettings.channel === 'stable'
-                      ? 'bg-accent text-white'
+                      ? 'bg-accent text-on-accent'
                       : 'bg-bg-tertiary text-text-secondary hover:bg-bg-hover',
                   )}
                 >
@@ -465,7 +466,7 @@ export function UpdateSection() {
                   className={clsx(
                     'flex-1 px-4 py-2.5 rounded-lg text-sm font-medium transition-colors',
                     mirrorChyanSettings.channel === 'beta'
-                      ? 'bg-accent text-white'
+                      ? 'bg-accent text-on-accent'
                       : 'bg-bg-tertiary text-text-secondary hover:bg-bg-hover',
                   )}
                 >
@@ -589,7 +590,7 @@ export function UpdateSection() {
                 ) : downloadStatus === 'completed' && installStatus === 'idle' ? (
                   <button
                     onClick={handleInstallNow}
-                    className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium bg-accent text-white hover:bg-accent-hover transition-colors"
+                    className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium accent-action transition-colors"
                   >
                     <PackageCheck className="w-4 h-4" />
                     {t('mirrorChyan.installNow')}
@@ -602,7 +603,7 @@ export function UpdateSection() {
                       'w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium transition-colors',
                       updateCheckLoading
                         ? 'bg-bg-tertiary text-text-muted cursor-not-allowed'
-                        : 'bg-accent text-white hover:bg-accent-hover',
+                        : 'accent-action',
                     )}
                   >
                     {updateCheckLoading ? (

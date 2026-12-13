@@ -29,6 +29,14 @@ export default {
   },
 
   // 标题栏
+  workspace: {
+    instances: '实例',
+    navigation: '工作区导航',
+    device: '设备',
+    inspector: '设备与运行状态',
+    selection: '已选 {{selected}} / {{total}}',
+    back: '返回工作区',
+  },
   titleBar: {
     newTab: '新标签页',
     closeTab: '关闭标签页',
@@ -297,6 +305,7 @@ export default {
 
   // 任务项
   taskItem: {
+    jumpToGroup: '返回“{{name}}”分组开头',
     options: '配置选项',
     noOptions: '无可配置选项',
     enabled: '已启用',
@@ -546,6 +555,8 @@ export default {
 
   // 日志/信息流
   logs: {
+    compactTitle: '日志',
+    compactHistory: '历史',
     title: '运行日志',
     clear: '清空',
     autoscroll: '自动滚动',

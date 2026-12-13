@@ -444,7 +444,7 @@ export function InstallConfirmModal() {
           {isJustUpdatedMode && (
             <button
               onClick={handleClose}
-              className="px-4 py-2 text-sm bg-accent text-white hover:bg-accent-hover rounded-lg transition-colors"
+              className="px-4 py-2 text-sm accent-action rounded-lg transition-colors"
             >
               {t('mirrorChyan.gotIt')}
             </button>
@@ -475,7 +475,7 @@ export function InstallConfirmModal() {
           {!isJustUpdatedMode && isDownloadComplete && installStatus === 'idle' && (
             <button
               onClick={handleInstall}
-              className="flex items-center gap-2 px-4 py-2 text-sm bg-accent text-white hover:bg-accent-hover rounded-lg transition-colors"
+              className="flex items-center gap-2 px-4 py-2 text-sm accent-action rounded-lg transition-colors"
             >
               <Download className="w-4 h-4" />
               {t('mirrorChyan.installNow')}
@@ -508,7 +508,7 @@ export function InstallConfirmModal() {
                     resetInstallState();
                     handleInstall();
                   }}
-                  className="flex items-center gap-2 px-4 py-2 text-sm bg-accent text-white hover:bg-accent-hover rounded-lg transition-colors"
+                  className="flex items-center gap-2 px-4 py-2 text-sm accent-action rounded-lg transition-colors"
                 >
                   <RefreshCw className="w-4 h-4" />
                   {t('mirrorChyan.retry')}

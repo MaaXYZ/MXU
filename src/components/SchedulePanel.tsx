@@ -186,7 +186,7 @@ function PolicyCard({
                 className={clsx(
                   'px-2 py-1 text-xs rounded border transition-colors',
                   policy.weekdays.length === 7
-                    ? 'bg-accent text-white border-accent'
+                    ? 'bg-accent text-on-accent border-accent'
                     : 'bg-bg-primary text-text-secondary border-border hover:border-accent hover:text-accent',
                 )}
               >
@@ -199,7 +199,7 @@ function PolicyCard({
                   className={clsx(
                     'px-2 py-1 text-xs rounded border transition-colors',
                     policy.weekdays.includes(day)
-                      ? 'bg-accent text-white border-accent'
+                      ? 'bg-accent text-on-accent border-accent'
                       : 'bg-bg-primary text-text-secondary border-border hover:border-accent hover:text-accent',
                   )}
                 >

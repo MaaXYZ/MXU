@@ -28,6 +28,14 @@ export default {
   },
 
   // 標題列
+  workspace: {
+    instances: '實例',
+    navigation: '工作區導覽',
+    device: '裝置',
+    inspector: '裝置與執行狀態',
+    selection: '已選 {{selected}} / {{total}}',
+    back: '返回工作區',
+  },
   titleBar: {
     newTab: '新標籤頁',
     closeTab: '關閉標籤頁',
@@ -293,6 +301,7 @@ export default {
 
   // 任務项
   taskItem: {
+    jumpToGroup: '回到「{{name}}」群組開頭',
     options: '設定選項',
     noOptions: '無可設定選項',
     enabled: '已啟用',
@@ -542,6 +551,8 @@ export default {
 
   // 日誌/資訊流
   logs: {
+    compactTitle: '日誌',
+    compactHistory: '歷史',
     title: '執行日誌',
     clear: '清空',
     autoscroll: '自動捲動',

@@ -107,7 +107,7 @@ export function ExportLogsModal({
             {status === 'success' && onOpen && (
               <button
                 onClick={onOpen}
-                className="flex items-center gap-1.5 px-4 py-2 text-sm bg-accent text-white hover:bg-accent-hover rounded-lg transition-colors"
+                className="flex items-center gap-1.5 px-4 py-2 text-sm accent-action rounded-lg transition-colors"
               >
                 <FolderOpen className="w-4 h-4" />
                 {t('common.open')}

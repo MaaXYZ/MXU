@@ -1,21 +1,21 @@
 {
   "name": "light",
   "bg": {
-    "primary": "#fafafa",
+    "primary": "#f6f7f9",
     "secondary": "#ffffff",
-    "tertiary": "#f4f4f5",
-    "hover": "#e4e4e7",
-    "active": "#d4d4d8"
+    "tertiary": "#edf0f4",
+    "hover": "#e1e6ed",
+    "active": "#d4dce6"
   },
   "text": {
-    "primary": "#18181b",
-    "secondary": "#52525b",
-    "tertiary": "#71717a",
-    "muted": "#a1a1aa"
+    "primary": "#1b2532",
+    "secondary": "#445264",
+    "tertiary": "#566374",
+    "muted": "#606d7b"
   },
   "border": {
-    "default": "#e4e4e7",
-    "strong": "#d4d4d8"
+    "default": "#d8dee6",
+    "strong": "#b9c4d0"
   },
   "shadow": {
     "sm": "0 1px 2px 0 rgb(0 0 0 / 0.05)",

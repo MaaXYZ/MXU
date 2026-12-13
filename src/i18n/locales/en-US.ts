@@ -34,6 +34,14 @@ export default {
   },
 
   // Title bar
+  workspace: {
+    instances: 'Instances',
+    navigation: 'Workspace navigation',
+    device: 'Device',
+    inspector: 'Device & activity',
+    selection: '{{selected}} of {{total}} selected',
+    back: 'Back to workspace',
+  },
   titleBar: {
     newTab: 'New Tab',
     closeTab: 'Close Tab',
@@ -318,6 +326,7 @@ export default {
 
   // Task item
   taskItem: {
+    jumpToGroup: 'Back to the start of {{name}}',
     options: 'Options',
     noOptions: 'No configurable options',
     enabled: 'Enabled',
@@ -580,6 +589,8 @@ export default {
 
   // Logs
   logs: {
+    compactTitle: 'Logs',
+    compactHistory: 'History',
     title: 'Logs',
     clear: 'Clear',
     autoscroll: 'Auto Scroll',

@@ -541,8 +541,73 @@ async function probeLocalConnectionPanel() {
   );
 }
 
+async function probeDashboardQueue() {
+  const instanceId = 'queue-filter';
+  const incompatible = {
+    id: 'wrong-device',
+    taskName: 'WindowsTask',
+    enabled: true,
+    optionValues: {},
+  };
+  const once = {
+    id: 'once',
+    taskName: 'AndroidTask',
+    enabled: false,
+    runOnce: true,
+    optionValues: {},
+  };
+  useAppStore.setState({
+    activeInstanceId: instanceId,
+    instances: [
+      {
+        id: instanceId,
+        name: 'Mixed queue',
+        controllerName: 'android',
+        isRunning: false,
+        selectedTasks: [incompatible],
+      },
+    ],
+    projectInterface: {
+      name: 'Queue fixture',
+      controller: [
+        { name: 'windows', type: 'Win32' },
+        { name: 'android', type: 'Adb' },
+      ],
+      resource: [{ name: 'r' }],
+      task: [
+        { name: 'WindowsTask', entry: 'Windows', controller: ['windows'] },
+        { name: 'AndroidTask', entry: 'Android', controller: ['android'] },
+      ],
+    },
+    instanceConnectionStatus: { [instanceId]: 'Connected' },
+    instanceResourceLoaded: { [instanceId]: true },
+  });
+  let submitted;
+  maaService.startTasks = async (_id, tasks) => {
+    submitted = tasks;
+    return [31];
+  };
+  render(<DashboardView />);
+  await settle();
+  check(
+    'an incompatible checked task cannot enable dashboard Start',
+    !button('taskList.startTasks'),
+  );
+  useAppStore.getState().updateInstance(instanceId, { selectedTasks: [incompatible, once] });
+  await settle();
+  const start = button('taskList.startTasks');
+  check('a compatible run-once task enables dashboard Start', start && !start.disabled);
+  start?.click();
+  await waitFor(() => submitted);
+  check(
+    'dashboard submits only the compatible run-once entry for the saved controller',
+    submitted?.length === 1 && submitted[0].selected_task_id === 'once',
+  );
+}
+
 probe()
   .then(probeLocalConnectionPanel)
+  .then(probeDashboardQueue)
   .catch((error) => results.push({ name: String(error.stack || error), passed: false }))
   .finally(() => {
     root.unmount();

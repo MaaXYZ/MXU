@@ -11,6 +11,7 @@ import type {
   AccentInfo,
   CustomAccent,
 } from './types';
+import { readableTint, textOnFill } from './contrast';
 import { createLogger } from '@/utils/logger';
 import { resolveLanguagePreference, type LanguagePreference } from '@/i18n';
 
@@ -103,7 +104,20 @@ function applyCSSVariables(mode: ModeTheme, accent: AccentTheme, isDark: boolean
   // 强调色（根据模式选择浅色或深色背景）
   root.style.setProperty('--color-accent', accent.default);
   root.style.setProperty('--color-accent-hover', accent.hover);
-  root.style.setProperty('--color-accent-light', isDark ? accent.lightDark : accent.light);
+  const tint = isDark ? accent.lightDark : accent.light;
+  root.style.setProperty(
+    '--color-accent-light',
+    readableTint(tint, mode.text.primary, mode.bg.tertiary),
+  );
+  root.style.setProperty('--color-on-accent', textOnFill(accent.default));
+  root.style.setProperty('--color-icon-on-accent', textOnFill(accent.default, 3));
+  root.style.setProperty('--color-on-accent-hover', textOnFill(accent.hover));
+
+  // 在较深的浅色表面 / 较亮的深色表面上校验文字，保留原有填充色。
+  const ink = (color: string) => readableTint(color, mode.bg.hover, mode.text.primary);
+  root.style.setProperty('--color-accent-text', ink(accent.default));
+  root.style.setProperty('--color-warning-text', ink(fixedSemanticColors.warning));
+  root.style.setProperty('--color-error-text', ink(fixedSemanticColors.error));
 
   // 语义色
   // success 和 info 使用强调色，让 UI 更统一

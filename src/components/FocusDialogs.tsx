@@ -64,7 +64,7 @@ function FocusDialogView({ dialog }: { dialog: FocusDialog }) {
               onClick={() => {
                 void confirm();
               }}
-              className="rounded-md bg-accent px-5 py-2 text-white disabled:opacity-50"
+              className="rounded-md bg-accent px-5 py-2 text-on-accent disabled:opacity-50"
             >
               {t('common.confirm')}
             </button>
