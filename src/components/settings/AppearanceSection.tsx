@@ -12,6 +12,7 @@ import {
 } from '@dnd-kit/core';
 import { SortableContext, rectSortingStrategy } from '@dnd-kit/sortable';
 
+import { getSupportedLanguages, type LanguagePreference, type SupportedLanguage } from '@/i18n';
 import { useAppStore } from '@/stores/appStore';
 import { getAccentInfoList, type AccentColor, type CustomAccent } from '@/themes';
 import { SortableAccentTile } from './SortableAccentTile';
@@ -23,6 +24,14 @@ import gugugagaThumbnail from '@/assets/skins/gugugaga-idle.webp';
 import deepseekLicense from '@/assets/skins/LICENSE.deepseek.txt?raw';
 import '@/components/skins/choices.css';
 import { BUILTIN_SKIN_IDS } from '@/skins/types';
+
+const languageNames: Record<SupportedLanguage, string> = {
+  'zh-CN': '简体中文',
+  'zh-TW': '繁體中文',
+  'en-US': 'English',
+  'ja-JP': '日本語',
+  'ko-KR': '한국어',
+};
 
 const SKIN_CHOICE_LABEL_KEYS = {
   default: 'settings.skinDefault',
@@ -90,12 +99,6 @@ export function AppearanceSection({
     [customAccentIds, reorderCustomAccents],
   );
 
-  const handleLanguageChange = (
-    lang: 'system' | 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'ko-KR',
-  ) => {
-    setLanguage(lang);
-  };
-
   return (
     <section id="section-appearance" className="space-y-4 scroll-mt-4">
       <h2 className="text-sm font-semibold text-text-primary uppercase tracking-wider flex items-center gap-2">
@@ -103,61 +106,51 @@ export function AppearanceSection({
         {t('settings.appearance')}
       </h2>
 
-      {/* 语言 */}
-      <div className="bg-bg-secondary rounded-xl p-4 border border-border">
-        <div className="flex items-center gap-3 mb-3">
-          <Globe className="w-5 h-5 text-accent" />
-          <span className="font-medium text-text-primary">{t('settings.language')}</span>
-        </div>
-        <div className="grid grid-cols-2 gap-2">
-          {(['system', 'zh-CN', 'zh-TW', 'en-US', 'ja-JP', 'ko-KR'] as const).map((lang) => (
-            <button
-              key={lang}
-              onClick={() => handleLanguageChange(lang)}
-              className={clsx(
-                'px-4 py-2.5 rounded-lg text-sm font-medium transition-colors',
-                language === lang
-                  ? 'bg-accent text-white'
-                  : 'bg-bg-tertiary text-text-secondary hover:bg-bg-hover',
-              )}
-            >
-              {lang === 'system'
-                ? t('settings.languageSystem')
-                : lang === 'zh-CN'
-                  ? '简体中文'
-                  : lang === 'zh-TW'
-                    ? '繁體中文'
-                    : lang === 'en-US'
-                      ? 'English'
-                      : lang === 'ja-JP'
-                        ? '日本語'
-                        : '한국어'}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* 主题 */}
-      <div className="bg-bg-secondary rounded-xl p-4 border border-border">
-        <div className="flex items-center gap-3 mb-3">
-          <Palette className="w-5 h-5 text-accent" />
-          <span className="font-medium text-text-primary">{t('settings.theme')}</span>
-        </div>
-        <div className="flex gap-2">
-          {(['system', 'light', 'dark'] as const).map((t_) => (
-            <button
-              key={t_}
-              onClick={() => setTheme(t_)}
-              className={clsx(
-                'flex-1 px-4 py-2.5 rounded-lg text-sm font-medium transition-colors',
-                theme === t_
-                  ? 'bg-accent text-white'
-                  : 'bg-bg-tertiary text-text-secondary hover:bg-bg-hover',
-              )}
-            >
-              {t(`settings.theme${t_.charAt(0).toUpperCase() + t_.slice(1)}`)}
-            </button>
-          ))}
+      <div className="divide-y divide-border rounded-xl border border-border bg-bg-secondary">
+        <label className="appearance-row">
+          <span>
+            <Globe />
+            {t('settings.language')}
+          </span>
+          <select
+            value={language}
+            onChange={(event) => setLanguage(event.target.value as LanguagePreference)}
+            className="rounded-md border border-border-strong bg-bg-secondary px-2 py-1.5 text-sm text-text-primary"
+          >
+            <option value="system">{t('settings.languageSystem')}</option>
+            {getSupportedLanguages().map((lang) => (
+              <option key={lang} value={lang} lang={lang}>
+                {languageNames[lang]}
+              </option>
+            ))}
+          </select>
+        </label>
+        <div className="appearance-row">
+          <span id="theme-label">
+            <Palette />
+            {t('settings.theme')}
+          </span>
+          <div
+            role="group"
+            aria-labelledby="theme-label"
+            className="inline-flex gap-0.5 rounded-lg bg-bg-tertiary p-0.5"
+          >
+            {(['system', 'light', 'dark'] as const).map((mode) => (
+              <button
+                key={mode}
+                onClick={() => setTheme(mode)}
+                aria-pressed={theme === mode}
+                className={clsx(
+                  'rounded-md px-2.5 py-1.5 text-sm transition-colors',
+                  theme === mode
+                    ? 'bg-bg-secondary text-text-primary font-semibold shadow-sm'
+                    : 'text-text-secondary hover:bg-bg-hover',
+                )}
+              >
+                {t(`settings.theme${mode.charAt(0).toUpperCase() + mode.slice(1)}`)}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
@@ -199,18 +192,10 @@ export function AppearanceSection({
                   <i />
                 </span>
                 <span className="skin-choice-preview__tabs">
+                  {id === 'gugugaga' && <img src={SKIN_THUMBNAILS[id]} alt="" draggable={false} />}
                   <i />
                   <i />
                 </span>
-                {id === 'gugugaga' && (
-                  <span className="skin-choice-preview__hero">
-                    <span>
-                      <i />
-                      <i />
-                    </span>
-                    <img src={SKIN_THUMBNAILS[id]} alt="" draggable={false} />
-                  </span>
-                )}
                 <span className="skin-choice-preview__workspace">
                   <span className="skin-choice-preview__tasks">
                     <span className="skin-choice-preview__row" />

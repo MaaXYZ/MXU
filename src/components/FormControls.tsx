@@ -38,8 +38,8 @@ export function SwitchButton({ value, onChange, disabled, tabIndex }: SwitchButt
     >
       <span
         className={clsx(
-          'absolute top-1 left-1 w-4 h-4 rounded-full bg-white shadow-sm transition-transform duration-200',
-          value ? 'translate-x-5' : 'translate-x-0',
+          'absolute top-1 left-1 w-4 h-4 rounded-full shadow-sm transition-transform duration-200',
+          value ? 'translate-x-5 bg-icon-on-accent' : 'translate-x-0 bg-white',
         )}
       />
     </button>

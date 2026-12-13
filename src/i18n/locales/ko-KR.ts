@@ -29,6 +29,14 @@ export default {
   },
 
   // 타이틀바
+  workspace: {
+    instances: '인스턴스',
+    navigation: '작업 공간 탐색',
+    device: '기기',
+    inspector: '기기 및 실행 상태',
+    selection: '{{total}}개 중 {{selected}}개 선택',
+    back: '작업 공간으로 돌아가기',
+  },
   titleBar: {
     newTab: '새 탭',
     closeTab: '탭 닫기',
@@ -306,6 +314,7 @@ export default {
 
   // 작업 항목
   taskItem: {
+    jumpToGroup: '{{name}} 그룹의 처음으로 이동',
     options: '옵션 설정',
     noOptions: '설정 가능한 옵션이 없습니다',
     enabled: '활성화됨',
@@ -567,6 +576,8 @@ export default {
 
   // 로그
   logs: {
+    compactTitle: '로그',
+    compactHistory: '기록',
     title: '실행 로그',
     clear: '지우기',
     autoscroll: '자동 스크롤',

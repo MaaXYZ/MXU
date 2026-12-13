@@ -30,6 +30,7 @@ export function TriStateCheckbox({
       type="button"
       role="checkbox"
       aria-checked={state === 'on' ? true : state === 'once' ? 'mixed' : false}
+      aria-label={title}
       disabled={disabled}
       title={title}
       onClick={(e) => {
@@ -41,7 +42,7 @@ export function TriStateCheckbox({
         'w-4 h-4 rounded border flex items-center justify-center flex-shrink-0 transition-colors',
         disabled ? 'cursor-not-allowed opacity-50' : 'cursor-pointer',
         state === 'off' && 'border-border-strong bg-bg-primary hover:border-accent/60',
-        state === 'on' && 'border-accent bg-accent text-white',
+        state === 'on' && 'border-accent bg-accent text-icon-on-accent',
         state === 'once' && 'border-accent bg-accent/15 text-accent hover:bg-accent/25',
       )}
     >

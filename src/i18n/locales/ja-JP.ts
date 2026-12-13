@@ -30,6 +30,14 @@ export default {
   },
 
   // タイトルバー
+  workspace: {
+    instances: 'インスタンス',
+    navigation: 'ワークスペースのナビゲーション',
+    device: 'デバイス',
+    inspector: 'デバイスと実行状況',
+    selection: '{{total}} 件中 {{selected}} 件を選択',
+    back: 'ワークスペースに戻る',
+  },
   titleBar: {
     newTab: '新しいタブ',
     closeTab: 'タブを閉じる',
@@ -314,6 +322,7 @@ export default {
 
   // タスク項目
   taskItem: {
+    jumpToGroup: '「{{name}}」の先頭に戻る',
     options: 'オプション設定',
     noOptions: '設定可能なオプションはありません',
     enabled: '有効',
@@ -581,6 +590,8 @@ export default {
 
   // ログ
   logs: {
+    compactTitle: 'ログ',
+    compactHistory: '履歴',
     title: '実行ログ',
     clear: 'クリア',
     autoscroll: '自動スクロール',

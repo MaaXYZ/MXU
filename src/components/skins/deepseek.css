@@ -129,11 +129,6 @@
   background-size: 16px 16px;
 }
 
-.skin-shell[data-mxu-skin='deepseek'] [data-skin-slot='task-item'] {
-  border-color: var(--color-border);
-  box-shadow: var(--shadow-sm);
-}
-
 .skin-shell[data-mxu-skin='deepseek'] [data-skin-slot='toolbar'] {
   border-top: 1px dashed var(--rice-stitch);
   border-radius: 0 0 11px 11px;
