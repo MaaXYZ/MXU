@@ -497,6 +497,7 @@ export default {
     disconnect: 'Disconnect',
     selectDevice: 'Select a device',
     frameworkVersionRequired: 'This connection requires MaaFramework {{version}} or later',
+    methodInvalid: 'Invalid {{field}} in interface.json. Specify one method supported by PI.',
     windowRegexInvalid: 'Check the window matching regular expressions in interface.json.',
     customControllerNotDeclared: 'This project does not declare the selected custom controller.',
     customConfigInvalid:

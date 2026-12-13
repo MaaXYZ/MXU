@@ -466,6 +466,7 @@ export default {
     disconnect: '中斷連接',
     selectDevice: '請選擇裝置',
     frameworkVersionRequired: '此連線需要 MaaFramework {{version}} 或更新版本',
+    methodInvalid: 'interface.json 中的 {{field}} 值無效，請依 PI 協定指定一種支援的方式。',
     windowRegexInvalid: '請檢查 interface.json 中的視窗比對正規表示式。',
     customControllerNotDeclared: '目前專案未宣告所選的自訂控制器。',
     customConfigInvalid: '請檢查 interface.json 中自訂控制器的 library 和 config 欄位。',

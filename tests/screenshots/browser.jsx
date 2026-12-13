@@ -349,7 +349,12 @@ async function probeProjectConnections() {
   const desktop = {
     name: 'desktop',
     type: 'Win32',
-    win32: { class_regex: '^UnityWndClass$', window_regex: '^Endfield$' },
+    win32: {
+      class_regex: '^UnityWndClass$',
+      window_regex: '^Endfield$',
+      mouse: 'AnchoredTouch',
+      keyboard: 'PostMessage',
+    },
   };
   const phone = { name: 'phone', type: 'Adb' };
   const pipeline = { Launch: { action: 'BindTarget', win32: { window_regex: '^Game$' } } };
@@ -423,7 +428,9 @@ async function probeProjectConnections() {
     'Win32 reconnect uses the project filters and a real handle despite legacy overrides',
     searches[0]?.join() === '^UnityWndClass$,^Endfield$' &&
       connections[0]?.type === 'Win32' &&
-      connections[0].handle === 42,
+      connections[0].handle === 42 &&
+      connections[0].mouse_method === 1024 &&
+      connections[0].keyboard_method === 4,
   );
   const deviceButton = () =>
     document
@@ -463,6 +470,8 @@ async function probeProjectConnections() {
       searches[1].join() === '^UnityWndClass$,^Endfield$' &&
       connections.at(-1)?.type === 'Win32' &&
       connections.at(-1).handle === 42 &&
+      connections.at(-1).mouse_method === 1024 &&
+      connections.at(-1).keyboard_method === 4 &&
       JSON.stringify(JSON.parse(submitted[0].pipeline_override)) === JSON.stringify([pipeline]),
   );
 

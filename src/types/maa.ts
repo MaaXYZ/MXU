@@ -1,8 +1,6 @@
 import type { ControllerDisplayOptions, IOSConfig } from './interface';
 // MaaFramework 类型定义
 
-import { loggers } from '@/utils/logger';
-
 /** ADB 设备信息 */
 export interface AdbDevice {
   name: string;
@@ -124,61 +122,46 @@ export interface InstanceRuntimeInfo {
   currentTaskId: number | null;
 }
 
-/** Win32 截图方法 */
-export const Win32ScreencapMethod = {
-  None: 0n,
-  GDI: 1n,
-  FramePool: 1n << 1n,
-  DXGI_DesktopDup: 1n << 2n,
-  DXGI_DesktopDup_Window: 1n << 3n,
-  PrintWindow: 1n << 4n,
-  ScreenDC: 1n << 5n,
-  Foreground: (1n << 3n) | (1n << 5n), // DXGI_DesktopDup_Window | ScreenDC
-  Background: (1n << 1n) | (1n << 4n), // FramePool | PrintWindow
-} as const;
-
-/** Win32 输入方法 */
-export const Win32InputMethod = {
-  None: 0n,
-  Seize: 1n,
-  SendMessage: 1n << 1n,
-  PostMessage: 1n << 2n,
-  LegacyEvent: 1n << 3n,
-  PostThreadMessage: 1n << 4n,
-  SendMessageWithCursorPos: 1n << 5n,
-  PostMessageWithCursorPos: 1n << 6n,
-  SendMessageWithWindowPos: 1n << 7n,
-  PostMessageWithWindowPos: 1n << 8n,
-  Interception: 1n << 9n,
-  AnchoredTouch: 1n << 10n,
-} as const;
-
-/** Win32 截图方法名称映射 */
-export const Win32ScreencapMethodNames: Record<string, bigint> = {
-  GDI: Win32ScreencapMethod.GDI,
-  FramePool: Win32ScreencapMethod.FramePool,
-  DXGI_DesktopDup: Win32ScreencapMethod.DXGI_DesktopDup,
-  DXGI_DesktopDup_Window: Win32ScreencapMethod.DXGI_DesktopDup_Window,
-  PrintWindow: Win32ScreencapMethod.PrintWindow,
-  ScreenDC: Win32ScreencapMethod.ScreenDC,
-  Foreground: Win32ScreencapMethod.Foreground,
-  Background: Win32ScreencapMethod.Background,
+// PI 只允许选择一种方式。AnchoredTouch 仅适用于鼠标。
+const win32KeyboardMethods = {
+  Seize: 1,
+  SendMessage: 1 << 1,
+  PostMessage: 1 << 2,
+  LegacyEvent: 1 << 3,
+  SendMessageWithCursorPos: 1 << 5,
+  PostMessageWithCursorPos: 1 << 6,
+  SendMessageWithWindowPos: 1 << 7,
+  PostMessageWithWindowPos: 1 << 8,
+  Interception: 1 << 9,
 };
 
-/** Win32 输入方法名称映射 */
-export const Win32InputMethodNames: Record<string, bigint> = {
-  Seize: Win32InputMethod.Seize,
-  SendMessage: Win32InputMethod.SendMessage,
-  PostMessage: Win32InputMethod.PostMessage,
-  LegacyEvent: Win32InputMethod.LegacyEvent,
-  PostThreadMessage: Win32InputMethod.PostThreadMessage,
-  SendMessageWithCursorPos: Win32InputMethod.SendMessageWithCursorPos,
-  PostMessageWithCursorPos: Win32InputMethod.PostMessageWithCursorPos,
-  SendMessageWithWindowPos: Win32InputMethod.SendMessageWithWindowPos,
-  PostMessageWithWindowPos: Win32InputMethod.PostMessageWithWindowPos,
-  Interception: Win32InputMethod.Interception,
-  AnchoredTouch: Win32InputMethod.AnchoredTouch,
+const gamepadScreencapMethods = {
+  GDI: 1,
+  FramePool: 1 << 1,
+  DXGI_DesktopDup: 1 << 2,
+  DXGI_DesktopDup_Window: 1 << 3,
+  PrintWindow: 1 << 4,
+  ScreenDC: 1 << 5,
 };
+
+const windowsMethods = {
+  'win32.mouse': { ...win32KeyboardMethods, AnchoredTouch: 1 << 10 },
+  'win32.keyboard': win32KeyboardMethods,
+  'win32.screencap': {
+    ...gamepadScreencapMethods,
+    Foreground: gamepadScreencapMethods.DXGI_DesktopDup_Window | gamepadScreencapMethods.ScreenDC,
+    Background: gamepadScreencapMethods.FramePool | gamepadScreencapMethods.PrintWindow,
+  },
+  'gamepad.screencap': gamepadScreencapMethods,
+};
+
+export function parseWindowsMethod(field: keyof typeof windowsMethods, name: string): number {
+  const methods: Record<string, number> = windowsMethods[field];
+  if (typeof name !== 'string' || !Object.prototype.hasOwnProperty.call(methods, name)) {
+    throw new Error(`PI_CONTROLLER_METHOD_INVALID: ${field}`);
+  }
+  return methods[name];
+}
 
 /** macOS 截图方法 */
 export const MacOSScreencapMethod = {
@@ -203,37 +186,6 @@ export const MacOSInputMethodNames: Record<string, bigint> = {
   GlobalEvent: MacOSInputMethod.GlobalEvent,
   PostToPid: MacOSInputMethod.PostToPid,
 };
-
-/** 解析 Win32 截图方法名称，支持单个字符串或字符串数组（数组时按位或合并） */
-export function parseWin32ScreencapMethod(name: string | string[]): number {
-  if (Array.isArray(name)) {
-    const combined = name.reduce<bigint>((acc, n) => {
-      const method = Win32ScreencapMethodNames[n];
-      return method !== undefined ? acc | method : acc;
-    }, 0n);
-    return combined !== 0n ? Number(combined) : Number(Win32ScreencapMethod.FramePool);
-  }
-  const method = Win32ScreencapMethodNames[name];
-  if (method !== undefined) {
-    return Number(method);
-  }
-  // 默认使用 FramePool
-  return Number(Win32ScreencapMethod.FramePool);
-}
-
-/** 解析 Win32 输入方法名称 */
-export function parseWin32InputMethod(name: string): number {
-  const method = Win32InputMethodNames[name];
-  if (method !== undefined) {
-    return Number(method);
-  }
-  // 默认使用 Seize；遇到非合规值时记录警告
-  loggers.config.warn('遇到非合规的 Win32 输入方法名称，已回退到默认值 Seize。', {
-    name,
-    fallback: 'Seize',
-  });
-  return Number(Win32InputMethod.Seize);
-}
 
 /** 解析 macOS 截图方法名称；协议未提供默认值时使用 ScreenCaptureKit */
 export function parseMacOSScreencapMethod(name: string): number {

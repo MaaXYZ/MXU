@@ -46,6 +46,11 @@ export function localizeControllerError(error: unknown): unknown {
     if (message.includes(code)) return new Error(i18n.t(`pi.${code}`));
   }
 
+  const invalidMethod = message.match(/PI_CONTROLLER_METHOD_INVALID: ([\w.]+)/);
+  if (invalidMethod) {
+    return new Error(i18n.t('controller.methodInvalid', { field: invalidMethod[1] }));
+  }
+
   const controllerErrors = {
     WINDOW_REGEX_INVALID: 'controller.windowRegexInvalid',
     MAAFW_NOT_INITIALIZED: 'maa.notInitialized',

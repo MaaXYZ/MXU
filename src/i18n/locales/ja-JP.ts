@@ -489,6 +489,8 @@ export default {
     disconnect: '切断',
     selectDevice: 'デバイスを選択してください',
     frameworkVersionRequired: 'この接続には MaaFramework {{version}} 以降が必要です',
+    methodInvalid:
+      'interface.json の {{field}} が無効です。PI でサポートされている方式を 1 つ指定してください。',
     windowRegexInvalid: 'interface.json のウィンドウ検索用の正規表現を確認してください。',
     customControllerNotDeclared:
       '選択したカスタムコントローラーはプロジェクトに定義されていません。',

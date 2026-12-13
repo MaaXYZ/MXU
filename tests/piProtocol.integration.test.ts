@@ -57,6 +57,71 @@ test('controller version errors retain the required prerelease version', () => {
   );
 });
 
+test('Win32 按 PI 区分鼠标、键盘和截图方式，仅省略字段时使用默认值', () => {
+  const build = (win32: import('../src/types/interface.ts').Win32Config) => {
+    const config = controllers.buildDesktopWindowControllerConfig(
+      { name: 'Desktop', type: 'Win32', win32 },
+      42,
+    );
+    assert.ok(config?.type === 'Win32');
+    return [config.mouse_method, config.keyboard_method, config.screencap_method];
+  };
+  assert.deepEqual(build({}), [1, 1, 2]);
+  for (const [method, value] of Object.entries({
+    Seize: 1,
+    SendMessage: 2,
+    PostMessage: 4,
+    LegacyEvent: 8,
+    SendMessageWithCursorPos: 32,
+    PostMessageWithCursorPos: 64,
+    SendMessageWithWindowPos: 128,
+    PostMessageWithWindowPos: 256,
+    Interception: 512,
+  })) {
+    assert.deepEqual(build({ mouse: method, keyboard: method }), [value, value, 2]);
+  }
+  assert.deepEqual(build({ mouse: 'AnchoredTouch', keyboard: 'PostMessage' }), [1024, 4, 2]);
+  for (const [screencap, value] of Object.entries({
+    GDI: 1,
+    FramePool: 2,
+    DXGI_DesktopDup: 4,
+    DXGI_DesktopDup_Window: 8,
+    PrintWindow: 16,
+    ScreenDC: 32,
+    Foreground: 40,
+    Background: 18,
+  })) {
+    assert.deepEqual(build({ screencap }), [1, 1, value]);
+  }
+  for (const [field, value] of [
+    ['keyboard', 'AnchoredTouch'],
+    ['mouse', 'PostThreadMessage'],
+    ['mouse', ''],
+    ['keyboard', 'constructor'],
+    ['screencap', 'Unknown'],
+    ['screencap', ['GDI', 'FramePool']],
+  ] as const) {
+    assert.throws(
+      () => build({ [field]: value }),
+      (error) =>
+        maa.controllerErrorMessage(error) ===
+        i18n.t('controller.methodInvalid', { field: `win32.${field}` }),
+    );
+  }
+});
+
+test('Gamepad 只接受 PI 声明的单一截图方式', () => {
+  const build = (screencap: string) =>
+    controllers.buildDesktopWindowControllerConfig(
+      { type: 'Gamepad', name: 'Pad', gamepad: { window_regex: 'Game', screencap } },
+      42,
+    );
+  const config = build('PrintWindow');
+  assert.ok(config?.type === 'Gamepad');
+  assert.equal(config.screencap_method, 16);
+  assert.throws(() => build('Background'), /PI_CONTROLLER_METHOD_INVALID: gamepad.screencap/);
+});
+
 test('旧配置和最近关闭的实例移除连接覆盖项，保留原生设备与控制器', (t) => {
   Object.defineProperty(globalThis, 'document', {
     configurable: true,

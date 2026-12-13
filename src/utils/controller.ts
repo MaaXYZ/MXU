@@ -9,8 +9,7 @@ import {
   parseLinuxScreencapMethod,
   parseMacOSInputMethod,
   parseMacOSScreencapMethod,
-  parseWin32InputMethod,
-  parseWin32ScreencapMethod,
+  parseWindowsMethod,
 } from '@/types/maa';
 
 export type DesktopWindowControllerType = Extract<ControllerType, 'Win32' | 'MacOS' | 'Gamepad'>;
@@ -84,12 +83,13 @@ export function buildDesktopWindowControllerConfig(
 ): ControllerConfig | null {
   if (controller?.type === 'Win32') {
     if (!handle) return null;
+    const { screencap = 'FramePool', mouse = 'Seize', keyboard = 'Seize' } = controller.win32 ?? {};
     return {
       type: 'Win32',
       handle,
-      screencap_method: parseWin32ScreencapMethod(controller.win32?.screencap || ''),
-      mouse_method: parseWin32InputMethod(controller.win32?.mouse || ''),
-      keyboard_method: parseWin32InputMethod(controller.win32?.keyboard || ''),
+      screencap_method: parseWindowsMethod('win32.screencap', screencap),
+      mouse_method: parseWindowsMethod('win32.mouse', mouse),
+      keyboard_method: parseWindowsMethod('win32.keyboard', keyboard),
       ...getControllerDisplayOptions(controller),
     };
   }
@@ -109,9 +109,10 @@ export function buildDesktopWindowControllerConfig(
       type: 'Gamepad',
       handle,
       gamepad_type: controller.gamepad?.gamepad_type,
-      screencap_method: controller.gamepad?.screencap
-        ? parseWin32ScreencapMethod(controller.gamepad.screencap)
-        : undefined,
+      screencap_method:
+        controller.gamepad?.screencap !== undefined
+          ? parseWindowsMethod('gamepad.screencap', controller.gamepad.screencap)
+          : undefined,
       ...getControllerDisplayOptions(controller),
     };
   }

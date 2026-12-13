@@ -470,6 +470,7 @@ export default {
     disconnect: '断开连接',
     selectDevice: '请选择设备',
     frameworkVersionRequired: '此连接需要 MaaFramework {{version}} 或更高版本',
+    methodInvalid: 'interface.json 中的 {{field}} 取值无效，请按 PI 协议指定一种支持的方式。',
     windowRegexInvalid: '请检查 interface.json 中的窗口匹配正则表达式。',
     customControllerNotDeclared: '当前项目未声明所选的自定义控制器。',
     customConfigInvalid: '请检查 interface.json 中自定义控制器的 library 和 config 字段。',

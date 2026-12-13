@@ -204,7 +204,7 @@ export interface Win32Config {
   window_regex?: string;
   mouse?: string;
   keyboard?: string;
-  screencap?: string | string[];
+  screencap?: string;
 }
 
 export interface MacOSConfig {

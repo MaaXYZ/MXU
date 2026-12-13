@@ -479,6 +479,8 @@ export default {
     disconnect: '연결 해제',
     selectDevice: '기기를 선택하세요',
     frameworkVersionRequired: '이 연결에는 MaaFramework {{version}} 이상이 필요합니다',
+    methodInvalid:
+      'interface.json의 {{field}} 값이 잘못되었습니다. PI에서 지원하는 방식 하나를 지정하세요.',
     windowRegexInvalid: 'interface.json의 창 검색 정규식을 확인하세요.',
     customControllerNotDeclared: '선택한 사용자 지정 컨트롤러가 프로젝트에 정의되어 있지 않습니다.',
     customConfigInvalid:

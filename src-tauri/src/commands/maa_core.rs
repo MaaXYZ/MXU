@@ -1036,6 +1036,13 @@ pub async fn connect_controller_impl(
                 keyboard_method,
                 ..
             } => {
+                let anchored_touch = maa_framework::common::Win32InputMethod::ANCHORED_TOUCH.bits();
+                if *keyboard_method == anchored_touch {
+                    return Err("PI_CONTROLLER_METHOD_INVALID: win32.keyboard".to_string());
+                }
+                if *mouse_method == anchored_touch {
+                    require_controller_version(semver::Version::parse("5.13.0-beta.5").unwrap())?;
+                }
                 let hwnd = handle.get() as *mut std::ffi::c_void;
                 Controller::new_win32(
                     hwnd,
