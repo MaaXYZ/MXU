@@ -1036,12 +1036,9 @@ pub async fn connect_controller_impl(
                 keyboard_method,
                 ..
             } => {
-                let anchored_touch = maa_framework::common::Win32InputMethod::ANCHORED_TOUCH.bits();
-                if *keyboard_method == anchored_touch {
+                use maa_framework::common::Win32InputMethod;
+                if *keyboard_method == Win32InputMethod::ANCHORED_TOUCH.bits() {
                     return Err("PI_CONTROLLER_METHOD_INVALID: win32.keyboard".to_string());
-                }
-                if *mouse_method == anchored_touch {
-                    require_controller_version(semver::Version::parse("5.13.0-beta.5").unwrap())?;
                 }
                 let hwnd = handle.get() as *mut std::ffi::c_void;
                 Controller::new_win32(
@@ -1050,10 +1047,8 @@ pub async fn connect_controller_impl(
                         *screencap_method,
                     )
                     .bits(),
-                    maa_framework::common::Win32InputMethod::from_bits_truncate(*mouse_method)
-                        .bits(),
-                    maa_framework::common::Win32InputMethod::from_bits_truncate(*keyboard_method)
-                        .bits(),
+                    Win32InputMethod::from_bits_truncate(*mouse_method).bits(),
+                    Win32InputMethod::from_bits_truncate(*keyboard_method).bits(),
                 )
                 .map_err(|e| e.to_string())?
             }
