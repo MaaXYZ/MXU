@@ -626,6 +626,8 @@ export default {
       agentStarted: 'Agent started',
       agentConnected: 'Agent connected',
       agentDisconnected: 'Agent disconnected',
+      agentExited:
+        'Agent process exited unexpectedly ({{status}}), tasks stopped. Please check whether system memory is full, free some memory and try again',
       agentFailed: 'Agent start failed',
       agentLogFloodWarning:
         'Agent is in a log flood state. To avoid performance issues, log display has been paused. The complete log is available in the local log file.',

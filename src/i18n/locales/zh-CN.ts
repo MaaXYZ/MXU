@@ -594,6 +594,8 @@ export default {
       agentStarted: 'Agent 已启动',
       agentConnected: 'Agent 已连接',
       agentDisconnected: 'Agent 已断开',
+      agentExited:
+        'Agent 进程意外退出（{{status}}），已停止任务。请检查系统内存是否已满，释放内存后重试',
       agentFailed: 'Agent 启动失败',
       agentLogFloodWarning:
         'Agent 处于日志风暴状态，为避免性能问题已暂停显示日志，完整日志可在本地日志文件中查看',

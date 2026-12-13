@@ -379,6 +379,86 @@ fn agent_spawn_hint_tag(error: &std::io::Error) -> Option<&'static str> {
     None
 }
 
+/// Agent stdout 关闭后，判断它是不是在运行中意外退出
+fn spawn_agent_exit_watcher(
+    app: tauri::AppHandle,
+    instance_id: String,
+    agent_index: usize,
+    pid: u32,
+    stdout_reader: thread::JoinHandle<()>,
+    output_batcher: Arc<AgentOutputBatcher>,
+) {
+    thread::spawn(move || {
+        let _ = stdout_reader.join();
+        // stdout 关闭到进程退出码可读之间可能有短暂间隔
+        for _ in 0..20 {
+            match check_unexpected_agent_exit(&app, &instance_id, pid) {
+                None => return,
+                Some(None) => thread::sleep(Duration::from_millis(100)),
+                Some(Some(status)) => {
+                    error!(
+                        "[agent#{}] Agent process exited unexpectedly: {}",
+                        agent_index, status
+                    );
+                    // 先送出 Agent 最后的输出（如崩溃转储路径），再报错
+                    output_batcher.flush();
+                    let details = serde_json::json!({
+                        "agent_index": agent_index,
+                        "exit_status": status,
+                    });
+                    emit_callback_event(
+                        &app,
+                        &instance_id,
+                        "MXU.Agent.Exited".to_string(),
+                        details.to_string(),
+                    );
+                    let state = app.state::<Arc<MaaState>>();
+                    match super::maa_core::stop_task_impl(&app, &state, &instance_id) {
+                        Ok(()) => {
+                            super::utils::emit_state_changed(&app, &instance_id, "task-stopped")
+                        }
+                        Err(e) => warn!("[agent#{}] Failed to stop tasks: {}", agent_index, e),
+                    }
+                    return;
+                }
+            }
+        }
+        warn!(
+            "[agent#{}] stdout closed but process is still running",
+            agent_index
+        );
+    });
+}
+
+/// 返回 None 表示该 Agent 不在实例的 agent_children 中（已被 MXU 停止回收，或尚未登记），不报错；
+/// Some(None) 表示进程尚未退出，Some(Some(status)) 表示意外退出。
+fn check_unexpected_agent_exit(
+    app: &tauri::AppHandle,
+    instance_id: &str,
+    pid: u32,
+) -> Option<Option<String>> {
+    let state = app.state::<Arc<MaaState>>();
+    let mut instances = state.instances.lock().ok()?;
+    let instance = instances.get_mut(instance_id)?;
+    let pos = instance
+        .agent_children
+        .iter()
+        .position(|child| child.id() == pid)?;
+    let status = match instance.agent_children[pos].try_wait() {
+        Ok(Some(status)) => status,
+        Ok(None) => return Some(None),
+        Err(e) => {
+            warn!("Failed to query agent process {}: {}", pid, e);
+            return None;
+        }
+    };
+    // 卡在 Agent 调用里的任务会无限等待回包，改为立即超时才能停下来
+    if let Some(client) = instance.agent_clients.get(pos) {
+        let _ = client.set_timeout(0);
+    }
+    Some(Some(status.to_string()))
+}
+
 /// 启动单个 Agent 子进程并完成连接
 async fn start_single_agent(
     app: tauri::AppHandle,
@@ -507,11 +587,19 @@ async fn start_single_agent(
         let output_batcher = AgentOutputBatcher::new(app.clone(), instance_id.clone());
 
         if let Some(stdout) = child.stdout.take() {
-            spawn_child_output_reader(
+            let stdout_reader = spawn_child_output_reader(
                 stdout,
                 "stdout",
                 format!("agent#{}", agent_index),
                 log_file.clone(),
+                output_batcher.clone(),
+            );
+            spawn_agent_exit_watcher(
+                app.clone(),
+                instance_id.clone(),
+                agent_index,
+                pid,
+                stdout_reader,
                 output_batcher.clone(),
             );
         }
