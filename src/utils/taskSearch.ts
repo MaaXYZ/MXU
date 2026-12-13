@@ -16,8 +16,12 @@ export function buildTaskSearchIndex(
   detectContentType: (content: string) => string,
 ): TaskSearchEntry[] {
   const groups = new Map(pi.group?.map((group) => [group.name, group.label]));
-  const resolve = (value?: string) =>
-    value?.startsWith('$') ? translations?.[value.slice(1)] : value;
+  const resolve = (value?: string) => {
+    if (!value?.startsWith('$')) return value;
+    const key = value.slice(1);
+    // 与 appStore.resolveI18nText 保持一致，缺译时按钮显示的键名也应可搜索。
+    return translations?.[key] || key;
+  };
 
   return pi.task.map((task) => {
     const names = new Set<string>();
@@ -77,11 +81,11 @@ function isSubsequence(word: string, name: string) {
   return true;
 }
 
-// 跳过首个差异后，剩余字符必须完全相同，不再叠加跳字或第二次纠错。
+// 在同一个名称中尝试不同起点，不为每个候选片段分配子串或编辑距离矩阵。
 function matchesTypo(word: string[], name: string) {
   const chars = Array.from(name);
+  // 三字中文在长名称中只允许同一连续片段内错一个字，避免宽泛地命中任意两字。
   if (word.length === 3 && chars.length > 3) {
-    // 三字中文可命中较长名称中的连续片段，如“信用店”匹配“信用点购物”。
     for (let i = 0; i <= chars.length - 3; i++) {
       const matches =
         Number(chars[i] === word[0]) +
@@ -92,20 +96,33 @@ function matchesTypo(word: string[], name: string) {
     return false;
   }
 
-  if (Math.abs(word.length - chars.length) > 1) return false;
-  let i = 0;
-  while (i < word.length && word[i] === chars[i]) i++;
-  if (i === word.length) return true;
-  let j = i;
-  if (word.length > chars.length) i++;
-  else if (word.length < chars.length) j++;
-  else {
-    const swapped = word[i] === chars[i + 1] && word[i + 1] === chars[i];
-    i += swapped ? 2 : 1;
-    j = i;
+  function matchesRest(i: number, j: number) {
+    for (; i < word.length; i++, j++) if (word[i] !== chars[j]) return false;
+    return true;
   }
-  for (; i < word.length; i++, j++) if (word[i] !== chars[j]) return false;
-  return true;
+
+  const lastStart = chars.length - word.length + 1;
+  for (let start = 0; start <= lastStart; start++) {
+    // 一次编辑至多影响开头的一个字符，先排除首字和次字都无法对齐的起点。
+    if (
+      chars[start] !== word[0] &&
+      chars[start] !== word[1] &&
+      chars[start + 1] !== word[1] &&
+      chars[start + 1] !== word[0]
+    )
+      continue;
+    let i = 0;
+    while (i < word.length && word[i] === chars[start + i]) i++;
+    if (i === word.length) return true;
+
+    // 首个差异只能是替换、多字、漏字或相邻换位，之后必须连续命中剩余字符。
+    const j = start + i;
+    if (matchesRest(i + 1, j + 1) || matchesRest(i + 1, j) || matchesRest(i, j + 1)) return true;
+    if (word[i] === chars[j + 1] && word[i + 1] === chars[j] && matchesRest(i + 2, j + 2)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function searchTasks(index: TaskSearchEntry[], query: string): TaskItem[] {
@@ -124,9 +141,24 @@ export function searchTasks(index: TaskSearchEntry[], query: string): TaskItem[]
         (word.length >= 2 && names.some((name) => isSubsequence(word, name))),
     ),
   );
-  if (partial.length || words.length !== 1) return tasks(partial);
+  if (partial.length) return tasks(partial);
 
-  const word = Array.from(words[0]);
-  if (word.length > 32 || (word.length < 4 && !/^\p{Script=Han}{3}$/u.test(words[0]))) return [];
-  return tasks(index.filter(({ names }) => names.some((name) => matchesTypo(word, name))));
+  // 整次查询只纠正一个词，其余词仍须直接命中，避免和跳字叠加导致误匹配。
+  const candidates = words.map((word) => {
+    const chars = Array.from(word);
+    if (chars.length > 32 || (chars.length < 4 && !/^\p{Script=Han}{3}$/u.test(word))) return;
+    return chars;
+  });
+  return tasks(
+    index.filter(({ text, names }) => {
+      let missing: string[] | undefined;
+      for (let i = 0; i < words.length; i++) {
+        if (text.includes(words[i])) continue;
+        if (missing) return false;
+        missing = candidates[i];
+        if (!missing) return false;
+      }
+      return missing && names.some((name) => matchesTypo(missing, name));
+    }),
+  );
 }
