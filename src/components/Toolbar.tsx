@@ -1684,9 +1684,9 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
           className={clsx(
             'flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-colors',
             isStopping
-              ? 'bg-warning text-black'
+              ? 'bg-warning text-white'
               : isStartStopRunning
-                ? 'bg-error hover:bg-error/90 text-black'
+                ? 'bg-error hover:bg-error/90 text-white'
                 : isStarting
                   ? 'bg-success text-on-accent'
                   : isDisabled
