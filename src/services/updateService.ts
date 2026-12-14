@@ -1049,7 +1049,7 @@ export interface InstallUpdateOptions {
 }
 
 /**
- * 判断文件是否为可执行安装程序（exe/dmg），这类文件应直接打开而非解压
+ * 独立安装程序和整包磁盘映像都不走压缩包覆盖逻辑。
  */
 export function isExecutableInstaller(filePath: string): boolean {
   const lower = filePath.toLowerCase();
@@ -1124,7 +1124,7 @@ function discardPendingPackage(): void {
 
 /**
  * 安装更新包
- * 1. 如果是 exe/dmg 文件，直接打开（调用系统默认程序）
+ * 1. 对 macOS 应用执行整包更新，其他独立安装程序由系统打开
  * 2. 否则解压更新包（支持 zip/tar.gz/tgz），包不存在或已损坏时放弃该包
  * 3. 检查是否为增量包（存在 changes.json）
  * 4. 增量包：删除 deleted 文件，复制覆盖
@@ -1132,7 +1132,9 @@ function discardPendingPackage(): void {
  * 6. 清理临时文件
  * 7. 如果失败且未能回滚，尝试兜底：创建 v版本号 文件夹
  */
-export async function installUpdate(options: InstallUpdateOptions): Promise<boolean> {
+export async function installUpdate(
+  options: InstallUpdateOptions,
+): Promise<boolean | 'restarting'> {
   if (isInstalling) {
     log.warn('installUpdate: 已有安装正在进行，跳过重复调用');
     return false;
@@ -1155,10 +1157,53 @@ export async function installUpdate(options: InstallUpdateOptions): Promise<bool
         throw error;
       }
     }
-    // 对于 exe/dmg 文件，直接打开而不是解压
+    // 已签名 .app 只能交换整个包。包外运行的 MXU 仍交给系统打开镜像。
     if (isExecutableInstaller(zipPath)) {
-      log.info(`检测到可执行安装程序，直接打开: ${zipPath}`);
       await backupConfigBeforeUpdate(dataPath, projectName);
+      if (zipPath.toLowerCase().endsWith('.dmg') && useAppStore.getState().backendOS === 'macos') {
+        const state = useAppStore.getState();
+        if (state.projectInterface?.github) {
+          if (
+            state.instances.some((i) => i.isRunning) ||
+            Object.values(state.instanceStarting).some((count) => count > 0)
+          ) {
+            throw new Error(i18n.t('mirrorChyan.dmgBusy'));
+          }
+          onProgress?.('preparingDmg');
+          // 旧进程退出前写入待核对的版本。只有新进程实际加载目标版本才显示更新完成。
+          saveUpdateCompleteInfo({
+            previousVersion: state.projectInterface.version || '',
+            newVersion,
+            releaseNote: state.updateInfo?.releaseNote ?? '',
+            channel: state.updateInfo?.channel,
+            timestamp: Date.now(),
+            requireVersionCheck: true,
+            dmgRestart: true,
+            autoTasksAlreadyRan: state.autoTasksRanInSession,
+          });
+          clearPendingUpdateInfo();
+          try {
+            const restarting = await invoke<boolean>('install_dmg', {
+              request: {
+                image: zipPath,
+                version: newVersion,
+                githubPat: state.mirrorChyanSettings.githubPat || undefined,
+                proxy: state.proxySettings?.url,
+                skipStartupTasks: state.autoTasksRanInSession,
+              },
+            });
+            if (restarting) return 'restarting';
+          } catch (error) {
+            consumeUpdateCompleteInfo();
+            log.error('DMG update failed', error);
+            throw new Error(
+              i18n.t(String(error) === 'busy' ? 'mirrorChyan.dmgBusy' : 'mirrorChyan.dmgFailed'),
+            );
+          }
+          consumeUpdateCompleteInfo();
+        }
+      }
+      log.info(`检测到可执行安装程序，直接打开: ${zipPath}`);
       onProgress?.('opening', zipPath);
 
       try {
@@ -1362,6 +1407,7 @@ export interface UpdateCompleteInfo {
    * - false/undefined: 直接显示更新完成弹窗
    */
   requireVersionCheck?: boolean;
+  dmgRestart?: boolean;
   /**
    * 安装前本次进程是否已成功启动过自动执行任务（autostart / autoRunOnLaunch）
    * - true: 重启后不再分发自动任务，避免同一批任务重复执行

@@ -194,6 +194,10 @@ pub(super) fn acquire_task_start(
 ) -> Result<super::run_completion::StartPermit, String> {
     loop {
         let permit = completion.acquire_start();
+        #[cfg(target_os = "macos")]
+        if super::dmg::committing() {
+            return Err("TASKER_STOPPING".into());
+        }
         let abandoned = {
             let mut instances = maa_state.instances.lock().map_err(|e| e.to_string())?;
             let instance = instances.get_mut(instance_id).ok_or("INSTANCE_REPLACED")?;
@@ -514,7 +518,7 @@ fn project_dir_for_executable(exe_path: &std::path::Path) -> Option<PathBuf> {
 }
 
 #[cfg(any(target_os = "macos", test))]
-fn macos_app_bundle(exe_path: &std::path::Path) -> Option<PathBuf> {
+pub(super) fn macos_app_bundle(exe_path: &std::path::Path) -> Option<PathBuf> {
     let macos_dir = exe_path.parent()?;
     if macos_dir.file_name()? != "MacOS" {
         return None;

@@ -823,7 +823,11 @@ export default {
       '无法在应用内覆盖更新 macOS 应用包。请退出应用并安装完整的新版本；手动替换文件后需重新签名。已下载的更新包会保留。',
     installNow: '立即安装',
     installUpdate: '安装更新',
+    dmgBusy: '请等待任务结束后再更新。',
+    dmgFailed: '无法验证或安装更新。已保留原应用和下载的镜像，详情见 dmg-update.log。',
+    dmgRestored: '新版本未能启动，已恢复原版本。',
     installStages: {
+      preparingDmg: '正在校验磁盘映像并准备重启…',
       extracting: '正在解压...',
       checking: '检查更新类型...',
       applying: '正在应用更新...',

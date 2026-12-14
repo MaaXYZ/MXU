@@ -94,6 +94,7 @@ export function InstallConfirmModal() {
         },
       });
 
+      if (success === 'restarting') return;
       if (success) {
         setInstallStatus('completed');
       } else {
@@ -210,6 +211,7 @@ export function InstallConfirmModal() {
             },
           });
 
+          if (success === 'restarting') return;
           if (success) {
             setInstallStatus('completed');
           } else {
@@ -327,7 +329,11 @@ export function InstallConfirmModal() {
               {isJustUpdatedMode
                 ? t('mirrorChyan.updateCompleteTitle')
                 : isInstallComplete
-                  ? t('mirrorChyan.installComplete')
+                  ? t(
+                      isExeInstaller
+                        ? 'mirrorChyan.installerOpened'
+                        : 'mirrorChyan.installComplete',
+                    )
                   : t('mirrorChyan.releaseNotes')}
             </span>
             <span className="font-mono text-sm text-accent font-semibold">

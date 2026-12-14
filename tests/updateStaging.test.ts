@@ -5,7 +5,12 @@ import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 
-function installer() {
+function installer(mac?: {
+  running?: boolean;
+  starting?: boolean;
+  unsupported?: boolean;
+  fail?: boolean;
+}) {
   const calls: string[] = [];
   const storage = new Map<string, string>();
   let cleanupError: unknown;
@@ -14,6 +19,12 @@ function installer() {
     '@/stores/appStore': {
       useAppStore: {
         getState: () => ({
+          backendOS: mac ? 'macos' : 'windows',
+          projectInterface: { github: 'https://github.com/example/app', version: 'v1.0.0' },
+          instances: [{ isRunning: mac?.running }],
+          instanceStarting: mac?.starting ? { id: 1 } : {},
+          mirrorChyanSettings: {},
+          autoTasksRanInSession: true,
           resetDownloadState() {
             calls.push('reset-download');
           },
@@ -24,9 +35,19 @@ function installer() {
     '@/utils/pendingUpdateVersion': {},
     '@/utils/paths': { joinPath: posix.join, getCacheDir: async () => '/fixture/cache' },
     '@tauri-apps/api/core': {
-      invoke: async (command: string) => {
+      invoke: async (
+        command: string,
+        payload?: { request: { skipStartupTasks: boolean; image: string; version: string } },
+      ) => {
         calls.push(command);
         if (command === 'cleanup_extract_dir' && cleanupError) throw cleanupError;
+        if (command === 'install_dmg') {
+          assert.equal(payload?.request.skipStartupTasks, true);
+          assert.equal(payload?.request.version, '2.0.0');
+          assert.equal(payload?.request.image, '/fixture/cache/update.dmg');
+          if (mac?.fail) throw new Error('invalid signature');
+          return !mac?.unsupported;
+        }
         if (command === 'check_changes_json') return null;
         if (command === 'fallback_update') throw new Error('Unexpected fallback');
       },
@@ -34,9 +55,9 @@ function installer() {
     '@tauri-apps/api/path': { dirname: posix.dirname },
     '@tauri-apps/plugin-fs': { exists: async () => true },
     '@tauri-apps/plugin-http': {},
-    '@tauri-apps/plugin-opener': {},
+    '@tauri-apps/plugin-opener': { openPath: async () => calls.push('open-path') },
     semver: {},
-    i18next: {},
+    i18next: { default: { t: (key: string) => key } },
     './configService': {
       backupConfigBeforeUpdate: async () => {
         calls.push('backup-config');
@@ -65,13 +86,14 @@ function installer() {
   const pending = {
     versionName: '2.0.0',
     releaseNote: '',
-    downloadSavePath: '/fixture/cache/update.zip',
+    downloadSavePath: mac ? '/fixture/cache/update.dmg' : '/fixture/cache/update.zip',
     timestamp: 100,
   };
   service.savePendingUpdateInfo(pending);
   const options = {
     zipPath: pending.downloadSavePath,
     targetDir: '/fixture/app',
+    dataPath: '/fixture',
     newVersion: pending.versionName,
   };
   return {
@@ -116,8 +138,44 @@ test('a manual retry after staging is released can extract and install the saved
     'check_changes_json',
     'apply_full_update',
     'cleanup_extract_dir',
-    'move_file_to_old',
+    'move_update_package_to_old',
     'cleanup_update_artifacts',
   ]);
   assert.equal(fixture.storage.has('mxu-pending-update'), false);
+});
+
+test('macOS hands off a DMG without opening Finder or reporting completion', async () => {
+  const { service, options, calls } = installer({});
+  const progress: string[] = [];
+  assert.equal(
+    await service.installUpdate({ ...options, onProgress: (stage) => progress.push(stage) }),
+    'restarting',
+  );
+  assert.deepEqual(calls, ['backup-config', 'install_dmg']);
+  assert.deepEqual(progress, ['preparingDmg']);
+  assert.equal(service.peekUpdateCompleteInfo()?.requireVersionCheck, true);
+  assert.equal(service.peekUpdateCompleteInfo()?.dmgRestart, true);
+});
+
+test('running and starting tasks block DMG installation', async () => {
+  for (const flags of [{ starting: true }, { running: true }]) {
+    const { service, options, calls } = installer(flags);
+    await assert.rejects(service.installUpdate(options), /dmgBusy/);
+    assert.ok(!calls.includes('install_dmg'));
+    assert.equal(service.peekUpdateCompleteInfo(), null);
+  }
+});
+
+test('failed verification leaves the image unopened and clears the restart marker', async () => {
+  const { service, options, calls } = installer({ fail: true });
+  await assert.rejects(service.installUpdate(options), /dmgFailed/);
+  assert.ok(!calls.includes('open-path'));
+  assert.equal(service.peekUpdateCompleteInfo(), null);
+});
+
+test('portable clients still use the system opener', async () => {
+  const { service, options, calls } = installer({ unsupported: true });
+  assert.equal(await service.installUpdate(options), true);
+  assert.equal(calls.at(-1), 'open-path');
+  assert.equal(service.peekUpdateCompleteInfo(), null);
 });

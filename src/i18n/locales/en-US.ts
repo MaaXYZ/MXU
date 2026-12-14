@@ -870,7 +870,12 @@ export default {
       'In-place updates inside a macOS app bundle are unavailable. Quit the app and install the complete new version; manually replaced files require re-signing. The downloaded update is kept.',
     installNow: 'Install Now',
     installUpdate: 'Install Update',
+    dmgBusy: 'Wait for the running tasks to finish before updating.',
+    dmgFailed:
+      'Could not verify or install the update. The app and disk image have been kept. See dmg-update.log.',
+    dmgRestored: 'The new version failed to start. The previous version was restored.',
     installStages: {
+      preparingDmg: 'Verifying the disk image and preparing to restart…',
       extracting: 'Extracting...',
       checking: 'Checking update type...',
       applying: 'Applying update...',

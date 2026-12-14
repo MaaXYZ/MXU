@@ -350,6 +350,8 @@ pub fn run() {
             commands::run_history::clear_run_history,
             // 更新安装命令
             commands::update::extract_zip,
+            #[cfg(target_os = "macos")]
+            commands::dmg::install_dmg,
             commands::update::validate_update_target,
             commands::update::check_changes_json,
             commands::update::apply_incremental_update,

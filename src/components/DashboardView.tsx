@@ -242,7 +242,8 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
         }
       } else {
         // 启动任务
-        if (!canRun) return;
+        const { backendOS, installStatus } = useAppStore.getState();
+        if (!canRun || (backendOS === 'macos' && installStatus === 'installing')) return;
 
         setIsStarting(true);
         // 启动流程中 isRunning 尚未置位，标记启动中以阻止自动安装更新替换文件

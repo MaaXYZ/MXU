@@ -1139,6 +1139,12 @@ function AppContent() {
               return;
             }
           } else {
+            if (updateCompleteInfo.dmgRestart) {
+              // 回滚后不立即重新下载并安装同一个版本。
+              toast.error(t('mirrorChyan.dmgRestored'));
+              dispatchPendingAutoStartTasks();
+              return;
+            }
             log.info('版本未更新，继续正常流程');
           }
         } else {

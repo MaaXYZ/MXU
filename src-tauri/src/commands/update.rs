@@ -1059,15 +1059,8 @@ mod bundle_update_tests {
     struct Fixture(PathBuf);
     impl Fixture {
         fn new() -> Self {
-            let path = std::env::temp_dir().join(format!(
-                "mxu-update-policy-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-            std::fs::create_dir_all(&path).unwrap();
+            // Parallel tests can observe the same system clock reading on macOS.
+            let path = tempfile::tempdir().unwrap().keep();
             Self(path)
         }
     }
