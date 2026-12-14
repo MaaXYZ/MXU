@@ -5,6 +5,7 @@ import type { DownloadProgress, UpdateInfo } from '@/stores/appStore';
 import { useAppStore } from '@/stores/appStore';
 import type { ProxySettings, UpdateChannel } from '@/types/config';
 import { loggers } from '@/utils/logger';
+import { isPendingUpdateObsolete } from '@/utils/pendingUpdateVersion';
 import { getCacheDir, joinPath } from '@/utils/paths';
 import { invoke } from '@tauri-apps/api/core';
 import { dirname } from '@tauri-apps/api/path';
@@ -12,6 +13,7 @@ import { exists } from '@tauri-apps/plugin-fs';
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http';
 import { openPath, openUrl } from '@tauri-apps/plugin-opener';
 import * as semver from 'semver';
+import i18n from 'i18next';
 
 import { backupConfigBeforeUpdate } from './configService';
 import { downloadWithProxy } from './proxyService';
@@ -24,16 +26,25 @@ let isDownloading = false;
 let downloadCancelled = false;
 // 安装互斥锁，防止并发 installUpdate 导致目录竞争
 let isInstalling = false;
+// 本次运行中是否有安装失败过：失败后不再自动重试，手动安装和下次启动不受影响
+let installFailedInSession = false;
 
 /**
- * 将文件移动到 cache/old 文件夹（调用 Rust 端统一实现）
+ * 本次运行中是否有安装失败过（用于阻止自动安装反复重试）
  */
-async function moveToOldFolder(filePath: string): Promise<void> {
+export function hasInstallFailedInSession(): boolean {
+  return installFailedInSession;
+}
+
+/**
+ * 将更新包归档到数据目录的 cache/old 文件夹（调用 Rust 端统一实现）
+ */
+async function moveUpdatePackageToOld(filePath: string): Promise<void> {
   try {
-    await invoke('move_file_to_old', { filePath });
-    log.info(`已移动到 cache/old: ${filePath}`);
+    await invoke('move_update_package_to_old', { filePath });
+    log.info(`更新包已归档到数据目录 cache/old: ${filePath}`);
   } catch (error) {
-    log.warn(`移动文件到 cache/old 失败: ${filePath}`, error);
+    log.warn(`归档更新包失败: ${filePath}`, error);
   }
 }
 
@@ -393,6 +404,54 @@ export async function checkUpdate(options: CheckUpdateOptions): Promise<UpdateIn
   };
 }
 
+export interface LatestReleaseNote {
+  versionName: string;
+  releaseNote: string;
+  channel?: string;
+}
+
+/**
+ * 获取当前频道最新版本的更新日志
+ * 带 current_version 且已是最新版本时 Mirror酱 只返回占位文本，因此这里不传 current_version；
+ * 也不传 cdk，避免返回下载地址
+ */
+export async function fetchLatestReleaseNote(options: {
+  resourceId: string;
+  channel?: UpdateChannel;
+  userAgent?: string;
+}): Promise<LatestReleaseNote | null> {
+  const { resourceId, channel = 'stable', userAgent = 'MXU' } = options;
+  if (!resourceId) return null;
+
+  const params = new URLSearchParams();
+  params.set('user_agent', userAgent);
+  params.set('channel', channel);
+  const os = getOS();
+  const arch = await getArch();
+  if (os) params.set('os', os);
+  if (arch) params.set('arch', arch);
+
+  log.info(`获取最新版本更新日志: ${resourceId}, 频道: ${channel}`);
+
+  for (const apiBase of MIRRORCHYAN_API_BASES) {
+    try {
+      const data = await fetchUpdateFromBase(apiBase, resourceId, params);
+      if (data.code === 0 && data.data?.version_name) {
+        const note = data.data.release_note || '';
+        return {
+          versionName: data.data.version_name,
+          releaseNote: note === 'placeholder' ? '' : note,
+          channel: data.data.channel,
+        };
+      }
+      log.warn(`${apiBase} 获取更新日志返回错误: code=${data.code}, msg=${data.msg}`);
+    } catch (error) {
+      log.warn(`${apiBase} 获取更新日志失败:`, error);
+    }
+  }
+  return null;
+}
+
 /**
  * 判断是否为非正式版本（不进行自动更新）
  * 非正式版本定义：
@@ -548,9 +607,36 @@ function getArchForDownload(arch: string): string {
 }
 
 /**
+ * 直接下载链接的文件名后缀候选。
+ *
+ * 部分项目每个版本只发布带前端后缀的 GUI 包（如 -MFAA / -MXU），没有无后缀的
+ * 通用 zip，模板拼出的无后缀名会 404。MXU 客户端应使用 -MXU 包，因此在无后缀
+ * 候选失败后追加 -MXU 变体（GitHub 资产名大小写不敏感，-MXU 可匹配 -mxu）。
+ */
+const DIRECT_DOWNLOAD_NAME_SUFFIXES = ['', '-MXU'];
+
+/**
+ * 构建直接下载文件名
+ * 格式: {项目名}-{os}-{arch}-v{版本}{后缀}.{ext}
+ */
+function buildDirectDownloadFilename(
+  projectName: string,
+  version: string,
+  extension: string,
+  arch: string,
+  nameSuffix = '',
+): string {
+  const os = getOSForDownload();
+  const downloadArch = getArchForDownload(arch);
+  // 确保版本号有 v 前缀
+  const versionTag = version.startsWith('v') ? version : `v${version}`;
+  return `${projectName}-${os}-${downloadArch}-${versionTag}${nameSuffix}${extension}`;
+}
+
+/**
  * 构建直接下载链接
  * 格式:
- * https://github.com/{owner}/{repo}/releases/download/v{version}/{项目名}-{os}-{arch}-v{version}.{ext}
+ * https://github.com/{owner}/{repo}/releases/download/v{version}/{项目名}-{os}-{arch}-v{version}{后缀}.{ext}
  */
 function buildDirectDownloadUrl(
   owner: string,
@@ -559,18 +645,16 @@ function buildDirectDownloadUrl(
   version: string,
   extension: string,
   arch: string,
+  nameSuffix = '',
 ): string {
-  const os = getOSForDownload();
-  const downloadArch = getArchForDownload(arch);
-  // 确保版本号有 v 前缀
   const versionTag = version.startsWith('v') ? version : `v${version}`;
-  const filename = `${projectName}-${os}-${downloadArch}-${versionTag}${extension}`;
+  const filename = buildDirectDownloadFilename(projectName, version, extension, arch, nameSuffix);
   return `https://github.com/${owner}/${repo}/releases/download/${versionTag}/${filename}`;
 }
 
 /**
  * 尝试直接下载链接（HEAD 请求检查是否存在）
- * 依次尝试多种文件扩展名，返回第一个存在的链接
+ * 依次尝试多种文件扩展名和文件名后缀，返回第一个存在的链接
  */
 async function tryDirectDownloadUrls(
   owner: string,
@@ -582,28 +666,27 @@ async function tryDirectDownloadUrls(
   const arch = await getArch();
 
   for (const ext of extensions) {
-    const url = buildDirectDownloadUrl(owner, repo, projectName, version, ext, arch);
-    const os = getOSForDownload();
-    const downloadArch = getArchForDownload(arch);
-    const versionTag = version.startsWith('v') ? version : `v${version}`;
-    const filename = `${projectName}-${os}-${downloadArch}-${versionTag}${ext}`;
+    for (const nameSuffix of DIRECT_DOWNLOAD_NAME_SUFFIXES) {
+      const url = buildDirectDownloadUrl(owner, repo, projectName, version, ext, arch, nameSuffix);
+      const filename = buildDirectDownloadFilename(projectName, version, ext, arch, nameSuffix);
 
-    try {
-      log.info(`尝试直接下载链接: ${url}`);
-      const response = await tauriFetch(url, {
-        method: 'HEAD',
-        headers: {
-          'User-Agent': await buildUserAgent(),
-        },
-      });
+      try {
+        log.info(`尝试直接下载链接: ${url}`);
+        const response = await tauriFetch(url, {
+          method: 'HEAD',
+          headers: {
+            'User-Agent': await buildUserAgent(),
+          },
+        });
 
-      if (response.ok) {
-        log.info(`直接下载链接可用: ${filename}`);
-        return { url, filename };
+        if (response.ok) {
+          log.info(`直接下载链接可用: ${filename}`);
+          return { url, filename };
+        }
+        log.info(`直接下载链接不存在 (${response.status}): ${filename}`);
+      } catch (error) {
+        log.warn(`检查直接下载链接失败: ${filename}`, error);
       }
-      log.info(`直接下载链接不存在 (${response.status}): ${filename}`);
-    } catch (error) {
-      log.warn(`检查直接下载链接失败: ${filename}`, error);
     }
   }
 
@@ -827,6 +910,8 @@ export async function downloadUpdate(
     currentSessionId = result.session_id;
 
     log.info(`下载完成 (session ${result.session_id})`);
+    // 新的更新包下载完成，允许再次自动安装
+    installFailedInSession = false;
     log.info(`实际保存路径: ${result.actual_save_path}`);
     if (result.detected_filename) {
       log.info(`检测到文件名: ${result.detected_filename}`);
@@ -929,8 +1014,8 @@ export async function checkAndPrepareDownload(
 
 /**
  * 获取更新包保存路径
- * @param dataPath 数据目录（macOS: ~/Library/Application
- *     Support/MXU/，其他平台: exe 目录）
+ * 使用应用数据目录（macOS: ~/Library/Application Support/MXU/，
+ * Linux 启用 xdg-data-dir feature: $XDG_DATA_HOME/{项目名}，否则为 exe 目录）。
  * @param filename 文件名（可选）。如果不提供，使用默认名称。
  *                 注意：实际保存路径可能由 Rust 下载时从 302 重定向或
  * Content-Disposition 检测后覆盖
@@ -957,6 +1042,7 @@ interface ChangesJson {
 export interface InstallUpdateOptions {
   zipPath: string; // 下载的更新包路径
   targetDir: string; // 目标安装目录
+  dataPath: string; // 数据目录（配置备份来源）
   newVersion: string; // 新版本号（用于兜底时创建文件夹）
   projectName?: string; // 项目名称（用于备份配置文件）
   onProgress?: (stage: string, detail?: string) => void;
@@ -970,15 +1056,81 @@ export function isExecutableInstaller(filePath: string): boolean {
   return lower.endsWith('.exe') || lower.endsWith('.dmg');
 }
 
+// Rust 端 extract_zip 失败时返回的错误
+interface ExtractErrorPayload {
+  message: string;
+  code?: string;
+  /** 更新包本身损坏（截断、校验失败等） */
+  corrupt: boolean;
+}
+
+// Rust 端 apply_full_update 失败时返回的错误
+interface ApplyUpdateErrorPayload {
+  message: string;
+  /** 是否已回滚到更新前的状态 */
+  rolledBack: boolean;
+}
+
+function isExtractError(error: unknown): error is ExtractErrorPayload {
+  return typeof error === 'object' && error !== null && 'corrupt' in error;
+}
+
+function isApplyUpdateError(error: unknown): error is ApplyUpdateErrorPayload {
+  return typeof error === 'object' && error !== null && 'rolledBack' in error;
+}
+
+/**
+ * 安装更新失败的错误类型，对应 mirrorChyan.installErrors 下的文案
+ */
+export type UpdateInstallErrorCode =
+  | 'packageMissing'
+  | 'packageCorrupt'
+  | 'extractFailed'
+  | 'rolledBack'
+  | 'exeMissing';
+
+/**
+ * 安装更新失败的错误，由界面根据 code 显示本地化文案
+ */
+export class UpdateInstallError extends Error {
+  public readonly code: UpdateInstallErrorCode;
+  public readonly detail: string;
+  public readonly detailCode?: 'gzipValidationFailed';
+
+  constructor(code: UpdateInstallErrorCode, detail = '', detailCode?: 'gzipValidationFailed') {
+    super(detail ? `${code}: ${detail}` : code);
+    this.name = 'UpdateInstallError';
+    this.code = code;
+    this.detail = detail;
+    this.detailCode = detailCode;
+  }
+}
+
+function getErrorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === 'object' && error !== null && 'message' in error) {
+    return String((error as { message: unknown }).message);
+  }
+  return String(error);
+}
+
+/**
+ * 放弃当前的更新包：清除待安装信息并重置下载状态，让用户重新下载
+ */
+function discardPendingPackage(): void {
+  clearPendingUpdateInfo();
+  useAppStore.getState().resetDownloadState();
+}
+
 /**
  * 安装更新包
  * 1. 如果是 exe/dmg 文件，直接打开（调用系统默认程序）
- * 2. 否则解压更新包（支持 zip/tar.gz/tgz）
+ * 2. 否则解压更新包（支持 zip/tar.gz/tgz），包不存在或已损坏时放弃该包
  * 3. 检查是否为增量包（存在 changes.json）
  * 4. 增量包：删除 deleted 文件，复制覆盖
- * 5. 全量包：删除同名文件夹，复制覆盖
+ * 5. 全量包：移走同名文件夹后复制，失败时回滚到更新前的状态
  * 6. 清理临时文件
- * 7. 如果失败，尝试兜底：创建 v版本号 文件夹
+ * 7. 如果失败且未能回滚，尝试兜底：创建 v版本号 文件夹
  */
 export async function installUpdate(options: InstallUpdateOptions): Promise<boolean> {
   if (isInstalling) {
@@ -987,16 +1139,26 @@ export async function installUpdate(options: InstallUpdateOptions): Promise<bool
   }
   isInstalling = true;
 
-  const { zipPath, targetDir, newVersion, projectName, onProgress } = options;
+  const { zipPath, targetDir, dataPath, newVersion, projectName, onProgress } = options;
 
   log.info(`开始安装更新: ${zipPath} -> ${targetDir}`);
 
   try {
-    await backupConfigBeforeUpdate(targetDir, projectName);
-
+    // 在备份、解压和兜底逻辑之前拒绝改写应用包；DMG 等完整安装程序仍可打开。
+    if (!isExecutableInstaller(zipPath)) {
+      try {
+        await invoke('validate_update_target', { targetDir });
+      } catch (error) {
+        if (String(error).includes('SIGNED_APP_UPDATE_UNSUPPORTED')) {
+          throw new Error(i18n.t('mirrorChyan.signedAppUpdateUnsupported'));
+        }
+        throw error;
+      }
+    }
     // 对于 exe/dmg 文件，直接打开而不是解压
     if (isExecutableInstaller(zipPath)) {
       log.info(`检测到可执行安装程序，直接打开: ${zipPath}`);
+      await backupConfigBeforeUpdate(dataPath, projectName);
       onProgress?.('opening', zipPath);
 
       try {
@@ -1013,22 +1175,51 @@ export async function installUpdate(options: InstallUpdateOptions): Promise<bool
       }
     }
 
+    // 更新包已不存在（如已被安装过并移走），放弃该包，不再走兜底
+    if (!(await exists(zipPath))) {
+      log.warn(`更新包不存在，放弃本次安装: ${zipPath}`);
+      discardPendingPackage();
+      throw new UpdateInstallError('packageMissing');
+    }
+
     // 生成临时解压目录
     const extractDir = joinPath(await dirname(zipPath), 'update_extract');
 
+    // 解压会合并目录，清理失败时必须终止，避免应用上次残留的清单或文件。
     try {
-      // 先清理上次可能残留的解压目录，避免历史文件混入本次更新
-      await invoke('cleanup_extract_dir', { extractDir }).catch(() => {});
+      await invoke('cleanup_extract_dir', { extractDir });
+    } catch (error) {
+      throw new UpdateInstallError('extractFailed', getErrorMessage(error));
+    }
 
-      // 1. 解压更新包
-      onProgress?.('extracting', zipPath);
-      log.info(`解压更新包到: ${extractDir}`);
+    // 1. 解压更新包
+    onProgress?.('extracting', zipPath);
+    log.info(`解压更新包到: ${extractDir}`);
 
+    try {
       await invoke('extract_zip', {
         zipPath,
         destDir: extractDir,
       });
+    } catch (error) {
+      log.error('解压更新包失败:', error);
+      await invoke('cleanup_extract_dir', { extractDir }).catch(() => {});
 
+      const detailCode =
+        isExtractError(error) && error.code === 'gzipValidationFailed' ? error.code : undefined;
+      if (isExtractError(error) && error.corrupt) {
+        // 包已损坏，移走并放弃，避免每次都拿同一个坏包重试
+        await moveUpdatePackageToOld(zipPath);
+        discardPendingPackage();
+        throw new UpdateInstallError('packageCorrupt', error.message, detailCode);
+      }
+      throw new UpdateInstallError('extractFailed', getErrorMessage(error), detailCode);
+    }
+
+    // 解压成功后再备份配置，避免每次失败的尝试都轮换掉旧备份
+    await backupConfigBeforeUpdate(dataPath, projectName);
+
+    try {
       // 2. 检查是否为增量包
       onProgress?.('checking', 'changes.json');
       log.info('检查更新包类型...');
@@ -1062,14 +1253,17 @@ export async function installUpdate(options: InstallUpdateOptions): Promise<bool
         });
       }
 
+      // 文件已替换完成，立即清除待安装信息，避免之后再次拿这个包安装
+      clearPendingUpdateInfo();
+
       // 3. 清理临时文件
       onProgress?.('cleanup');
       log.info('清理临时文件...');
 
       await invoke('cleanup_extract_dir', { extractDir });
 
-      // 将下载的 zip 文件移动到 old 文件夹
-      await moveToOldFolder(zipPath);
+      // 将下载的 zip 文件归档到数据目录的 old 文件夹
+      await moveUpdatePackageToOld(zipPath);
 
       // 清理更新残留产物：target_dir/changes.json 和 cache/*.downloading
       const cacheDir = await getCacheDir();
@@ -1083,6 +1277,12 @@ export async function installUpdate(options: InstallUpdateOptions): Promise<bool
       return true;
     } catch (error) {
       log.error('更新安装失败:', error);
+
+      // 已回滚到更新前的状态：程序仍可正常使用，保留更新包，不走兜底
+      if (isApplyUpdateError(error) && error.rolledBack) {
+        await invoke('cleanup_extract_dir', { extractDir }).catch(() => {});
+        throw new UpdateInstallError('rolledBack', error.message);
+      }
 
       // 兜底逻辑：尝试将新文件解压到 v版本号 文件夹
       try {
@@ -1099,8 +1299,8 @@ export async function installUpdate(options: InstallUpdateOptions): Promise<bool
 
         // 清理临时解压目录
         await invoke('cleanup_extract_dir', { extractDir }).catch(() => {});
-        // 清理下载的 zip 文件
-        await moveToOldFolder(zipPath);
+        // 归档下载的 zip 文件
+        await moveUpdatePackageToOld(zipPath);
 
         // 抛出特殊错误，告知用户可以使用兜底文件夹
         throw new FallbackUpdateError(
@@ -1118,9 +1318,12 @@ export async function installUpdate(options: InstallUpdateOptions): Promise<bool
         // 尝试清理临时目录
         await invoke('cleanup_extract_dir', { extractDir }).catch(() => {});
 
-        throw error; // 抛出原始错误
+        throw new Error(getErrorMessage(error)); // 抛出原始错误
       }
     }
+  } catch (error) {
+    installFailedInSession = true;
+    throw error;
   } finally {
     isInstalling = false;
   }
@@ -1159,6 +1362,12 @@ export interface UpdateCompleteInfo {
    * - false/undefined: 直接显示更新完成弹窗
    */
   requireVersionCheck?: boolean;
+  /**
+   * 安装前本次进程是否已成功启动过自动执行任务（autostart / autoRunOnLaunch）
+   * - true: 重启后不再分发自动任务，避免同一批任务重复执行
+   * - false/undefined: 重启后按正常流程分发
+   */
+  autoTasksAlreadyRan?: boolean;
 }
 
 /**
@@ -1235,15 +1444,24 @@ export function savePendingUpdateInfo(info: PendingUpdateInfo): void {
 }
 
 /**
- * 读取待安装更新信息（不自动清除，需要手动调用 clearPendingUpdateInfo）
- * 如果更新包文件已被删除，会自动清除待安装信息并返回 null
+ * 读取待安装更新信息；仍有效的记录由安装流程清除
+ * 如果更新包文件丢失，或待安装版本不高于当前安装版本，则自动清除记录
  */
-export async function getPendingUpdateInfo(): Promise<PendingUpdateInfo | null> {
+export async function getPendingUpdateInfo(
+  installedVersion: string | undefined,
+): Promise<PendingUpdateInfo | null> {
   try {
     const data = localStorage.getItem(PENDING_UPDATE_STORAGE_KEY);
     if (!data) return null;
 
     const info = JSON.parse(data) as PendingUpdateInfo;
+
+    // 外部安装器可能已升级程序，旧增量更新不能再覆盖当前安装。
+    if (isPendingUpdateObsolete(info.versionName, installedVersion)) {
+      log.info('待安装更新不高于已安装版本，清除过期记录:', info.versionName, installedVersion);
+      localStorage.removeItem(PENDING_UPDATE_STORAGE_KEY);
+      return null;
+    }
 
     // 检查更新包文件是否仍然存在
     if (info.downloadSavePath && !(await exists(info.downloadSavePath))) {
@@ -1270,6 +1488,17 @@ export function clearPendingUpdateInfo(): void {
     log.info('已清除待安装更新信息');
   } catch (error) {
     log.warn('清除待安装更新信息失败:', error);
+  }
+}
+
+/**
+ * 重启前确认程序文件仍然存在（可能在更新后被安全软件删除或隔离），
+ * 不存在时抛出错误，避免重启失败后进程直接退出
+ */
+export async function ensureCurrentExeExists(): Promise<void> {
+  const exeExists = await invoke<boolean>('current_exe_exists').catch(() => true);
+  if (!exeExists) {
+    throw new UpdateInstallError('exeMissing');
   }
 }
 

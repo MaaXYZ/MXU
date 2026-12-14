@@ -1,3 +1,4 @@
+import { PiIcon, PiDescription } from './PiContent';
 import { useState, useMemo, useCallback, useRef, useEffect } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -14,7 +15,7 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '@/stores/appStore';
 import { maaService } from '@/services/maaService';
-import { useResolvedContent } from '@/services/contentResolver';
+import { detectContentType, useResolvedContent } from '@/services/contentResolver';
 import { loggers, generateTaskPipelineOverride } from '@/utils';
 import { getInterfaceLangKey } from '@/i18n';
 import {
@@ -124,18 +125,25 @@ function TaskButton({
       >
         {/* 不兼容警告标记 */}
         {disabled && incompatibleReason && (
-          <span className="absolute -top-1.5 -right-1.5 flex items-center justify-center w-4 h-4 rounded-full bg-warning text-white">
+          <span className="absolute -top-1.5 -right-1.5 flex items-center justify-center w-4 h-4 rounded-full bg-warning text-black">
             <AlertCircle className="w-3 h-3" />
           </span>
         )}
         {/* 新增任务标记 - 仅在非禁用时显示 */}
         {isNew && !disabled && (
-          <span className="absolute -top-2 -right-2 flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-bold uppercase rounded-full bg-accent text-white animate-pulse-glow-accent">
+          <span className="absolute -top-2 -right-2 flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-bold uppercase rounded-full bg-accent text-on-accent animate-pulse-glow-accent">
             <Sparkles className="w-3 h-3" />
             new
           </span>
         )}
-        <Plus className={clsx('w-4 h-4 shrink-0', disabled ? 'text-text-muted' : 'text-accent')} />
+        <PiIcon
+          icon={task.icon}
+          fallback={
+            <Plus
+              className={clsx('w-4 h-4 shrink-0', disabled ? 'text-text-muted' : 'text-accent')}
+            />
+          }
+        />
         <span className="min-w-0 flex-1 whitespace-normal [overflow-wrap:anywhere]">{label}</span>
         {count > 0 && (
           <span
@@ -215,13 +223,24 @@ export function AddTaskPanel() {
   const filteredTasks = useMemo(() => {
     if (!projectInterface) return [];
 
+    const searchLower = searchQuery.trim().toLowerCase();
+    if (!searchLower) return projectInterface.task;
+
     return projectInterface.task.filter((task) => {
       const label = resolveI18nText(task.label, langKey) || task.name;
-      const searchLower = searchQuery.toLowerCase();
+      if (
+        task.name.toLowerCase().includes(searchLower) ||
+        label.toLowerCase().includes(searchLower)
+      ) {
+        return true;
+      }
 
-      // 只根据搜索关键词过滤
+      // 描述仅匹配直接文本；文件路径 / URL 形式的描述不参与搜索，避免误命中路径字符串
+      const description = task.description ? resolveI18nText(task.description, langKey) : '';
       return (
-        task.name.toLowerCase().includes(searchLower) || label.toLowerCase().includes(searchLower)
+        !!description &&
+        detectContentType(description) === 'text' &&
+        description.toLowerCase().includes(searchLower)
       );
     });
   }, [projectInterface, searchQuery, resolveI18nText, langKey]);
@@ -348,23 +367,10 @@ export function AddTaskPanel() {
     }
 
     // 先添加任务到列表
-    addTaskToInstance(instance.id, task);
+    const addedTask = addTaskToInstance(instance.id, task);
 
-    // 如果实例正在运行，立即调用 PostTask 追加到执行队列
-    if (instance.isRunning) {
+    if (instance.isRunning && addedTask) {
       try {
-        // 使用 getState() 获取最新状态（zustand 状态更新是同步的）
-        const latestState = useAppStore.getState();
-        const updatedInstance = latestState.instances.find((i) => i.id === instance.id);
-        const addedTask = updatedInstance?.selectedTasks
-          .filter((t) => t.taskName === taskName)
-          .pop();
-
-        if (!addedTask) {
-          log.warn('无法找到刚添加的任务');
-          return;
-        }
-
         // 构建 pipeline override
         const pipelineOverride = generateTaskPipelineOverride(
           addedTask,
@@ -567,7 +573,7 @@ export function AddTaskPanel() {
         type="button"
         onClick={onToggle}
         aria-expanded={expanded}
-        aria-controls={contentId}
+        aria-controls={expanded ? contentId : undefined}
         className="flex items-center gap-1.5 w-full py-1 text-left group"
       >
         {expanded ? (
@@ -589,17 +595,21 @@ export function AddTaskPanel() {
     if (tasks.length === 0) return null;
     const groupLabel = resolveI18nText(group.label, langKey) || group.name;
     const expanded = groupExpanded.get(group.name) !== false;
-    const contentId = `add-task-panel-section-${encodeURIComponent(group.name)}`;
+    const contentId = `add-task-panel-section-group-${encodeURIComponent(group.name)}`;
 
     return (
       <div key={group.name}>
-        {renderSectionHeader(
-          groupLabel,
-          expanded,
-          () => toggleGroup(group.name),
-          tasks.length,
-          contentId,
-        )}
+        <div className="flex items-center gap-2">
+          <PiIcon icon={group.icon} />
+          {renderSectionHeader(
+            groupLabel,
+            expanded,
+            () => toggleGroup(group.name),
+            tasks.length,
+            contentId,
+          )}
+        </div>
+        {expanded && <PiDescription source={group.description} />}
         {expanded && (
           <div id={contentId} className="mt-1">
             {renderTaskGrid(tasks)}
@@ -705,7 +715,7 @@ export function AddTaskPanel() {
   }
 
   return (
-    <div id="add-task-panel" className="border-t border-border bg-bg-tertiary">
+    <div data-skin-slot="add-tasks" className="border-t border-border bg-bg-tertiary">
       {/* 拖拽调整高度的把手 */}
       <div
         role="separator"
@@ -750,7 +760,13 @@ export function AddTaskPanel() {
       </div>
 
       {/* 任务列表（包含特殊任务） */}
-      <div className="overflow-y-auto" style={{ maxHeight: addTaskPanelHeight }}>
+      <div
+        data-skin-slot="add-tasks-scroll"
+        className="overflow-y-auto"
+        style={{
+          maxHeight: `min(${addTaskPanelHeight}px, var(--skin-picker-max-height, ${addTaskPanelHeight}px))`,
+        }}
+      >
         {filteredTasks.length === 0 && !instance ? (
           <div className="p-4 text-center text-sm text-text-muted">
             {t('addTaskPanel.noResults')}

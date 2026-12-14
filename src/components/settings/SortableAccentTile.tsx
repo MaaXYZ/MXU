@@ -59,9 +59,9 @@ export function SortableAccentTile({
         className="w-4 h-4 rounded-full flex-shrink-0 border border-border-strong"
         style={{ backgroundColor: accent.color }}
       />
-      <span className="truncate text-text-secondary pr-8">{accent.label}</span>
+      <span className="truncate text-text-secondary pr-10">{accent.label}</span>
 
-      <div className="absolute right-1 top-1/2 -translate-y-1/2 flex items-center gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
+      <div className="absolute right-1 top-1/2 -translate-y-1/2 flex items-center gap-1 row-action group-focus-within:opacity-100 transition-opacity">
         <button
           type="button"
           onClick={(e) => {

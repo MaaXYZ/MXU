@@ -13,7 +13,7 @@ use super::types::GitHubRelease;
 use reqwest::header::{ACCEPT, AUTHORIZATION, USER_AGENT};
 
 use super::types::{DownloadProgressEvent, DownloadResult};
-use super::update::move_to_old_folder;
+use super::update::archive_to_data_old;
 use super::utils::build_user_agent;
 
 /// 进度上报任务的守卫，在函数任意返回路径上都能确保发送停止信号
@@ -241,7 +241,13 @@ pub async fn download_file(
     let actual_save_path_obj = std::path::Path::new(&actual_save_path);
 
     // 使用包含 session_id 的临时文件名，避免取消后立即重试时新旧任务竞争同一临时文件
-    let temp_path = format!("{}.{}.downloading", actual_save_path, session_id);
+    // session_id 是进程内计数，多个实例同时下载时会重复，再加上进程号区分
+    let temp_path = format!(
+        "{}.{}.{}.downloading",
+        actual_save_path,
+        std::process::id(),
+        session_id
+    );
     let mut temp_guard = TempFileGuard::new(PathBuf::from(&temp_path));
 
     // 获取文件大小
@@ -400,6 +406,22 @@ pub async fn download_file(
     }
     write_thread_result?;
 
+    // 核对下载字节数：连接被提前断开时流也可能正常结束，留下不完整的文件
+    // 优先以响应的 Content-Length 为准，没有时再使用调用方提供的文件大小
+    let expected_size = content_length.or(total_size.filter(|size| *size > 0));
+    if let Some(expected) = expected_size {
+        if downloaded != expected {
+            warn!(
+                "download_file size mismatch: {} / {} bytes (session {})",
+                downloaded, expected, session_id
+            );
+            return Err(format!(
+                "下载不完整：已下载 {} 字节，应为 {} 字节",
+                downloaded, expected
+            ));
+        }
+    }
+
     // 发送最终进度
     let _ = app.emit(
         "download-progress",
@@ -412,9 +434,9 @@ pub async fn download_file(
         },
     );
 
-    // 将可能存在的旧文件移动到 old 文件夹
+    // 将可能存在的旧文件归档到数据目录的 old 文件夹
     if actual_save_path_obj.exists() {
-        let _ = move_to_old_folder(actual_save_path_obj);
+        let _ = archive_to_data_old(actual_save_path_obj);
     }
 
     // 重命名临时文件（使用异步版本避免阻塞 runtime 线程）

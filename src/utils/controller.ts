@@ -1,5 +1,7 @@
+import { getControllerDisplayOptions } from '@/utils/controllerDisplay';
 import type { ControllerItem, ControllerType, SavedDeviceInfo } from '@/types/interface';
 import type { AdbDevice, ControllerConfig } from '@/types/maa';
+import { hasValidUinputDimensions } from '@/utils/linuxUinput';
 import {
   LinuxInputMethod,
   LinuxScreencapMethod,
@@ -7,8 +9,7 @@ import {
   parseLinuxScreencapMethod,
   parseMacOSInputMethod,
   parseMacOSScreencapMethod,
-  parseWin32InputMethod,
-  parseWin32ScreencapMethod,
+  parseWindowsMethod,
 } from '@/types/maa';
 
 export type DesktopWindowControllerType = Extract<ControllerType, 'Win32' | 'MacOS' | 'Gamepad'>;
@@ -81,13 +82,15 @@ export function buildDesktopWindowControllerConfig(
   handle: number,
 ): ControllerConfig | null {
   if (controller?.type === 'Win32') {
+    if (!handle) return null;
+    const { screencap = 'FramePool', mouse = 'Seize', keyboard = 'Seize' } = controller.win32 ?? {};
     return {
       type: 'Win32',
       handle,
-      screencap_method: parseWin32ScreencapMethod(controller.win32?.screencap || ''),
-      mouse_method: parseWin32InputMethod(controller.win32?.mouse || ''),
-      keyboard_method: parseWin32InputMethod(controller.win32?.keyboard || ''),
-      display_short_side: controller.display_short_side,
+      screencap_method: parseWindowsMethod('win32.screencap', screencap),
+      mouse_method: parseWindowsMethod('win32.mouse', mouse),
+      keyboard_method: parseWindowsMethod('win32.keyboard', keyboard),
+      ...getControllerDisplayOptions(controller),
     };
   }
 
@@ -97,7 +100,7 @@ export function buildDesktopWindowControllerConfig(
       handle,
       screencap_method: parseMacOSScreencapMethod(controller.macos?.screencap || ''),
       input_method: parseMacOSInputMethod(controller.macos?.input || ''),
-      display_short_side: controller.display_short_side,
+      ...getControllerDisplayOptions(controller),
     };
   }
 
@@ -105,20 +108,31 @@ export function buildDesktopWindowControllerConfig(
     return {
       type: 'Gamepad',
       handle,
-      display_short_side: controller.display_short_side,
+      gamepad_type: controller.gamepad?.gamepad_type,
+      screencap_method:
+        controller.gamepad?.screencap !== undefined
+          ? parseWindowsMethod('gamepad.screencap', controller.gamepad.screencap)
+          : undefined,
+      ...getControllerDisplayOptions(controller),
     };
   }
 
   return null;
 }
 
+/** Send only the PI controller name. The host resolves the native library from its local manifest. */
+export function buildCustomControllerConfig(controller: ControllerItem): ControllerConfig {
+  return { type: 'Custom', name: controller.name, ...getControllerDisplayOptions(controller) };
+}
+
 const WORKSTATION_UNLOCK_REQUIREMENT: Record<ControllerType, boolean> = {
   Adb: false,
+  IOS: false,
   Win32: true,
   MacOS: false,
-  WlRoots: false,
   Linux: false,
   PlayCover: false,
+  Custom: false,
   Gamepad: true,
 };
 
@@ -152,7 +166,12 @@ export function getLinuxDiscoveryNeeds(
   const pipewireSource = linux?.pipewire_source ?? 'Gamescope';
 
   return {
-    needWlrSocket: screencap === LinuxScreencapMethod.Wlr || input === LinuxInputMethod.Wlr,
+    needWlrSocket:
+      !linux?.wlr_socket_path &&
+      (screencap === LinuxScreencapMethod.Weston ||
+        screencap === LinuxScreencapMethod.ExtImage ||
+        screencap === LinuxScreencapMethod.Wlr ||
+        input === LinuxInputMethod.Wlr),
     needGamescopeNode:
       screencap === LinuxScreencapMethod.PipeWire && pipewireSource === 'Gamescope',
     needEisSocket: input === LinuxInputMethod.Libei,
@@ -187,12 +206,17 @@ export function getLinuxDeviceName(
   const screencap = parseLinuxScreencapMethod(linux?.screencap);
   const input = parseLinuxInputMethod(linux?.input);
   const pipewireSource = linux?.pipewire_source ?? 'Gamescope';
-  const { wlrSocketPath, gamescopeDisplayNo } = source;
+  const { gamescopeDisplayNo } = source;
+  const socket = linux?.wlr_socket_path || source.wlrSocketPath;
   const tokens: string[] = [];
 
   // 截图设备（在前）
-  if (screencap === LinuxScreencapMethod.Wlr) {
-    if (wlrSocketPath) tokens.push(linuxWaylandToken(wlrSocketPath));
+  if (
+    screencap === LinuxScreencapMethod.Weston ||
+    screencap === LinuxScreencapMethod.Wlr ||
+    screencap === LinuxScreencapMethod.ExtImage
+  ) {
+    if (socket) tokens.push(linuxWaylandToken(socket));
   } else if (screencap === LinuxScreencapMethod.PipeWire) {
     if (pipewireSource === 'Portal') {
       tokens.push(labels.portal);
@@ -203,7 +227,7 @@ export function getLinuxDeviceName(
 
   // 输入设备（在后）
   if (input === LinuxInputMethod.Wlr) {
-    if (wlrSocketPath) tokens.push(linuxWaylandToken(wlrSocketPath));
+    if (socket) tokens.push(linuxWaylandToken(socket));
   } else if (input === LinuxInputMethod.Libei) {
     if (gamescopeDisplayNo !== undefined) tokens.push(`gamescope-${gamescopeDisplayNo}`);
   } else if (input === LinuxInputMethod.UInput) {
@@ -248,20 +272,29 @@ export function buildLinuxControllerConfig(
     uinputScreenWidth?: number;
     uinputScreenHeight?: number;
   },
+  uinputDimensionsError = 'UINPUT_SCREEN_SIZE_REQUIRED',
 ): ControllerConfig {
   const linux = controller?.linux;
+  if (
+    parseLinuxInputMethod(linux?.input) === LinuxInputMethod.UInput &&
+    !hasValidUinputDimensions(discovery.uinputScreenWidth, discovery.uinputScreenHeight)
+  ) {
+    throw new Error(uinputDimensionsError);
+  }
 
+  const socket = linux?.wlr_socket_path || discovery.wlrSocketPath;
   return {
     type: 'Linux',
     screencap_method: parseLinuxScreencapMethod(linux?.screencap),
     input_method: parseLinuxInputMethod(linux?.input),
     pipewire_source: linux?.pipewire_source ?? 'Gamescope',
-    wlr_socket_path: discovery.wlrSocketPath,
+    wlr_socket_path: socket,
+    weston_socket_path: linux?.screencap === 'Weston' ? socket : undefined,
     pw_node_id: discovery.pwNodeId,
     eis_socket_path: discovery.eisSocketPath,
     uinput_screen_width: discovery.uinputScreenWidth,
     uinput_screen_height: discovery.uinputScreenHeight,
     use_win32_vk_code: linux?.use_win32_vk_code ?? false,
-    display_short_side: controller?.display_short_side,
+    ...getControllerDisplayOptions(controller),
   };
 }

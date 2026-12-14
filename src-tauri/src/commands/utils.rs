@@ -2,6 +2,7 @@
 //!
 //! 提供路径处理和其他通用工具函数
 
+use super::run_completion::TaskOutcome;
 use super::types::{MaaCallbackEvent, MaaState, StateChangedEvent};
 use crate::ws_broadcast::{WsBroadcast, WsEvent};
 use std::path::PathBuf;
@@ -9,20 +10,30 @@ use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager};
 
 /// 发送回调事件到前端（Tauri WebView + WebSocket 浏览器客户端）
-pub fn emit_callback_event<S: Into<String>>(app: &AppHandle, message: S, details: S) {
+pub fn emit_callback_event<S: Into<String>>(
+    app: &AppHandle,
+    instance_id: &str,
+    message: S,
+    details: S,
+) {
     let message = message.into();
     let details = details.into();
 
     // 广播到所有 WebSocket 客户端
     if let Some(ws) = app.try_state::<Arc<WsBroadcast>>() {
         ws.send(WsEvent::MaaCallback {
+            instance_id: instance_id.to_string(),
             message: message.clone(),
             details: details.clone(),
         });
     }
 
     // 发送到 Tauri WebView
-    let event = MaaCallbackEvent { message, details };
+    let event = MaaCallbackEvent {
+        instance_id: instance_id.to_string(),
+        message,
+        details,
+    };
     if let Err(e) = app.emit("maa-callback", event) {
         log::error!("Failed to emit maa-callback: {}", e);
     }
@@ -53,123 +64,306 @@ pub fn emit_state_changed(app: &AppHandle, instance_id: &str, kind: &str) {
 /// 处理 MaaFramework 任务回调，在 Rust 侧更新 TaskRunState（单一真相来源）
 ///
 /// 应在 tasker sink 中调用，在 `emit_callback_event` 之前处理任务状态变更。
-/// 负责跟踪 Tasker.Task.Starting / Succeeded / Failed，并在所有任务完成后
+/// 负责跟踪 Tasker.Task.Starting / Succeeded / Failed / Cancelled，并在所有任务完成后
 /// 更新 `overall_status` 并发射 `tasks-completed` 事件。
+/// 旧版 StopTask 回调需要修正时，返回供前端转发的详情。
 pub fn handle_task_callback(
     maa_state: &Arc<MaaState>,
     app: &AppHandle,
     instance_id: &str,
+    lifetime: &super::callback_lifecycle::CallbackGuard,
     message: &str,
     details: &str,
-) {
-    let is_started = message == "Tasker.Task.Starting";
-    let is_succeeded = message == "Tasker.Task.Succeeded";
-    let is_failed = message == "Tasker.Task.Failed";
-
-    if !is_started && !is_succeeded && !is_failed {
-        return;
+) -> Option<String> {
+    if !message.starts_with("Tasker.Task.") {
+        return None;
     }
 
-    // 解析 task_id
-    let task_id: i64 = match serde_json::from_str::<serde_json::Value>(details)
-        .ok()
-        .and_then(|v| v.get("task_id").and_then(|id| id.as_i64()))
-    {
-        Some(id) => id,
-        None => return,
+    let Ok(mut detail) = serde_json::from_str::<serde_json::Value>(details) else {
+        return None;
     };
-
-    let all_done = {
+    let Some(task_id) = detail["task_id"].as_i64() else {
+        return None;
+    };
+    let entry = detail["entry"].as_str();
+    let reason = detail["reason"].as_str();
+    let outcome;
+    let mut forwarded_details = None;
+    let mut completion = None;
+    {
         let mut instances = match maa_state.instances.lock() {
             Ok(g) => g,
-            Err(_) => return,
+            Err(_) => return None,
         };
         let instance = match instances.get_mut(instance_id) {
             Some(i) => i,
-            None => return,
+            None => return None,
         };
+        if !instance.callback_lifetime.is_current(lifetime) {
+            return None;
+        }
+        let state = &instance.task_run_state;
+        outcome = TaskOutcome::from_callback(message, detail["status"].as_i64(), reason, || {
+            state.pending_task_ids.get(state.current_task_index) == Some(&task_id)
+                && !instance.stop_in_progress
+                && instance
+                    .tasker
+                    .as_ref()
+                    .is_some_and(|t| t.running() && !t.stopping())
+        });
+        if outcome.is_none() && message != "Tasker.Task.Starting" {
+            return None;
+        }
+        // Old/duplicate events from a removed queue must not mutate a new run.
+        if !instance.task_run_state.pending_task_ids.contains(&task_id) {
+            // The synthetic stop task was posted by the framework, not by MXU.
+            if outcome.is_some()
+                && entry == Some("MaaTaskerPostStop")
+                && instance.queue_result().is_none()
+            {
+                if let Some((tasker, completion)) = instance.begin_framework_stop() {
+                    drop(instances);
+                    emit_state_changed(app, instance_id, "task-progress");
+                    schedule_run_completion(maa_state, app, instance_id, tasker, completion);
+                }
+            }
+            return None;
+        }
+        if detail["status"].is_null()
+            && outcome == Some(TaskOutcome::Succeeded)
+            && reason == Some("cancelled")
+        {
+            detail["reason"] = "completed".into();
+            forwarded_details = Some(detail.to_string());
+        }
+        if instance.task_results.contains_key(&task_id) {
+            return forwarded_details; // One terminal outcome per submitted task.
+        }
         let state = &mut instance.task_run_state;
+        if let Some(outcome) = outcome {
+            instance.task_results.insert(task_id, outcome);
+            if let Some(selected_id) = state.mappings.get(&task_id).cloned() {
+                state
+                    .statuses
+                    .insert(selected_id, outcome.as_str().to_string());
+            }
 
-        if is_started {
-            // 任务开始：定位该任务在队列中的索引，更新当前索引和状态
+            // selected_task_id is optional in both HTTP APIs. Framework task IDs,
+            // rather than UI status mappings, determine whether the queue finished.
+            let result = instance.queue_result();
+            let all_completed = result.is_some() || instance.stop_in_progress;
+            if all_completed {
+                completion = instance.begin_completion(result == Some(true));
+            } else {
+                // A disconnected controller can reject the synthetic stop task.
+                // This normal terminal event then owns cleanup of the discarded queue.
+                completion = instance.begin_framework_stop();
+            }
+        } else {
             if let Some(idx) = state.pending_task_ids.iter().position(|&id| id == task_id) {
                 state.current_task_index = idx;
             }
             if let Some(selected_id) = state.mappings.get(&task_id).cloned() {
                 state.statuses.insert(selected_id, "running".to_string());
             }
-            false // 未完成
-        } else {
-            // 任务成功或失败
-            let status_str = if is_succeeded { "succeeded" } else { "failed" };
-            if let Some(selected_id) = state.mappings.get(&task_id).cloned() {
-                state.statuses.insert(selected_id, status_str.to_string());
-            }
-
-            // 检查所有已入队任务是否均已完成
-            let all_completed = state.pending_task_ids.iter().all(|id| {
-                state
-                    .mappings
-                    .get(id)
-                    .and_then(|sel_id| state.statuses.get(sel_id))
-                    .map(|s| s == "succeeded" || s == "failed")
-                    .unwrap_or(false)
-            });
-
-            if all_completed {
-                let has_failed = state.statuses.values().any(|s| s == "failed");
-                state.overall_status =
-                    Some(if has_failed { "Failed" } else { "Succeeded" }.to_string());
-                instance.task_ids.clear();
-            }
-
-            all_completed
         }
     }; // 锁在此处释放
 
     // 遥测埋点（锁外调用，仅操作 telemetry 内部的 RUNS 锁）
-    if is_started {
-        super::telemetry::on_task_start(instance_id, task_id);
+    if let Some(outcome) = outcome {
+        super::telemetry::on_task_finished(instance_id, task_id, outcome);
     } else {
-        super::telemetry::on_task_finished(instance_id, task_id, is_succeeded);
+        super::telemetry::on_task_start(instance_id, task_id);
     }
-    if all_done {
-        super::telemetry::on_run_finished(instance_id);
-    }
-
     // 通知前端刷新状态
     emit_state_changed(app, instance_id, "task-progress");
-    if all_done {
-        emit_state_changed(app, instance_id, "tasks-completed");
+    if let Some((tasker, completion)) = completion {
+        schedule_run_completion(maa_state, app, instance_id, tasker, completion);
+    }
+    forwarded_details
+}
 
-        // 实例内全部任务结束后清理旧 agent，避免 agent 进程跨轮累积
-        if let Err(e) = super::maa_agent::stop_agent_impl(maa_state, instance_id) {
-            log::warn!(
-                "[handle_task_callback] Failed to stop agents after tasks completed: {}",
-                e
-            );
+/// Reconcile an abandoned native queue before a new run can reset its state.
+/// The observer may not have been scheduled yet when Start arrives after idle.
+pub(super) fn acquire_task_start(
+    maa_state: &Arc<MaaState>,
+    app: &AppHandle,
+    instance_id: &str,
+    completion: &Arc<super::run_completion::RunCompletion>,
+    reset_state: bool,
+) -> Result<super::run_completion::StartPermit, String> {
+    loop {
+        let permit = completion.acquire_start();
+        let abandoned = {
+            let mut instances = maa_state.instances.lock().map_err(|e| e.to_string())?;
+            let instance = instances.get_mut(instance_id).ok_or("INSTANCE_REPLACED")?;
+            if !Arc::ptr_eq(&instance.run_completion, completion) {
+                return Err("INSTANCE_REPLACED".into());
+            }
+            match instance.prepare_submission(reset_state) {
+                Err(error) if error == "TASK_QUEUE_ABANDONED" => instance.begin_stop(),
+                Err(error) => return Err(error),
+                Ok(fresh) => {
+                    if fresh {
+                        super::focus::begin_run(instance_id);
+                    }
+                    None
+                }
+            }
+        };
+        if let Some((tasker, finishing)) = abandoned {
+            drop(permit);
+            schedule_run_completion(maa_state, app, instance_id, tasker, finishing);
+        } else {
+            return Ok(permit);
         }
     }
 }
 
+/// Agent PostStop can happen after the last ordinary callback, and disconnect
+/// can reject its synthetic stop task. Observe idle without blocking appends.
+pub(super) fn schedule_idle_observer(
+    maa_state: &Arc<MaaState>,
+    app: &AppHandle,
+    instance_id: &str,
+    completion: Arc<super::run_completion::RunCompletion>,
+    generation: u64,
+) {
+    let maa_state = Arc::clone(maa_state);
+    let app = app.clone();
+    let instance_id = instance_id.to_string();
+    std::thread::spawn(move || loop {
+        let abandoned = {
+            let Ok(mut instances) = maa_state.instances.lock() else {
+                return;
+            };
+            let Some(instance) = instances.get_mut(&instance_id) else {
+                return;
+            };
+            if !Arc::ptr_eq(&instance.run_completion, &completion)
+                || completion.generation() != generation
+                || !instance.has_unfinished_queue()
+            {
+                return;
+            }
+            if instance.has_abandoned_queue() {
+                // A startup/append can be awaiting Agent registration. Never
+                // claim its Agents or invalidate its queue while it owns a permit.
+                completion.try_acquire_generation(generation).map(|permit| {
+                    let finishing = instance.begin_stop();
+                    (permit, finishing)
+                })
+            } else {
+                None
+            }
+        };
+        if let Some((permit, finishing)) = abandoned {
+            drop(permit);
+            if let Some((tasker, finishing)) = finishing {
+                emit_state_changed(&app, &instance_id, "task-progress");
+                schedule_run_completion(&maa_state, &app, &instance_id, tasker, finishing);
+            }
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    });
+}
+
+/// Every terminal path shares the same idle/cleanup/notification barrier. Called
+/// only after releasing the instance and telemetry locks; begin() owns the worker.
+pub(super) fn schedule_run_completion(
+    maa_state: &Arc<MaaState>,
+    app: &AppHandle,
+    instance_id: &str,
+    tasker: Option<maa_framework::tasker::Tasker>,
+    completion: Arc<super::run_completion::RunCompletion>,
+) {
+    let maa_state = Arc::clone(maa_state);
+    let app = app.clone();
+    let instance_id = instance_id.to_string();
+    // The framework can become idle only after its callback returns. Never
+    // disconnect synchronously on the callback dispatch thread.
+    std::thread::spawn(move || {
+        completion.finish_when_idle(
+            || {
+                tasker.as_ref().is_some_and(|tasker| tasker.running())
+                    || maa_state.instances.lock().ok().is_some_and(|instances| {
+                        instances.get(&instance_id).is_some_and(|instance| {
+                            Arc::ptr_eq(&instance.run_completion, &completion)
+                                && instance
+                                    .tasker
+                                    .as_ref()
+                                    .is_some_and(|tasker| tasker.running())
+                        })
+                    })
+            },
+            || {
+                // Start permits are blocked while completion is pending. An
+                // already admitted append finishes registering before idle.
+                let agents = maa_state.instances.lock().ok().and_then(|mut instances| {
+                    instances.get_mut(&instance_id).and_then(|instance| {
+                        Arc::ptr_eq(&instance.run_completion, &completion).then(|| {
+                            // An already admitted append can extend a queue after
+                            // its old terminal callback scheduled this worker.
+                            // Reconcile any tail discarded without another callback.
+                            if instance.has_unfinished_queue() {
+                                instance.begin_stop();
+                            }
+                            (
+                                std::mem::take(&mut instance.agent_clients),
+                                std::mem::take(&mut instance.agent_children),
+                                instance.stop_in_progress
+                                    || instance
+                                        .task_results
+                                        .values()
+                                        .any(|outcome| *outcome == TaskOutcome::Cancelled),
+                                instance.queue_result() == Some(true),
+                            )
+                        })
+                    })
+                });
+                if let Some((clients, children, cancelled, succeeded)) = agents {
+                    // Finish telemetry after the startup permit: a cancellation
+                    // during Agent registration can precede on_run_start. Never
+                    // take its RUNS lock while holding the instance lock.
+                    if cancelled {
+                        super::telemetry::on_run_cancelled(&instance_id);
+                    } else {
+                        super::telemetry::on_run_finished(&instance_id, succeeded);
+                    }
+                    super::maa_agent::stop_agent_resources(clients, children);
+                }
+            },
+            || emit_state_changed(&app, &instance_id, "tasks-completed"),
+        );
+    });
+}
+
 /// 发送配置变更事件（双通道：WS 浏览器客户端 + Tauri WebView）
 ///
-/// 各客户端收到后应重新拉取配置并 `importConfig`（需配合 `consumeSelfSave` 跳过自身触发）。
-pub fn emit_config_changed(app: &AppHandle) {
+/// 发送方 ID 用于准确跳过自身通知，避免按事件到达顺序误吞其它客户端的更新。
+pub fn emit_config_changed(app: &AppHandle, client_id: &str, revision: &str) {
     // 广播到所有 WebSocket 客户端
     if let Some(ws) = app.try_state::<Arc<WsBroadcast>>() {
-        ws.send(WsEvent::ConfigChanged);
+        ws.send(WsEvent::ConfigChanged {
+            client_id: client_id.to_string(),
+            revision: revision.to_string(),
+        });
     }
 
     // 发送到 Tauri WebView
-    if let Err(e) = app.emit("config-changed-external", ()) {
+    if let Err(e) = app.emit(
+        "config-changed-external",
+        serde_json::json!({ "client_id": client_id, "revision": revision }),
+    ) {
         log::error!("Failed to emit config-changed-external: {}", e);
     }
 }
 
 /// 获取应用数据目录
 /// - macOS: ~/Library/Application Support/MXU/
-/// - Windows/Linux: exe 所在目录（保持便携式部署）
+/// - Linux（`xdg-data-dir` feature）: $XDG_DATA_HOME/{项目名}，默认 ~/.local/share/{项目名}
+/// - 其他: exe 所在目录（保持便携式部署）
 pub fn get_app_data_dir() -> Result<PathBuf, String> {
     #[cfg(target_os = "macos")]
     {
@@ -181,11 +375,81 @@ pub fn get_app_data_dir() -> Result<PathBuf, String> {
         Ok(path)
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(target_os = "linux", feature = "xdg-data-dir"))]
     {
-        // Windows/Linux 保持便携式，使用 exe 所在目录
+        let interface_path = get_exe_directory()?.join("interface.json");
+        let content = match std::fs::read_to_string(&interface_path) {
+            Ok(content) => Some(content),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(format!("读取 interface.json 失败: {}", e)),
+        };
+        let xdg_data_home = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        linux_data_dir(
+            content.as_deref(),
+            xdg_data_home.as_deref(),
+            home.as_deref(),
+        )
+    }
+
+    #[cfg(not(any(
+        target_os = "macos",
+        all(target_os = "linux", feature = "xdg-data-dir")
+    )))]
+    {
         get_exe_directory()
     }
+}
+
+/// 解析 `PI_USER_DATA_DIR` 的取值：应用数据目录转成绝对路径。
+/// Agent 与 pretask 共用，确保两者看到的是同一个目录。
+pub fn resolve_user_data_dir() -> Result<PathBuf, String> {
+    let data_dir = get_app_data_dir()?;
+    if data_dir.is_absolute() {
+        Ok(data_dir)
+    } else {
+        std::env::current_dir()
+            .map_err(|e| e.to_string())
+            .map(|cwd| cwd.join(data_dir))
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "xdg-data-dir"))]
+fn linux_data_dir(
+    interface_content: Option<&str>,
+    xdg_data_home: Option<&std::path::Path>,
+    home: Option<&std::path::Path>,
+) -> Result<PathBuf, String> {
+    use std::path::{Component, Path};
+
+    let interface = interface_content
+        .map(super::app_config::parse_jsonc)
+        .transpose()
+        .map_err(|e| format!("解析 interface.json 失败: {}", e))?;
+    let project_name = interface
+        .as_ref()
+        .and_then(|value| value.get("name"))
+        .and_then(|value| value.as_str())
+        .unwrap_or("MXU");
+    // 项目名必须是单个目录名，避免绝对路径或 .. 逃逸数据目录。
+    let mut components = Path::new(project_name).components();
+    if project_name.is_empty()
+        || project_name.contains('/')
+        || !matches!(components.next(), Some(Component::Normal(_)))
+        || components.next().is_some()
+    {
+        return Err("interface.json 的项目名不是有效的目录名".to_string());
+    }
+
+    let base = match xdg_data_home.filter(|path| path.is_absolute()) {
+        Some(path) => path.to_path_buf(),
+        None => home
+            .filter(|path| path.is_absolute())
+            .ok_or_else(|| "无法获取有效的 HOME 环境变量".to_string())?
+            .join(".local")
+            .join("share"),
+    };
+    Ok(base.join(project_name))
 }
 
 /// 规范化路径：移除冗余的 `.`、处理 `..`、统一分隔符
@@ -221,26 +485,100 @@ pub fn normalize_path(path: &str) -> PathBuf {
 pub fn get_logs_dir() -> PathBuf {
     get_app_data_dir()
         .unwrap_or_else(|_| {
-            // 回退到 exe 目录
-            let exe_path = std::env::current_exe().unwrap_or_default();
-            exe_path
-                .parent()
-                .unwrap_or(std::path::Path::new("."))
-                .to_path_buf()
+            // 回退到运行时项目目录
+            get_exe_directory().unwrap_or_else(|_| PathBuf::from("."))
         })
         .join("debug")
 }
 
-/// 获取 exe 所在目录路径（内部使用）
+/// 获取运行时项目目录（内部使用）：macOS `.app` 内没有 `interface.json` 时为 `.app` 所在目录，否则为可执行文件所在目录。
 pub fn get_exe_directory() -> Result<PathBuf, String> {
     let exe_path = std::env::current_exe().map_err(|e| format!("获取 exe 路径失败: {}", e))?;
-    exe_path
-        .parent()
-        .map(|p| p.to_path_buf())
-        .ok_or_else(|| "无法获取 exe 所在目录".to_string())
+    project_dir_for_executable(&exe_path).ok_or_else(|| "无法获取 exe 所在目录".to_string())
 }
 
-/// 获取可执行文件所在目录下的 maafw 子目录
+fn project_dir_for_executable(exe_path: &std::path::Path) -> Option<PathBuf> {
+    let exe_dir = exe_path.parent()?;
+
+    #[cfg(target_os = "macos")]
+    if !exe_dir.join("interface.json").exists() {
+        if let Some(project_dir) = macos_app_bundle(exe_path)
+            .as_deref()
+            .and_then(std::path::Path::parent)
+        {
+            return Some(project_dir.to_path_buf());
+        }
+    }
+
+    Some(exe_dir.to_path_buf())
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn macos_app_bundle(exe_path: &std::path::Path) -> Option<PathBuf> {
+    let macos_dir = exe_path.parent()?;
+    if macos_dir.file_name()? != "MacOS" {
+        return None;
+    }
+    let contents_dir = macos_dir.parent()?;
+    if contents_dir.file_name()? != "Contents" {
+        return None;
+    }
+    let bundle = contents_dir.parent()?;
+    (bundle.extension()? == "app").then(|| bundle.to_path_buf())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn detects_macos_app_bundle_inside_project_directory() {
+        let bundle = macos_app_bundle(Path::new("project/MXU.app/Contents/MacOS/mxu"));
+        assert_eq!(bundle.as_deref(), Some(Path::new("project/MXU.app")));
+        assert_eq!(
+            bundle.as_deref().and_then(std::path::Path::parent),
+            Some(Path::new("project"))
+        );
+    }
+
+    #[test]
+    fn ignores_non_app_executables() {
+        assert!(macos_app_bundle(Path::new("project/mxu")).is_none());
+        assert!(macos_app_bundle(Path::new("project/MXU.app/mxu")).is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_project_dir_follows_interface_location() {
+        let root = std::env::temp_dir().join(format!(
+            "mxu-project-dir-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let project = root.join("project");
+        let macos = project.join("MaaEnd.app/Contents/MacOS");
+        let portable = root.join("portable");
+        std::fs::create_dir_all(&macos).unwrap();
+        std::fs::create_dir_all(&portable).unwrap();
+        let exe = macos.join("MaaEnd");
+
+        assert_eq!(project_dir_for_executable(&exe), Some(project));
+        std::fs::write(macos.join("interface.json"), b"{}").unwrap();
+        assert_eq!(project_dir_for_executable(&exe), Some(macos));
+        assert_eq!(
+            project_dir_for_executable(&portable.join("mxu")),
+            Some(portable)
+        );
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+/// 获取运行时项目目录下的 maafw 子目录
 pub fn get_maafw_dir() -> Result<PathBuf, String> {
     Ok(get_exe_directory()?.join("maafw"))
 }
@@ -252,6 +590,58 @@ pub fn build_user_agent() -> String {
     let arch = std::env::consts::ARCH;
     let tauri_version = tauri::VERSION;
     format!("MXU/{} ({}; {}) Tauri/{}", version, os, arch, tauri_version)
+}
+
+/// macOS 便携目录规范化后，旧资源路径通过符号链接指向此目录。
+/// 只接受当前 .app 内的真实资源目录，不能通过符号链接扩大到包外。
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn get_macos_bundle_resource_dir(exe_path: &std::path::Path) -> Option<PathBuf> {
+    let macos_dir = exe_path.parent()?;
+    if macos_dir.file_name()? != "MacOS" {
+        return None;
+    }
+    let contents = macos_dir.parent()?;
+    if contents.file_name()? != "Contents" || contents.parent()?.extension()? != "app" {
+        return None;
+    }
+    let contents = contents.canonicalize().ok()?;
+    let resources = contents
+        .join("Resources")
+        .join("MXU-portable")
+        .canonicalize()
+        .ok()?;
+    (resources.is_dir() && resources.starts_with(&contents)).then_some(resources)
+}
+
+#[cfg(test)]
+mod bundle_resource_tests {
+    use super::*;
+
+    #[test]
+    fn macos_relocated_resources_are_scoped_to_the_current_bundle() {
+        let root = std::env::temp_dir().join(format!(
+            "mxu-bundle-resources-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let contents = root.join("MaaEnd.app").join("Contents");
+        let macos = contents.join("MacOS");
+        let executable = macos.join("mxu");
+        let resources = contents.join("Resources").join("MXU-portable");
+        std::fs::create_dir_all(&macos).unwrap();
+        assert!(get_macos_bundle_resource_dir(&executable).is_none());
+        std::fs::create_dir_all(&resources).unwrap();
+        assert_eq!(
+            get_macos_bundle_resource_dir(&executable),
+            Some(resources.canonicalize().unwrap())
+        );
+        assert!(get_macos_bundle_resource_dir(&root.join("mxu")).is_none());
+        assert!(get_macos_bundle_resource_dir(&resources.join("mxu")).is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
 
 /// 构建启动程序的 Command
@@ -303,4 +693,69 @@ pub fn build_launch_command(
     }
 
     cmd
+}
+
+#[cfg(all(test, target_os = "linux", feature = "xdg-data-dir"))]
+mod linux_data_dir_tests {
+    use super::linux_data_dir;
+    use std::path::{Path, PathBuf};
+
+    const INTERFACE: &str = r#"{"name": "MaaEnd"}"#;
+
+    #[test]
+    fn linux_data_dir_uses_xdg_home() {
+        assert_eq!(
+            linux_data_dir(Some(INTERFACE), Some(Path::new("/data")), None).unwrap(),
+            PathBuf::from("/data/MaaEnd")
+        );
+    }
+
+    #[test]
+    fn linux_data_dir_defaults_to_local_share() {
+        for xdg in [None, Some(Path::new("")), Some(Path::new("relative"))] {
+            assert_eq!(
+                linux_data_dir(Some(INTERFACE), xdg, Some(Path::new("/home/user"))).unwrap(),
+                PathBuf::from("/home/user/.local/share/MaaEnd")
+            );
+        }
+    }
+
+    #[test]
+    fn linux_data_dir_supports_jsonc() {
+        assert_eq!(
+            linux_data_dir(
+                Some("{ // project\n\"name\": \"MaaEnd\" }"),
+                Some(Path::new("/data")),
+                None,
+            )
+            .unwrap(),
+            PathBuf::from("/data/MaaEnd")
+        );
+    }
+
+    #[test]
+    fn linux_data_dir_defaults_to_mxu_without_project_name() {
+        for content in [None, Some("{}")] {
+            assert_eq!(
+                linux_data_dir(content, Some(Path::new("/data")), None).unwrap(),
+                PathBuf::from("/data/MXU")
+            );
+        }
+    }
+
+    #[test]
+    fn linux_data_dir_rejects_invalid_project_names() {
+        for name in ["", ".", "..", "../MaaEnd", "/tmp/MaaEnd", "a/b", "MaaEnd/"] {
+            let content = serde_json::json!({ "name": name }).to_string();
+            assert!(linux_data_dir(Some(&content), Some(Path::new("/data")), None).is_err());
+        }
+    }
+
+    #[test]
+    fn linux_data_dir_requires_valid_home_without_xdg() {
+        for home in [None, Some(Path::new("")), Some(Path::new("relative"))] {
+            assert!(linux_data_dir(Some(INTERFACE), None, home).is_err());
+        }
+        assert!(linux_data_dir(Some("invalid json"), Some(Path::new("/data")), None).is_err());
+    }
 }

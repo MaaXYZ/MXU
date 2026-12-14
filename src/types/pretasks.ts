@@ -16,7 +16,8 @@ import type {
 } from './interface';
 import { normalizePretaskConfigs } from './interface';
 import { findSwitchCase } from '@/utils/optionHelpers';
-import { createDefaultOptionValue, sanitizeOptionValue } from '@/stores/helpers';
+import { createDefaultOptionValue, isTaskCompatible, sanitizeOptionValue } from '@/stores/helpers';
+import { getMxuSpecialTask } from './specialTasks';
 import { loggers } from '@/utils/logger';
 
 /** pretask 伪任务在流程中的入口节点名（pretask 不进 Tasker，仅作占位） */
@@ -82,12 +83,35 @@ export function resolveCompatTaskDef(
   pi: ProjectInterface | null | undefined,
   taskName: string,
 ): TaskItem | undefined {
+  const special = getMxuSpecialTask(taskName);
+  if (special) return special.taskDef;
   if (!pi) return undefined;
   if (isPretaskName(taskName)) {
     const item = getPretaskItem(pi, taskName);
     return item ? buildPretaskDef(item) : undefined;
   }
   return pi.task.find((t) => t.name === taskName);
+}
+
+/** 普通任务即使不兼容也要显示原因，预任务只在适用的控制器与资源下显示。 */
+export function isQueueTaskVisible(
+  pi: ProjectInterface | null | undefined,
+  name: string,
+  controller?: string,
+  resource?: string,
+): boolean {
+  const def = resolveCompatTaskDef(pi, name);
+  return !!def && (!isPretaskName(name) || isTaskCompatible(def, controller, resource));
+}
+
+export function isQueueTaskCompatible(
+  pi: ProjectInterface | null | undefined,
+  name: string,
+  controller?: string,
+  resource?: string,
+): boolean {
+  const def = resolveCompatTaskDef(pi, name);
+  return !!def && isTaskCompatible(def, controller, resource);
 }
 
 /**
@@ -128,7 +152,22 @@ function collectPretaskOptionValues(
   const optionValue = sanitizedValue || createDefaultOptionValue(optionDef);
 
   if (optionValue.type === 'checkbox') {
-    result[optionKey] = [...optionValue.caseNames];
+    const selected = new Set(optionValue.caseNames);
+    const cases =
+      'cases' in optionDef ? optionDef.cases.filter((item) => selected.has(item.name)) : [];
+    result[optionKey] = cases.map((item) => item.name);
+    for (const item of cases) {
+      for (const nestedKey of item.option ?? []) {
+        collectPretaskOptionValues(
+          nestedKey,
+          optionValues,
+          allOptions,
+          result,
+          controllerName,
+          resourceName,
+        );
+      }
+    }
     return;
   }
 

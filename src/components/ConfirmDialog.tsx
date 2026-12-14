@@ -117,12 +117,12 @@ export function ConfirmDialog({
                 onClick={onSecondaryConfirm}
                 disabled={secondaryConfirmDisabled}
                 className={clsx(
-                  'px-4 py-2 rounded-lg text-sm font-medium text-white transition-colors shadow-sm',
+                  'px-4 py-2 rounded-lg text-sm font-medium transition-colors shadow-sm',
                   secondaryConfirmDisabled
                     ? 'bg-bg-active text-text-muted cursor-not-allowed shadow-none'
                     : secondaryDestructive
-                      ? 'bg-error hover:bg-error/90'
-                      : 'bg-accent hover:bg-accent-hover',
+                      ? 'bg-error hover:bg-error/90 text-black'
+                      : 'accent-action',
                 )}
               >
                 {secondaryConfirmText}
@@ -133,12 +133,12 @@ export function ConfirmDialog({
               onClick={onConfirm}
               disabled={confirmDisabled}
               className={clsx(
-                'px-4 py-2 rounded-lg text-sm font-medium text-white transition-colors shadow-sm',
+                'px-4 py-2 rounded-lg text-sm font-medium transition-colors shadow-sm',
                 confirmDisabled
                   ? 'bg-bg-active text-text-muted cursor-not-allowed shadow-none'
                   : destructive
-                    ? 'bg-error hover:bg-error/90'
-                    : 'bg-accent hover:bg-accent-hover',
+                    ? 'bg-error hover:bg-error/90 text-black'
+                    : 'accent-action',
               )}
             >
               {confirmText}

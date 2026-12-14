@@ -7,6 +7,9 @@ import { registerHooks } from 'node:module';
 // 用真实组件和 store 做无 DOM 渲染：补齐 Vite 环境，并让 SSR 读取测试注入的当前状态。
 const hooks = registerHooks({
   load(url, context, nextLoad) {
+    if (/\.(?:css|png|webp|mp4|svg)$/i.test(url)) {
+      return { format: 'module', shortCircuit: true, source: 'export default "";' };
+    }
     const result = nextLoad(url, context);
     if (!result.source) return result;
     let source = result.source.toString();
@@ -20,6 +23,7 @@ const hooks = registerHooks({
 globalThis.localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
 const { useAppStore } = await import('../src/stores/appStore.ts');
 const { TaskItem } = await import('../src/components/TaskItem.tsx');
+const { TaskList } = await import('../src/components/TaskList.tsx');
 const { Toolbar } = await import('../src/components/Toolbar.tsx');
 const { DashboardView } = await import('../src/components/DashboardView.tsx');
 const { filterTasksForRun, createTaskRunSelection } = await import('../src/utils/taskRunFilter.ts');
@@ -147,7 +151,7 @@ test('工具栏移除参与统计小字，仍禁用空运行；仪表盘保留�
     React.createElement(Toolbar, { showAddPanel: false, onToggleAddPanel: () => {} }),
   );
   assert.doesNotMatch(toolbar, /本次计划参与|周计划排除|weeklySchedulePreview/);
-  assert.match(toolbar, /data-role="start-stop-button" disabled=""/);
+  assert.match(toolbar, /data-role="start-stop-button"[^>]*disabled=""/);
   useAppStore.setState({
     instanceConnectionStatus: { fixture: 'Connected' },
     instanceResourceLoaded: { fixture: true },
@@ -188,4 +192,129 @@ test('跨端新批次的真实完成结果不会被旧排除快照遮盖，旧�
   html = renderToStaticMarkup(React.createElement(TaskItem, { instanceId: 'fixture', task }));
   assert.match(html, /bg-success/);
   assert.doesNotMatch(html.split('grid transition-')[0], /本次未纳入/);
+});
+
+test('展开的周计划面板使用主题对比度文本色、aria-pressed 并高亮今日按钮', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 9, 14, 12).getTime() }); // 周三
+  const task = {
+    id: 'weekly',
+    taskName: 'weekly',
+    enabled: true,
+    weeklySchedule: [0, 3],
+    optionValues: {},
+    expanded: true,
+  };
+  useAppStore.setState({
+    projectInterface: {
+      task: [{ name: 'weekly', entry: 'weekly', label: '周常任务' }],
+      controller: [],
+      resource: [],
+    },
+    instances: [{ id: 'fixture', name: 'fixture', selectedTasks: [task], isRunning: false }],
+    activeInstanceId: 'fixture',
+    instanceTaskRunStatus: {},
+    instanceTaskRunSelection: {},
+    maaTaskIdMapping: {},
+  });
+  const html = renderToStaticMarkup(React.createElement(TaskItem, { instanceId: 'fixture', task }));
+  assert.match(html, /data-role="weekly-schedule-panel"/);
+  assert.match(html, /bg-accent text-on-accent border-accent/);
+  assert.doesNotMatch(html, /bg-accent text-white/);
+  assert.match(html, /aria-pressed="true"/);
+  assert.match(html, /aria-pressed="false"/);
+  assert.match(html, /title="今天"/);
+});
+
+test('TaskList 队列标题计数按今天周计划统计可执行任务数', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 9, 14, 12).getTime() }); // 周三
+  const dailyTask = {
+    id: 'daily',
+    taskName: 'daily',
+    enabled: true,
+    optionValues: {},
+    expanded: false,
+  };
+  const sundayTask = {
+    id: 'weekly',
+    taskName: 'weekly',
+    enabled: true,
+    weeklySchedule: [0],
+    optionValues: {},
+    expanded: false,
+  };
+  useAppStore.setState({
+    projectInterface: {
+      task: [
+        { name: 'daily', entry: 'daily', label: '日常任务' },
+        { name: 'weekly', entry: 'weekly', label: '周常任务' },
+      ],
+      controller: [],
+      resource: [],
+    },
+    instances: [
+      {
+        id: 'fixture',
+        name: 'fixture',
+        selectedTasks: [dailyTask, sundayTask],
+        isRunning: false,
+      },
+    ],
+    activeInstanceId: 'fixture',
+    selectedController: {},
+    selectedResource: {},
+    instanceTaskRunStatus: {},
+    instanceTaskRunSelection: {},
+    maaTaskIdMapping: {},
+    skippedPresetInstanceIds: new Set(),
+  });
+  const html = renderToStaticMarkup(React.createElement(TaskList));
+  assert.match(html, /已选 1 \/ 2/);
+});
+
+test('仅存在不兼容已勾选任务时，不误报周计划跳过也不启用开始按钮', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 9, 14, 12).getTime() });
+  const incompatibleTask = {
+    id: 'win-only',
+    taskName: 'win-only',
+    enabled: true,
+    weeklySchedule: [0],
+    optionValues: {},
+    expanded: false,
+  };
+  useAppStore.setState({
+    projectInterface: {
+      controller: [
+        { name: 'android', type: 'Adb' },
+        { name: 'windows', type: 'Win32' },
+      ],
+      resource: [{ name: 'r' }],
+      task: [{ name: 'win-only', entry: 'win', label: 'Win 任务', controller: ['windows'] }],
+    },
+    instances: [
+      {
+        id: 'fixture',
+        name: 'fixture',
+        controllerName: 'android',
+        resourceName: 'r',
+        selectedTasks: [incompatibleTask],
+        isRunning: false,
+      },
+    ],
+    activeInstanceId: 'fixture',
+    selectedController: { fixture: 'android' },
+    selectedResource: { fixture: 'r' },
+    instanceConnectionStatus: { fixture: 'Connected' },
+    instanceResourceLoaded: { fixture: true },
+    instanceTaskRunStatus: {},
+    instanceTaskRunSelection: {},
+    maaTaskIdMapping: {},
+  });
+  const toolbar = renderToStaticMarkup(
+    React.createElement(Toolbar, { showAddPanel: false, onToggleAddPanel: () => {} }),
+  );
+  assert.match(toolbar, /data-role="start-stop-button"[^>]*disabled=""/);
+  assert.doesNotMatch(toolbar, /未启动任务：今天没有符合周计划的已选任务/);
+  const dashboard = renderToStaticMarkup(React.createElement(DashboardView, { onClose: () => {} }));
+  assert.doesNotMatch(dashboard, /未启动任务：今天没有符合周计划的已选任务/);
+  assert.match(dashboard, /没有启用的任务/);
 });

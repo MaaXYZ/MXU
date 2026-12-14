@@ -1,3 +1,5 @@
+import { InspectorHeader } from './app/InspectorHeader';
+import { BuiltinSkinDecor } from './skins/BuiltinSkinDecor';
 import {
   Fragment,
   useRef,
@@ -8,7 +10,7 @@ import {
   useLayoutEffect,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Eraser, Copy, ChevronUp, ChevronDown, Archive } from 'lucide-react';
+import { Eraser, Copy, ChevronUp, ChevronDown, Archive, Trash2 } from 'lucide-react';
 import clsx from 'clsx';
 import { invoke } from '@tauri-apps/api/core';
 import { useAppStore, type LogType } from '@/stores/appStore';
@@ -17,24 +19,22 @@ import { isTauri } from '@/utils/paths';
 import { useExportLogs } from '@/utils/useExportLogs';
 import { ExportLogsModal } from './settings/ExportLogsModal';
 import { useIsMobile } from '@/hooks/useIsMobile';
-import { getCurrentLogFileName } from '@/utils/logger';
-import { clearPersistedRuntimeLogs } from '@/utils/runtimeLogPersistence';
+import { getCurrentLogFileName, loggers } from '@/utils/logger';
 import { getAllLogsFromBackend } from '@/utils/logStdout';
-import { loadPersistedRuntimeLogs, mergeRuntimeLogs } from '@/utils/runtimeLogPersistence';
+import { mergeRuntimeLogs } from '@/utils/runtimeLogMerge';
+import { clearRunHistory, SHOW_RUN_LOGS_EVENT } from '@/services/runHistoryService';
 import type { LogEntry } from '@/stores/types';
+import { ConfirmDialog } from './ConfirmDialog';
+import { LogDivider, LogLine } from './LogLine';
+import { RunHistoryView } from './RunHistoryView';
 
 const DEFAULT_VISIBLE_LOG_LIMIT = 500;
 const EXPANDED_LOG_LIMIT = 2000;
 const BOTTOM_FOLLOW_THRESHOLD_PX = 24;
 
-function formatLogTime(date: Date, locale?: string) {
-  return date.toLocaleTimeString(locale || undefined, {
-    hour12: false,
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  });
-}
+const uiLog = loggers.ui;
+
+type LogsPanelView = 'logs' | 'history';
 
 export function LogsPanel() {
   const { t, i18n } = useTranslation();
@@ -45,6 +45,8 @@ export function LogsPanel() {
   const [visibleLogLimit, setVisibleLogLimit] = useState(DEFAULT_VISIBLE_LOG_LIMIT);
   const [isAtTop, setIsAtTop] = useState(false);
   const [isExpandingLogs, setIsExpandingLogs] = useState(false);
+  const [view, setView] = useState<LogsPanelView>('logs');
+  const [showClearHistoryConfirm, setShowClearHistoryConfirm] = useState(false);
 
   const {
     sidePanelExpanded,
@@ -63,6 +65,7 @@ export function LogsPanel() {
   const canShowMoreLogs =
     visibleLogLimit === DEFAULT_VISIBLE_LOG_LIMIT &&
     visibleLogs.length === DEFAULT_VISIBLE_LOG_LIMIT;
+  const lastLogId = logs[logs.length - 1]?.id;
 
   useEffect(() => {
     setVisibleLogLimit(DEFAULT_VISIBLE_LOG_LIMIT);
@@ -71,10 +74,23 @@ export function LogsPanel() {
   }, [activeInstanceId]);
 
   useLayoutEffect(() => {
-    if (!isFollowingTailRef.current) return;
+    if (view !== 'logs' || !isFollowingTailRef.current) return;
 
     logsEndRef.current?.scrollIntoView({ block: 'end' });
-  }, [logs.length, visibleLogLimit]);
+  }, [lastLogId, visibleLogLimit, view]);
+
+  useEffect(() => {
+    if (view === 'logs') isFollowingTailRef.current = true;
+  }, [view]);
+
+  useEffect(() => {
+    const handleShowRunLogs = (event: Event) => {
+      const detail = (event as CustomEvent<{ instanceId: string }>).detail;
+      if (detail?.instanceId === activeInstanceId) setView('logs');
+    };
+    window.addEventListener(SHOW_RUN_LOGS_EVENT, handleShowRunLogs);
+    return () => window.removeEventListener(SHOW_RUN_LOGS_EVENT, handleShowRunLogs);
+  }, [activeInstanceId]);
 
   const handleLogsScroll = useCallback(() => {
     const el = logsContainerRef.current;
@@ -103,9 +119,16 @@ export function LogsPanel() {
     if (activeInstanceId) {
       clearLogs(activeInstanceId);
     }
-    clearPersistedRuntimeLogs();
     clearLogFiles();
   }, [activeInstanceId, clearLogFiles, clearLogs]);
+
+  const handleClearHistory = useCallback(() => {
+    setShowClearHistoryConfirm(false);
+    if (!activeInstanceId) return;
+    clearRunHistory(activeInstanceId).catch((err) => {
+      uiLog.warn('清空运行历史失败:', err);
+    });
+  }, [activeInstanceId]);
 
   const handleCopyAll = useCallback(() => {
     const text = visibleLogs
@@ -135,13 +158,7 @@ export function LogsPanel() {
         }
 
         const store = useAppStore.getState();
-        const restoredPersistentLogs = loadPersistedRuntimeLogs(targetLimit);
-        const mergedLogs = mergeRuntimeLogs(
-          targetLimit,
-          store.instanceLogs,
-          restoredBackendLogs,
-          restoredPersistentLogs,
-        );
+        const mergedLogs = mergeRuntimeLogs(targetLimit, store.instanceLogs, restoredBackendLogs);
 
         useAppStore.setState({ instanceLogs: mergedLogs });
         setMaxLogsPerInstance(targetLimit);
@@ -153,25 +170,6 @@ export function LogsPanel() {
       }
     })();
   }, [isExpandingLogs, setMaxLogsPerInstance]);
-
-  const getLogColor = (type: LogType) => {
-    switch (type) {
-      case 'success':
-        return 'text-success'; // 跟随主题强调色
-      case 'warning':
-        return 'text-warning';
-      case 'error':
-        return 'text-error';
-      case 'agent':
-        return 'text-text-muted';
-      case 'focus':
-        return 'text-accent'; // 跟随主题强调色
-      case 'info':
-        return 'text-info'; // 跟随主题强调色
-      default:
-        return 'text-text-secondary';
-    }
-  };
 
   // 右键菜单处理
   const handleContextMenu = useCallback(
@@ -227,94 +225,143 @@ export function LogsPanel() {
   return (
     <div
       id="logs-panel"
+      data-skin-slot="logs"
       className={clsx(
-        'flex flex-col bg-bg-secondary rounded-lg ring-1 ring-inset ring-border overflow-hidden',
-        // 2.5rem = TabBar h-10；若 TabBar 高度变更需同步更新
-        isMobile ? 'h-[calc(100dvh-2.5rem)]' : 'flex-1 min-h-50',
+        'flex flex-col bg-bg-secondary rounded-lg border border-border overflow-hidden',
+        isMobile ? 'h-[65dvh] min-h-64' : 'flex-1 min-h-50',
       )}
     >
-      {/* 标题栏（桌面端可点击展开/折叠上方面板，移动端仅显示标题） */}
-      <div
-        role={isMobile ? undefined : 'button'}
-        tabIndex={isMobile ? undefined : 0}
-        onClick={isMobile ? undefined : toggleSidePanelExpanded}
-        onKeyDown={
-          isMobile
-            ? undefined
-            : (e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  toggleSidePanelExpanded();
-                }
-              }
-        }
-        className={clsx(
-          'flex items-center justify-between px-3 py-2 border-b border-border transition-colors shrink-0 rounded-t-lg',
-          !isMobile &&
-            'hover:bg-bg-hover cursor-pointer focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/50 outline-none',
-        )}
-      >
-        <span className="text-sm font-medium text-text-primary">{t('logs.title')}</span>
-        <div className="flex items-center gap-1.5">
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              handleExportLogs();
-            }}
-            disabled={!isTauri() || (exportModal.show && exportModal.status === 'exporting')}
-            className={clsx(
-              'p-1 rounded-md transition-colors',
-              !isTauri()
-                ? 'text-text-muted cursor-not-allowed'
-                : 'text-text-secondary hover:bg-bg-tertiary hover:text-text-primary',
-            )}
-            title={t('debug.exportLogs')}
-          >
-            <Archive className="w-3.5 h-3.5" />
-          </button>
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              handleClear();
-            }}
-            disabled={!isTauri() && logs.length === 0}
-            className={clsx(
-              'p-1 rounded-md transition-colors',
-              !isTauri() && logs.length === 0
-                ? 'text-text-muted cursor-not-allowed'
-                : 'text-text-secondary hover:bg-bg-tertiary hover:text-text-primary',
-            )}
-            title={t('logs.clear')}
-          >
-            <Eraser className="w-3.5 h-3.5" />
-          </button>
-          {!isMobile && (
+      <InspectorHeader
+        title={
+          <>
             <span
-              className={clsx(
-                'p-0.5 rounded transition-colors',
-                !sidePanelExpanded ? 'text-accent bg-accent-light' : 'text-text-muted',
-              )}
+              className="log-switcher inline-flex items-center"
+              role="tablist"
+              aria-label={t('logs.title')}
             >
-              <ChevronDown
-                className={clsx(
-                  'w-4 h-4 transition-transform duration-150 ease-out',
-                  sidePanelExpanded && 'rotate-180',
-                )}
-              />
+              {(['logs', 'history'] as const).map((tab) => (
+                <button
+                  key={tab}
+                  type="button"
+                  id={`activity-tab-${tab}`}
+                  role="tab"
+                  aria-label={tab === 'logs' ? t('logs.title') : t('logs.history.title')}
+                  aria-controls="activity-content"
+                  tabIndex={view === tab ? 0 : -1}
+                  onKeyDown={(event) => {
+                    const next =
+                      event.key === 'Home'
+                        ? 'logs'
+                        : event.key === 'End'
+                          ? 'history'
+                          : event.key === 'ArrowLeft' || event.key === 'ArrowRight'
+                            ? tab === 'logs'
+                              ? 'history'
+                              : 'logs'
+                            : undefined;
+                    if (!next) return;
+                    event.preventDefault();
+                    setView(next);
+                    document.getElementById(`activity-tab-${next}`)?.focus();
+                  }}
+                  aria-selected={view === tab}
+                  onClick={() => setView(tab)}
+                  className={clsx(
+                    'transition-colors',
+                    view === tab
+                      ? 'bg-bg-secondary text-text-primary shadow-sm'
+                      : 'text-text-secondary hover:text-text-primary',
+                  )}
+                >
+                  <span className="log-tab-label">
+                    {tab === 'logs' ? t('logs.title') : t('logs.history.title')}
+                  </span>
+                  <span className="log-tab-compact">
+                    {tab === 'logs' ? t('logs.compactTitle') : t('logs.compactHistory')}
+                  </span>
+                </button>
+              ))}
             </span>
-          )}
-        </div>
-      </div>
+            <BuiltinSkinDecor slot="logs" />
+          </>
+        }
+        actions={
+          <>
+            {view === 'history' ? (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowClearHistoryConfirm(true);
+                }}
+                disabled={!activeInstanceId}
+                className="p-1 rounded-md transition-colors text-text-secondary hover:bg-bg-tertiary hover:text-text-primary"
+                title={t('logs.history.clear')}
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            ) : (
+              <>
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleExportLogs();
+                  }}
+                  disabled={!isTauri() || (exportModal.show && exportModal.status === 'exporting')}
+                  className={clsx(
+                    'p-1 rounded-md transition-colors',
+                    !isTauri()
+                      ? 'text-text-muted cursor-not-allowed'
+                      : 'text-text-secondary hover:bg-bg-tertiary hover:text-text-primary',
+                  )}
+                  title={t('debug.exportLogs')}
+                >
+                  <Archive className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleClear();
+                  }}
+                  disabled={!isTauri() && logs.length === 0}
+                  className={clsx(
+                    'p-1 rounded-md transition-colors',
+                    !isTauri() && logs.length === 0
+                      ? 'text-text-muted cursor-not-allowed'
+                      : 'text-text-secondary hover:bg-bg-tertiary hover:text-text-primary',
+                  )}
+                  title={t('logs.clear')}
+                >
+                  <Eraser className="w-3.5 h-3.5" />
+                </button>
+              </>
+            )}
+          </>
+        }
+        label={t(sidePanelExpanded ? 'logs.collapse' : 'logs.expand')}
+        controls="inspector-device-panels"
+        expanded={sidePanelExpanded}
+        onToggle={isMobile ? undefined : toggleSidePanelExpanded}
+      />
 
       {/* 日志内容 */}
       <div
+        id="activity-content"
+        role="tabpanel"
+        aria-labelledby={`activity-tab-${view}`}
+        tabIndex={0}
         ref={logsContainerRef}
-        className="flex-1 min-h-0 overflow-y-auto p-2.5 font-mono text-[12px] leading-4 bg-bg-tertiary dark:bg-bg-secondary"
-        onScroll={handleLogsScroll}
-        onContextMenu={handleContextMenu}
+        data-skin-slot="log-scroll"
+        className="flex-1 min-h-0 overflow-y-auto p-2.5 font-mono text-[12px] leading-4 bg-bg-secondary"
+        onScroll={view === 'logs' ? handleLogsScroll : undefined}
+        onContextMenu={view === 'logs' ? handleContextMenu : undefined}
       >
-        {visibleLogs.length === 0 ? (
-          <div className="h-full flex items-center justify-center text-text-muted">
+        {view === 'history' ? (
+          activeInstanceId && <RunHistoryView instanceId={activeInstanceId} />
+        ) : visibleLogs.length === 0 ? (
+          <div
+            data-skin-slot="empty-logs"
+            className="h-full flex items-center justify-center text-text-muted"
+          >
             {t('logs.noLogs')}
           </div>
         ) : (
@@ -336,42 +383,16 @@ export function LogsPanel() {
                 </button>
               </div>
             )}
-            {visibleLogs.map((log, index) => (
-              <Fragment key={log.id}>
-                {log.html ? (
-                  // 富文本内容（focus 消息支持 Markdown/HTML）
-                  <div
-                    className={clsx(
-                      'py-1.5 px-2 rounded-md flex items-start gap-3',
-                      getLogColor(log.type),
-                    )}
-                  >
-                    <span className="text-text-muted/90 w-[64px] flex-shrink-0 tabular-nums text-[11px] leading-4">
-                      {formatLogTime(log.timestamp, i18n.language)}
-                    </span>
-                    <span
-                      className="min-w-0 flex-1 break-words leading-4 focus-content"
-                      dangerouslySetInnerHTML={{ __html: log.html }}
-                    />
-                  </div>
-                ) : (
-                  <div
-                    className={clsx(
-                      'py-1.5 px-2 rounded-md flex items-start gap-3',
-                      getLogColor(log.type),
-                    )}
-                  >
-                    <span className="text-text-muted/90 w-[64px] flex-shrink-0 tabular-nums text-[11px] leading-4">
-                      {formatLogTime(log.timestamp, i18n.language)}
-                    </span>
-                    <span className="min-w-0 flex-1 break-words whitespace-pre-wrap leading-4">
-                      {log.message}
-                    </span>
-                  </div>
-                )}
-                {index < visibleLogs.length - 1 && (
-                  <div className="mx-4 my-1 h-px bg-border/50" aria-hidden="true" />
-                )}
+            {visibleLogs.map((entry, index) => (
+              <Fragment key={entry.id}>
+                <LogLine
+                  type={entry.type}
+                  timestamp={entry.timestamp}
+                  message={entry.message}
+                  html={entry.html}
+                  locale={i18n.language}
+                />
+                {index < visibleLogs.length - 1 && <LogDivider />}
               </Fragment>
             ))}
             <div ref={logsEndRef} aria-hidden="true" />
@@ -383,6 +404,17 @@ export function LogsPanel() {
       {menuState.isOpen && (
         <ContextMenu items={menuState.items} position={menuState.position} onClose={hideMenu} />
       )}
+
+      <ConfirmDialog
+        open={showClearHistoryConfirm}
+        title={t('logs.history.clear')}
+        message={t('logs.history.clearConfirm')}
+        confirmText={t('common.confirm')}
+        cancelText={t('common.cancel')}
+        destructive
+        onConfirm={handleClearHistory}
+        onCancel={() => setShowClearHistoryConfirm(false)}
+      />
 
       {/* 导出日志 Modal */}
       <ExportLogsModal

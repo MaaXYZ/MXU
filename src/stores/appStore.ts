@@ -15,6 +15,7 @@ import type {
   LegacyActionConfig,
   MxuConfig,
   RecentlyClosedInstance,
+  SavedDeviceInfo,
   SavedTask,
 } from '@/types/config';
 import {
@@ -22,9 +23,11 @@ import {
   DEFAULT_MAX_LOGS_PER_INSTANCE,
   defaultAddTaskPanelHeight,
   defaultMirrorChyanSettings,
+  defaultScheduledUpdateCheckTime,
   defaultScreenshotFrameRate,
   defaultWindowSize,
   normalizeAddTaskPanelHeight,
+  normalizeScheduledUpdateCheckTime,
 } from '@/types/config';
 import type {
   ActionConfig,
@@ -43,16 +46,20 @@ import {
   pretaskName,
   isPretaskName,
   getPretaskItem,
+  buildPretaskDef,
   resolveCompatTaskDef,
+  isQueueTaskVisible,
 } from '@/types/pretasks';
 import { decryptCdk, encryptCdk } from '@/utils/cdkCrypto';
 import {
   decryptPasswordOptionValues,
   encryptPasswordOptionValues,
+  collectPasswordPlaintexts,
 } from '@/utils/passwordOptionValues';
 import { loggers } from '@/utils/logger';
 import { findSwitchCase } from '@/utils/optionHelpers';
 import { create } from 'zustand';
+import { generateTaskPipelineOverride } from '@/utils/pipelineOverride';
 import { subscribeWithSelector } from 'zustand/middleware';
 
 import { clearLogsOnBackend, logToStdout, pushLogToBackend } from '@/utils/logStdout';
@@ -67,6 +74,7 @@ import {
   patchWebUILayout,
 } from '@/services/appearanceStorage';
 import { isTauri } from '@/utils/paths';
+import { normalizeBuiltinSkinId } from '@/skins/types';
 import {
   convertPresetOptionValue,
   generateId,
@@ -75,11 +83,32 @@ import {
   isTaskCompatible,
   sanitizeOptionValues,
 } from './helpers';
-import { persistRuntimeLogs } from '@/utils/runtimeLogPersistence';
+import { captureRunLog } from '@/services/runHistoryService';
 import { cacheTaskEnabledForController } from '@/utils/taskControllerCache';
 import { normalizeWeeklySchedule } from '@/utils/taskRunFilter';
+import { TaskViewStateSync } from '@/utils/taskViewStateSync';
+import { isPresetCompatible } from '@/utils/presetCompatibility';
+import { setLogSecretProvider, redactLogText } from '@/utils/logSecrets';
 // 从独立模块导入类型和辅助函数
 import type { AppState, LogEntry, TaskRunStatus } from './types';
+
+function validateQueuedTask(state: AppState, instanceId: string, task: SelectedTask): boolean {
+  const { controllerName, resourceName } = getCurrentControllerAndResource(state, instanceId);
+  try {
+    generateTaskPipelineOverride(
+      task,
+      state.projectInterface,
+      controllerName,
+      resourceName,
+      state.globalOptionValues,
+    );
+    return true;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    void import('sonner').then(({ toast }) => toast.error(message));
+    return false;
+  }
+}
 
 /** 低于该速度（字节/秒）视为慢速下载 */
 const SLOW_DOWNLOAD_SPEED_BPS = 1024 * 1024;
@@ -102,6 +131,21 @@ function normalizeSchedulePolicies(inst: {
     weekdays: policy.weekdays,
     times: Array.isArray(policy.times) ? policy.times : [],
   }));
+}
+
+/** 旧配置可能保存了项目未声明的连接方式，只保留原生设备信息。 */
+function normalizeSavedDevice(device?: SavedDeviceInfo): SavedDeviceInfo | undefined {
+  if (!device || typeof device !== 'object') return undefined;
+  if (!('localConnection' in device) && !('deferredWin32Target' in device)) return device;
+  const {
+    localConnection: _local,
+    deferredWin32Target: _deferred,
+    ...native
+  } = device as SavedDeviceInfo & {
+    localConnection?: unknown;
+    deferredWin32Target?: unknown;
+  };
+  return Object.keys(native).length ? native : undefined;
 }
 
 /** 向后兼容：将旧版单个 preAction 迁移为 preActions 数组 */
@@ -223,6 +267,9 @@ export type {
 // 最近关闭列表最大条目数
 const MAX_RECENTLY_CLOSED = 30;
 
+// 任务折叠状态：本端视图与写回共享配置的值分开管理，见 TaskViewStateSync
+const taskViewSync = new TaskViewStateSync();
+
 export const useAppStore = create<AppState>()(
   subscribeWithSelector((set, get) => ({
     // 启动流程完成前禁止落盘，避免空状态覆盖已有配置
@@ -232,6 +279,8 @@ export const useAppStore = create<AppState>()(
     // 主题和语言
     theme: 'light',
     accentColor: 'emerald',
+    skinId: 'default',
+    skinReducedMotion: false,
     language: 'system',
     backgroundImage: undefined,
     backgroundOpacity: 50,
@@ -253,6 +302,16 @@ export const useAppStore = create<AppState>()(
       applyTheme(mode, accent);
       if (!isTauri()) patchWebUIAppearance({ accentColor: accent });
     },
+    setSkinId: (skinId) => {
+      const normalized = normalizeBuiltinSkinId(skinId);
+      set({ skinId: normalized });
+      if (!isTauri()) patchWebUIAppearance({ skinId: normalized });
+    },
+    setSkinReducedMotion: (enabled) => {
+      const normalized = enabled === true;
+      set({ skinReducedMotion: normalized });
+      if (!isTauri()) patchWebUIAppearance({ skinReducedMotion: normalized });
+    },
     setLanguage: (lang) => {
       set({ language: lang });
       setI18nLanguage(lang);
@@ -272,8 +331,6 @@ export const useAppStore = create<AppState>()(
       set({
         maxLogsPerInstance: Math.max(100, Math.min(10000, Math.floor(value))),
       });
-      const state = get();
-      persistRuntimeLogs(state.instanceLogs, state.maxLogsPerInstance);
     },
     setAutoClearLogsOnLaunch: (enabled) => {
       set({ autoClearLogsOnLaunch: enabled });
@@ -403,6 +460,20 @@ export const useAppStore = create<AppState>()(
       // 只添加 default_check 为 true 的任务
       const defaultTasks: SelectedTask[] = [];
       if (pi) {
+        for (const item of getPretaskItems(pi)) {
+          defaultTasks.push({
+            id: generateId(),
+            taskName: pretaskName(item),
+            expanded: false, // pretask 选项通常一次性配置，新建配置时默认收起
+            enabled: isTaskCompatible(
+              buildPretaskDef(item),
+              pi.controller[0]?.name,
+              pi.resource[0]?.name,
+            ),
+            optionValues:
+              item.option && pi.option ? initializeAllOptionValues(item.option, pi.option) : {},
+          });
+        }
         // 获取默认控制器名称，用于检查任务兼容性
         const defaultControllerName = pi.controller[0]?.name;
 
@@ -459,7 +530,9 @@ export const useAppStore = create<AppState>()(
           newSelectedResource[id] = defaultResourceNameValue;
         }
 
-        const hasPresets = (get().projectInterface?.preset?.length ?? 0) > 0;
+        const hasPresets = pi?.preset?.some((preset) =>
+          isPresetCompatible(preset, defaultControllerNameValue),
+        );
         return {
           instances: [...state.instances, newInstance],
           activeInstanceId: id,
@@ -596,6 +669,13 @@ export const useAppStore = create<AppState>()(
         expanded: shouldExpand, // 有选项或描述的任务自动展开
       };
 
+      const state = get();
+      if (
+        state.instances.find((i) => i.id === instanceId)?.isRunning &&
+        !validateQueuedTask(state, instanceId, newTask)
+      )
+        return;
+
       set((state) => ({
         instances: state.instances.map((i) =>
           i.id === instanceId
@@ -611,6 +691,7 @@ export const useAppStore = create<AppState>()(
         lastAddedTaskId: newTask.id, // 记录最近添加的任务 ID
         animatingTaskIds: [...state.animatingTaskIds, newTask.id], // 加入动画列表
       }));
+      return newTask;
     },
 
     // v2.3.0: 应用预设配置到实例
@@ -620,6 +701,8 @@ export const useAppStore = create<AppState>()(
 
       const preset = pi.preset.find((p) => p.name === presetName);
       if (!preset) return;
+      const { controllerName } = getCurrentControllerAndResource(get(), instanceId);
+      if (!isPresetCompatible(preset, controllerName)) return;
 
       const newTasks: SelectedTask[] = [];
 
@@ -644,13 +727,18 @@ export const useAppStore = create<AppState>()(
           taskName,
           enabled: presetTask.enabled !== false,
           optionValues,
-          expanded: true,
+          expanded: !isPretaskName(taskName), // pretask 默认收起
         };
       };
 
-      // v2.10.3: 按 preset.pretask 设置预任务（按顶层 pretask 顺序排列，未列出的不添加）。
-      // 预设只能应用于空任务列表，未声明 pretask 时无需保留已有预任务
-      if (preset.pretask) {
+      // v2.10.3: 未声明 pretask 时保留当前状态；显式列表按顶层顺序设置，未列出项禁用。
+      const existingPretasks =
+        get()
+          .instances.find((instance) => instance.id === instanceId)
+          ?.selectedTasks.filter((task) => isPretaskName(task.taskName)) ?? [];
+      if (preset.pretask === undefined) {
+        newTasks.push(...existingPretasks);
+      } else {
         const pretaskItems = getPretaskItems(pi);
         for (const presetPretask of preset.pretask) {
           if (!pretaskItems.some((item) => item.name === presetPretask.name)) {
@@ -661,8 +749,18 @@ export const useAppStore = create<AppState>()(
         }
         for (const item of pretaskItems) {
           const presetPretask = preset.pretask.find((p) => p.name === item.name);
-          if (!presetPretask) continue;
-          newTasks.push(buildSelectedTask(pretaskName(item), item.option, presetPretask));
+          const existing = existingPretasks.find((task) => task.taskName === pretaskName(item));
+          if (!presetPretask && existing) {
+            newTasks.push({ ...existing, enabled: false });
+          } else {
+            newTasks.push(
+              buildSelectedTask(
+                pretaskName(item),
+                item.option,
+                presetPretask ?? { name: item.name ?? item.exec, enabled: false },
+              ),
+            );
+          }
         }
       }
 
@@ -862,7 +960,8 @@ export const useAppStore = create<AppState>()(
         ),
       })),
 
-    toggleTaskExpanded: (instanceId, taskId) =>
+    toggleTaskExpanded: (instanceId, taskId) => {
+      taskViewSync.markChanged(taskId);
       set((state) => ({
         instances: state.instances.map((i) =>
           i.id === instanceId
@@ -874,9 +973,11 @@ export const useAppStore = create<AppState>()(
               }
             : i,
         ),
-      })),
+      }));
+    },
 
-    toggleOptionCollapsed: (instanceId, taskId, optionKey) =>
+    toggleOptionCollapsed: (instanceId, taskId, optionKey) => {
+      taskViewSync.markChanged(taskId);
       set((state) => ({
         instances: state.instances.map((i) =>
           i.id === instanceId
@@ -896,7 +997,34 @@ export const useAppStore = create<AppState>()(
               }
             : i,
         ),
-      })),
+      }));
+    },
+
+    // 显式设置折叠状态：顶层分组缺省折叠（不落库），
+    // 若沿用 toggle 语义，首次点击会因「缺省值未存储」而算反。
+    setOptionCollapsed: (instanceId, taskId, optionKey, collapsed) => {
+      taskViewSync.markChanged(taskId);
+      set((state) => ({
+        instances: state.instances.map((i) =>
+          i.id === instanceId
+            ? {
+                ...i,
+                selectedTasks: i.selectedTasks.map((t) =>
+                  t.id === taskId
+                    ? {
+                        ...t,
+                        collapsedOptions: {
+                          ...(t.collapsedOptions ?? {}),
+                          [optionKey]: collapsed,
+                        },
+                      }
+                    : t,
+                ),
+              }
+            : i,
+        ),
+      }));
+    },
 
     setTaskOptionValue: (instanceId, taskId, optionKey, value) => {
       const pi = get().projectInterface;
@@ -946,7 +1074,13 @@ export const useAppStore = create<AppState>()(
                 }
               }
 
-              return { ...t, optionValues: newOptionValues };
+              const updated = { ...t, optionValues: newOptionValues };
+              if (
+                state.instanceTaskRunStatus[instanceId]?.[taskId] === 'pending' &&
+                !validateQueuedTask(state, instanceId, updated)
+              )
+                return t;
+              return updated;
             }),
           };
         }),
@@ -1005,6 +1139,15 @@ export const useAppStore = create<AppState>()(
             return {
               ...i,
               selectedTasks: i.selectedTasks.map((t) => {
+                if (
+                  !isQueueTaskVisible(
+                    state.projectInterface,
+                    t.taskName,
+                    controllerName,
+                    resourceName,
+                  )
+                )
+                  return t;
                 if (!enabled) return { ...t, enabled: false, runOnce: false };
                 // 全选时不兼容的任务显式禁用
                 const taskDef = resolveCompatTaskDef(state.projectInterface, t.taskName);
@@ -1018,17 +1161,22 @@ export const useAppStore = create<AppState>()(
         };
       }),
 
-    collapseAllTasks: (instanceId, expanded) =>
-      set((state) => ({
-        instances: state.instances.map((i) =>
-          i.id === instanceId
-            ? {
-                ...i,
-                selectedTasks: i.selectedTasks.map((t) => ({ ...t, expanded })),
-              }
-            : i,
-        ),
-      })),
+    collapseAllTasks: (instanceId, expanded) => {
+      const state = get();
+      const instance = state.instances.find((item) => item.id === instanceId);
+      if (!instance) return;
+      const { controllerName, resourceName } = getCurrentControllerAndResource(state, instanceId);
+      const selectedTasks = instance.selectedTasks.map((task) => {
+        if (
+          task.expanded === expanded ||
+          !isQueueTaskVisible(state.projectInterface, task.taskName, controllerName, resourceName)
+        )
+          return task;
+        taskViewSync.markChanged(task.id);
+        return { ...task, expanded };
+      });
+      state.updateInstance(instanceId, { selectedTasks });
+    },
 
     renameTask: (instanceId, taskId, newName) =>
       set((state) => ({
@@ -1074,6 +1222,7 @@ export const useAppStore = create<AppState>()(
         id: generateId(),
         customName: newCustomName,
         runOnce: false,
+        weeklySchedule: normalizeWeeklySchedule(originalTask.weeklySchedule),
         enabledByController: originalTask.enabledByController
           ? { ...originalTask.enabledByController }
           : undefined,
@@ -1172,6 +1321,7 @@ export const useAppStore = create<AppState>()(
         selectedTasks: sourceInstance.selectedTasks.map((t) => ({
           ...t,
           id: generateId(),
+          weeklySchedule: normalizeWeeklySchedule(t.weeklySchedule),
           enabledByController: t.enabledByController ? { ...t.enabledByController } : undefined,
           optionValues: { ...t.optionValues },
         })),
@@ -1288,7 +1438,9 @@ export const useAppStore = create<AppState>()(
 
       // 折叠状态本地优先：其他客户端修改配置触发 importConfig 时沿用内存中的值，
       // 只有冷启动（内存为空）才回落到配置里持久化的值，避免别的端把当前正在看的面板收起来。
+      // 写回配置时仍沿用快照中的值（见 taskViewSync），否则视图不同的客户端会互相覆盖。
       // 运行状态则纯属本地，不随配置同步。
+      taskViewSync.adopt(config.instances.flatMap((inst) => inst.tasks));
       const prevRunningByInstance = new Map<string, boolean>();
       const prevExpandedByTask = new Map<string, boolean>();
       const prevCollapsedByTask = new Map<string, Record<string, boolean> | undefined>();
@@ -1418,7 +1570,7 @@ export const useAppStore = create<AppState>()(
           resourceId: inst.resourceId,
           controllerName: inst.controllerName,
           resourceName: inst.resourceName,
-          savedDevice: inst.savedDevice,
+          savedDevice: normalizeSavedDevice(inst.savedDevice),
           selectedTasks: savedTasks,
           isRunning: prevRunningByInstance.get(inst.id) ?? false,
           schedulePolicies: normalizeSchedulePolicies(inst),
@@ -1478,6 +1630,13 @@ export const useAppStore = create<AppState>()(
       const localLayout = isWebUI ? loadWebUILayout() : null;
       const effectiveTheme = localAppearance?.theme ?? config.settings.theme;
       const effectiveAccentColor = localAppearance?.accentColor ?? configAccentColor;
+      const effectiveSkinId = normalizeBuiltinSkinId(
+        localAppearance ? localAppearance.skinId : config.settings.skinId,
+      );
+      const effectiveSkinReducedMotion =
+        (localAppearance
+          ? localAppearance.skinReducedMotion
+          : config.settings.skinReducedMotion) === true;
       const effectiveLanguage = localAppearance?.language ?? config.settings.language;
       const effectiveBgImage = localAppearance
         ? localAppearance.backgroundImage
@@ -1507,12 +1666,18 @@ export const useAppStore = create<AppState>()(
         activeInstanceId,
         theme: effectiveTheme,
         accentColor: effectiveAccentColor,
+        skinId: effectiveSkinId,
+        skinReducedMotion: effectiveSkinReducedMotion,
         language: effectiveLanguage,
         backgroundImage: effectiveBgImage,
         backgroundOpacity: effectiveBgOpacity,
         confirmBeforeDelete: config.settings.confirmBeforeDelete ?? false,
         maxLogsPerInstance: config.settings.maxLogsPerInstance ?? DEFAULT_MAX_LOGS_PER_INSTANCE,
         autoClearLogsOnLaunch: config.settings.autoClearLogsOnLaunch ?? false,
+        scheduledUpdateCheckEnabled: config.settings.scheduledUpdateCheckEnabled === true,
+        scheduledUpdateCheckTime: normalizeScheduledUpdateCheckTime(
+          config.settings.scheduledUpdateCheckTime,
+        ),
         // 默认开启；调试 / 开发版本强制关闭
         helpImproveSoftware: isTelemetryBlockedByBuild(get().projectInterface)
           ? false
@@ -1563,6 +1728,7 @@ export const useAppStore = create<AppState>()(
         autoRunOnLaunch: config.settings.autoRunOnLaunch ?? false,
         autoStartRemovedInstanceName: config.settings.autoStartRemovedInstanceName,
         minimizeToTray: config.settings.minimizeToTray ?? false,
+        singleInstance: config.settings.singleInstance ?? true,
         onboardingCompleted: config.settings.onboardingCompleted ?? false,
         preActionConnectDelaySec: config.settings.preActionConnectDelaySec ?? 5,
         hotkeys: config.settings.hotkeys ?? {
@@ -1572,6 +1738,7 @@ export const useAppStore = create<AppState>()(
         },
         recentlyClosed: (config.recentlyClosed || []).map((rc) => ({
           ...rc,
+          savedDevice: normalizeSavedDevice(rc.savedDevice),
           tasks: rc.tasks.map((t) =>
             isMxuSpecialTask(t.taskName)
               ? t
@@ -1634,6 +1801,7 @@ export const useAppStore = create<AppState>()(
     instanceResourceLoaded: {},
     instanceCurrentTaskId: {},
     instanceTaskStatus: {},
+    instanceStarting: {},
 
     setInstanceConnectionStatus: (instanceId, status) => {
       const previousStatus = get().instanceConnectionStatus[instanceId];
@@ -1672,6 +1840,22 @@ export const useAppStore = create<AppState>()(
           [instanceId]: status,
         },
       })),
+
+    beginInstanceStarting: (instanceId) =>
+      set((state) => ({
+        instanceStarting: {
+          ...state.instanceStarting,
+          [instanceId]: (state.instanceStarting[instanceId] ?? 0) + 1,
+        },
+      })),
+
+    endInstanceStarting: (instanceId) =>
+      set((state) => {
+        const { [instanceId]: count = 0, ...rest } = state.instanceStarting;
+        return {
+          instanceStarting: count > 1 ? { ...rest, [instanceId]: count - 1 } : rest,
+        };
+      }),
 
     // 选中的控制器和资源
     selectedController: {},
@@ -1717,7 +1901,11 @@ export const useAppStore = create<AppState>()(
             };
           });
 
-          return { ...instance, controllerName, selectedTasks: updatedTasks };
+          // 保存的设备属于旧控制器，切换后清空，避免按旧窗口/设备名自动连接失败
+          const savedDevice =
+            previousControllerName === controllerName ? instance.savedDevice : undefined;
+
+          return { ...instance, controllerName, selectedTasks: updatedTasks, savedDevice };
         });
 
         return {
@@ -1763,7 +1951,9 @@ export const useAppStore = create<AppState>()(
     // 保存设备信息到实例
     setInstanceSavedDevice: (instanceId, savedDevice) =>
       set((state) => ({
-        instances: state.instances.map((i) => (i.id === instanceId ? { ...i, savedDevice } : i)),
+        instances: state.instances.map((i) =>
+          i.id === instanceId ? { ...i, savedDevice: normalizeSavedDevice(savedDevice) } : i,
+        ),
       })),
 
     addPreAction: (
@@ -1953,6 +2143,12 @@ export const useAppStore = create<AppState>()(
           }
         }
 
+        // 快照只包含 connected，重建实例期间甚至可能缺少该实例。
+        // 面板发起的连接由对应的请求结果结束，不能被中途的快照解锁。
+        for (const [instanceId, status] of Object.entries(currentState.instanceConnectionStatus)) {
+          if (status === 'Connecting') connectionStatus[instanceId] = status;
+        }
+
         return {
           instances: updatedInstances,
           instanceConnectionStatus: connectionStatus,
@@ -2053,6 +2249,13 @@ export const useAppStore = create<AppState>()(
         mirrorChyanSettings: { ...state.mirrorChyanSettings, channel },
       })),
 
+    // 定时检查更新
+    scheduledUpdateCheckEnabled: false,
+    scheduledUpdateCheckTime: defaultScheduledUpdateCheckTime,
+    setScheduledUpdateCheckEnabled: (enabled) => set({ scheduledUpdateCheckEnabled: enabled }),
+    setScheduledUpdateCheckTime: (time) =>
+      set({ scheduledUpdateCheckTime: normalizeScheduledUpdateCheckTime(time) }),
+
     // 代理设置
     proxySettings: undefined,
     setProxySettings: (settings) => set({ proxySettings: settings }),
@@ -2104,6 +2307,10 @@ export const useAppStore = create<AppState>()(
     isAutoStartMode: false,
     setIsAutoStartMode: (mode) => set({ isAutoStartMode: mode }),
 
+    // 本次进程内自动执行的任务是否已成功启动过
+    autoTasksRanInSession: false,
+    setAutoTasksRanInSession: (ran) => set({ autoTasksRanInSession: ran }),
+
     // 启动后自动执行的实例 ID
     autoStartInstanceId: undefined,
     setAutoStartInstanceId: (id) =>
@@ -2133,6 +2340,10 @@ export const useAppStore = create<AppState>()(
         loggers.app.error('设置托盘选项失败:', err);
       }
     },
+
+    // 多开检测
+    singleInstance: true,
+    setSingleInstance: (enabled) => set({ singleInstance: enabled }),
 
     // 新用户引导
     onboardingCompleted: false,
@@ -2374,6 +2585,11 @@ export const useAppStore = create<AppState>()(
 
     addLog: (instanceId, log) =>
       set((state) => {
+        log = {
+          ...log,
+          message: redactLogText(log.message),
+          ...(log.html && { html: redactLogText(log.html) }),
+        };
         const logs = state.instanceLogs[instanceId] || [];
         const now = new Date();
         const newLog: LogEntry = {
@@ -2383,6 +2599,7 @@ export const useAppStore = create<AppState>()(
         };
 
         forwardLogToStdout(log.message);
+        captureRunLog(instanceId, newLog);
 
         pushLogToBackend(instanceId, {
           id: newLog.id,
@@ -2401,7 +2618,6 @@ export const useAppStore = create<AppState>()(
           ...state.instanceLogs,
           [instanceId]: updatedLogs,
         };
-        persistRuntimeLogs(nextLogs, state.maxLogsPerInstance);
         return {
           instanceLogs: nextLogs,
         };
@@ -2414,7 +2630,6 @@ export const useAppStore = create<AppState>()(
           ...state.instanceLogs,
           [instanceId]: [],
         };
-        persistRuntimeLogs(nextLogs, state.maxLogsPerInstance);
         return {
           instanceLogs: nextLogs,
         };
@@ -2476,6 +2691,19 @@ export const useAppStore = create<AppState>()(
   })),
 );
 
+setLogSecretProvider(() => {
+  const state = useAppStore.getState();
+  const options = state.projectInterface?.option ?? {};
+  return [
+    ...collectPasswordPlaintexts(state.globalOptionValues, options),
+    ...state.instances.flatMap((instance) =>
+      instance.selectedTasks.flatMap((task) =>
+        collectPasswordPlaintexts(task.optionValues, options),
+      ),
+    ),
+  ];
+});
+
 const _isWebUI = !isTauri();
 
 // 生成配置用于保存
@@ -2511,8 +2739,10 @@ function generateConfig(): MxuConfig {
           ),
           weeklySchedule: normalizeWeeklySchedule(t.weeklySchedule),
           optionValues: t.optionValues,
-          expanded: t.expanded,
-          collapsedOptions: t.collapsedOptions,
+          ...taskViewSync.resolve(t.id, {
+            expanded: t.expanded,
+            collapsedOptions: t.collapsedOptions,
+          }),
         })),
       ),
       schedulePolicies: inst.schedulePolicies,
@@ -2526,12 +2756,16 @@ function generateConfig(): MxuConfig {
         settings: {
           theme: ba?.theme ?? state.theme,
           accentColor: ba?.accentColor ?? state.accentColor,
+          skinId: normalizeBuiltinSkinId(_isWebUI ? ba?.skinId : state.skinId),
+          skinReducedMotion: (_isWebUI ? ba?.skinReducedMotion : state.skinReducedMotion) === true,
           language: ba?.language ?? state.language,
           backgroundImage: ba?.backgroundImage ?? state.backgroundImage,
           backgroundOpacity: ba?.backgroundOpacity ?? state.backgroundOpacity,
           confirmBeforeDelete: state.confirmBeforeDelete,
           maxLogsPerInstance: state.maxLogsPerInstance,
           autoClearLogsOnLaunch: state.autoClearLogsOnLaunch,
+          scheduledUpdateCheckEnabled: state.scheduledUpdateCheckEnabled,
+          scheduledUpdateCheckTime: state.scheduledUpdateCheckTime,
           helpImproveSoftware: state.helpImproveSoftware,
           windowSize: bl?.windowSize ?? state.windowSize,
           windowPosition: bl?.windowPosition ?? state.windowPosition,
@@ -2559,6 +2793,7 @@ function generateConfig(): MxuConfig {
           autoRunOnLaunch: state.autoRunOnLaunch,
           autoStartRemovedInstanceName: state.autoStartRemovedInstanceName,
           minimizeToTray: state.minimizeToTray,
+          singleInstance: state.singleInstance,
           onboardingCompleted: state.onboardingCompleted,
           preActionConnectDelaySec: state.preActionConnectDelaySec,
           hotkeys: state.hotkeys,
@@ -2609,6 +2844,8 @@ useAppStore.subscribe(
     ...(!_isWebUI && {
       theme: state.theme,
       accentColor: state.accentColor,
+      skinId: state.skinId,
+      skinReducedMotion: state.skinReducedMotion,
       language: state.language,
       customAccents: state.customAccents,
       windowSize: state.windowSize,
@@ -2627,6 +2864,8 @@ useAppStore.subscribe(
     autoClearLogsOnLaunch: state.autoClearLogsOnLaunch,
     helpImproveSoftware: state.helpImproveSoftware,
     mirrorChyanSettings: state.mirrorChyanSettings,
+    scheduledUpdateCheckEnabled: state.scheduledUpdateCheckEnabled,
+    scheduledUpdateCheckTime: state.scheduledUpdateCheckTime,
     proxySettings: state.proxySettings,
     welcomeShownHash: state.welcomeShownHash,
     devMode: state.devMode,
@@ -2638,6 +2877,7 @@ useAppStore.subscribe(
     autoRunOnLaunch: state.autoRunOnLaunch,
     autoStartRemovedInstanceName: state.autoStartRemovedInstanceName,
     minimizeToTray: state.minimizeToTray,
+    singleInstance: state.singleInstance,
     onboardingCompleted: state.onboardingCompleted,
     hotkeys: state.hotkeys,
     recentlyClosed: state.recentlyClosed,
@@ -2660,6 +2900,11 @@ export function flushConfig(): MxuConfig | null {
   if (!state.configPersistenceReady) return null;
   if (!state.projectInterface?.name) return null;
   return generateConfig();
+}
+
+/** 同步暂停期间仅用于保留可恢复草稿，不能据此直接写回后端。 */
+export function captureConfigForDraft(): MxuConfig | null {
+  return useAppStore.getState().projectInterface?.name ? generateConfig() : null;
 }
 
 /**
