@@ -85,7 +85,7 @@ impl ExtractError {
     }
 }
 
-/// 全量更新失败时返回给前端的错误
+/// 增量/全量更新失败时返回给前端的错误
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApplyUpdateError {
@@ -393,13 +393,13 @@ fn move_to_old_folder_in_dir(source: &Path, old_dir: &Path) -> Result<Option<Pat
 
     let mut dest = old_dir.join(file_name);
 
-    // 如果目标已存在，添加 .bak001 等后缀
-    if dest.exists() {
+    // 如果目标已存在，添加 .bak001 等后缀（不跟随链接，悬空链接也算占用，避免覆盖已有备份）
+    if dest.symlink_metadata().is_ok() {
         let base_name = file_name.to_string_lossy();
         for i in 1..=999 {
             let new_name = format!("{}.bak{:03}", base_name, i);
             dest = old_dir.join(&new_name);
-            if !dest.exists() {
+            if dest.symlink_metadata().is_err() {
                 break;
             }
         }
@@ -536,8 +536,10 @@ fn run_incremental_update(
 /// 将新包条目覆盖到目标位置：已存在的目录逐项合并，被替换的文件先移入 old 作为回滚备份
 fn overlay_entry(src: &Path, dst: &Path, journal: &mut UpdateJournal) -> Result<(), String> {
     if src.is_dir() {
-        if !dst.is_dir() {
-            // 目标位置被同名文件占用时，同样先移入 old
+        // 不跟随链接：目标是指向别处的符号链接或 junction 时，整条移入 old，避免写到安装目录外
+        let dst_is_real_dir = dst.symlink_metadata().is_ok_and(|m| m.is_dir());
+        if !dst_is_real_dir {
+            // 目标位置被同名文件或链接占用时，同样先移入 old
             let moved = retry_file_op(&format!("移动旧文件 [{}]", dst.display()), || {
                 move_to_old_folder_dest(dst)
             })?;
@@ -702,12 +704,13 @@ fn is_interface_file(name: &std::ffi::OsStr) -> bool {
 /// 获取解压目录中的根级条目（跳过 changes.json），interface 文件排到最后：
 /// 即使中途异常退出，版本号也仍是旧的，下次启动会继续提示更新
 fn package_root_entries(extract_path: &Path) -> Result<Vec<std::ffi::OsString>, String> {
-    let mut names: Vec<std::ffi::OsString> = std::fs::read_dir(extract_path)
+    // 条目读取出错时必须中止：漏掉的条目既不会复制也不会核对，更新会误报成功
+    let mut names = std::fs::read_dir(extract_path)
         .map_err(|e| format!("无法读取解压目录: {}", e))?
-        .filter_map(|e| e.ok())
-        .map(|e| e.file_name())
-        .filter(|name| name != "changes.json")
-        .collect();
+        .map(|e| e.map(|e| e.file_name()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("无法读取解压目录条目: {}", e))?;
+    names.retain(|name| name != "changes.json");
     names.sort_by_key(|name| is_interface_file(name));
     Ok(names)
 }
