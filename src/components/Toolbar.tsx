@@ -1303,10 +1303,12 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       return started;
     });
 
-    scheduleService.start();
+    // macOS 的时钟由 App 持有，页面切换只替换任务启动回调。
+    const ownsClock = useAppStore.getState().backendOS !== 'macos';
+    if (ownsClock) scheduleService.start();
 
     return () => {
-      scheduleService.stop();
+      if (ownsClock) scheduleService.stop();
       scheduleService.setTriggerCallback(null);
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps

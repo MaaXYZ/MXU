@@ -289,6 +289,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::log_secrets::register_log_secrets,
+            #[cfg(target_os = "macos")]
+            commands::system::wait_for_schedule_minute,
             commands::focus::pending_focus,
             commands::focus::acknowledge_focus,
             // Maa 核心命令

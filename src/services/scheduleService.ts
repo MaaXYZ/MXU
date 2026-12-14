@@ -59,6 +59,7 @@ function normalizeTriggeredSlotKey(key: string): string | null {
 
 class ScheduleService {
   private intervalId: ReturnType<typeof setInterval> | null = null;
+  private nativeClock: AbortController | null = null;
   private checking = false;
   private triggerFn: ScheduleTriggerCallback | null = null;
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -137,19 +138,46 @@ class ScheduleService {
     this.triggerFn = fn;
   }
 
-  start() {
-    if (this.intervalId) return;
+  start(waitForMinute?: () => Promise<void>) {
+    if (this.intervalId || this.nativeClock) return;
 
-    log.info('[调度器] 启动，轮询间隔', CHECK_INTERVAL_MS / 1000, '秒');
-
-    this.check();
-    this.intervalId = setInterval(() => this.check(), CHECK_INTERVAL_MS);
+    if (waitForMinute) {
+      log.info('[调度器] 使用 macOS 原生分钟计时器');
+      this.nativeClock = new AbortController();
+      void this.runNativeClock(waitForMinute, this.nativeClock.signal);
+    } else {
+      this.startPolling();
+    }
+    void this.check();
 
     document.addEventListener('visibilitychange', this.handleVisibilityChange);
     window.addEventListener('focus', this.handleFocus);
   }
 
+  private startPolling() {
+    log.info('[调度器] 启动，轮询间隔', CHECK_INTERVAL_MS / 1000, '秒');
+    this.intervalId = setInterval(() => this.check(), CHECK_INTERVAL_MS);
+  }
+
+  private async runNativeClock(waitForMinute: () => Promise<void>, signal: AbortSignal) {
+    while (!signal.aborted) {
+      try {
+        await waitForMinute();
+      } catch (error) {
+        if (signal.aborted) return;
+        log.warn('[调度器] 原生计时不可用，恢复前端轮询', error);
+        this.nativeClock = null;
+        this.startPolling();
+        return;
+      }
+      // 原生等待可能在策略关闭或重新注册后才返回。
+      if (!signal.aborted) void this.check();
+    }
+  }
+
   stop() {
+    this.nativeClock?.abort();
+    this.nativeClock = null;
     if (this.intervalId) {
       clearInterval(this.intervalId);
       this.intervalId = null;
@@ -220,7 +248,10 @@ class ScheduleService {
           const freshInst = useAppStore.getState().instances.find((i) => i.id === inst.id);
           if (!freshInst) continue;
 
-          if (freshInst.isRunning) {
+          if (
+            freshInst.isRunning ||
+            (this.nativeClock && useAppStore.getState().instanceStarting[inst.id])
+          ) {
             log.info(
               `[调度器] 实例 "${inst.name}" 正在运行，跳过时间槽 ${slotStr} 策略 "${policy.name}"`,
             );
