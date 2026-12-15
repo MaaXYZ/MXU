@@ -85,7 +85,7 @@ impl ExtractError {
     }
 }
 
-/// 全量更新失败时返回给前端的错误
+/// 增量/全量更新失败时返回给前端的错误
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApplyUpdateError {
@@ -393,13 +393,13 @@ fn move_to_old_folder_in_dir(source: &Path, old_dir: &Path) -> Result<Option<Pat
 
     let mut dest = old_dir.join(file_name);
 
-    // 如果目标已存在，添加 .bak001 等后缀
-    if dest.exists() {
+    // 如果目标已存在，添加 .bak001 等后缀（不跟随链接，悬空链接也算占用，避免覆盖已有备份）
+    if dest.symlink_metadata().is_ok() {
         let base_name = file_name.to_string_lossy();
         for i in 1..=999 {
             let new_name = format!("{}.bak{:03}", base_name, i);
             dest = old_dir.join(&new_name);
-            if !dest.exists() {
+            if dest.symlink_metadata().is_err() {
                 break;
             }
         }
@@ -469,57 +469,111 @@ fn normalize_relative_path(raw: &str) -> &str {
     s
 }
 
-/// 应用增量更新：将 deleted 中的文件移动到 old 文件夹，然后复制新文件
-/// 即使移动旧文件失败，也会继续复制新文件，确保程序可用
+/// 应用增量更新：将 deleted 中的文件移动到 old 文件夹，然后逐个文件覆盖复制
+///
+/// 与全量更新一样，任何一步失败都会回滚，interface 文件最后复制：
+/// 中途失败时版本号不会提前变成新版本，下次仍按旧版本获取更新包
 #[tauri::command]
 pub fn apply_incremental_update(
     extract_dir: String,
     target_dir: String,
     deleted_files: Vec<String>,
-) -> Result<(), String> {
-    ensure_update_path(std::path::Path::new(&target_dir))?;
+) -> Result<(), ApplyUpdateError> {
+    ensure_update_path(std::path::Path::new(&target_dir)).map_err(|message| ApplyUpdateError {
+        message,
+        rolled_back: false,
+    })?;
     info!("apply_incremental_update called");
     info!("extract_dir: {}, target_dir: {}", extract_dir, target_dir);
     info!("deleted_files: {:?}", deleted_files);
 
-    let target_path = std::path::Path::new(&target_dir);
-    let mut move_errors: Vec<String> = Vec::new();
+    apply_with_rollback("增量更新", |journal| {
+        run_incremental_update(
+            Path::new(&extract_dir),
+            Path::new(&target_dir),
+            &deleted_files,
+            journal,
+        )
+    })
+}
 
-    // 1. 尝试将 deleted 中列出的文件移动到 old 文件夹（失败时兜底直接删除）
-    for file in &deleted_files {
+fn run_incremental_update(
+    extract_path: &Path,
+    target_path: &Path,
+    deleted_files: &[String],
+    journal: &mut UpdateJournal,
+) -> Result<(), String> {
+    // 1. 将 deleted 中列出的文件移动到 old 文件夹，移不走则中止
+    for file in deleted_files {
         // 规范化 changes.json 里的相对路径，避免前导分隔符导致 join 偏离 target_dir
-        let normalized = normalize_relative_path(file);
-        let file_path = target_path.join(normalized);
-        if file_path.exists() {
-            if let Err(e) = move_to_old_folder(&file_path) {
-                warn!("移动旧文件失败（将继续更新）: {}", e);
-                move_errors.push(e);
-                // 兜底：即使无法备份到 old，也要确保 deleted 文件被删除
-                let remove_result = remove_path(&file_path);
-                if let Err(remove_err) = remove_result {
-                    warn!(
-                        "兜底删除失败（可能残留旧文件）: {} -> {}",
-                        file_path.display(),
-                        remove_err
-                    );
-                } else {
-                    info!("已兜底删除 deleted 文件: {}", file_path.display());
-                }
-            }
+        let file_path = target_path.join(normalize_relative_path(file));
+        let moved = retry_file_op(
+            &format!("移动待删除文件 [{}]", file_path.display()),
+            || move_to_old_folder_dest(&file_path),
+        )?;
+        if let Some(backup) = moved {
+            journal.moved.push((file_path, backup));
         }
     }
 
-    // 2. 复制新包内容到目标目录（覆盖）- 这一步必须执行
-    copy_dir_contents(&extract_dir, &target_dir, Some(&["changes.json"]))?;
-
-    if !move_errors.is_empty() {
-        info!(
-            "apply_incremental_update completed with {} move warnings",
-            move_errors.len()
-        );
-    } else {
-        info!("apply_incremental_update success");
+    // 2. 逐个覆盖复制新文件，interface 文件排在最后
+    std::fs::create_dir_all(target_path)
+        .map_err(|e| format!("无法创建目录 [{}]: {}", target_path.display(), e))?;
+    let names = package_root_entries(extract_path)?;
+    for name in &names {
+        overlay_entry(&extract_path.join(name), &target_path.join(name), journal)?;
     }
+
+    // 3. 稍等片刻再核对新文件是否都在，防止复制后被安全软件删除或隔离
+    std::thread::sleep(Duration::from_secs(1));
+    for name in &names {
+        verify_copied(&extract_path.join(name), &target_path.join(name))?;
+    }
+
+    Ok(())
+}
+
+/// 将新包条目覆盖到目标位置：已存在的目录逐项合并，被替换的文件先移入 old 作为回滚备份
+fn overlay_entry(src: &Path, dst: &Path, journal: &mut UpdateJournal) -> Result<(), String> {
+    if src.is_dir() {
+        // 不跟随链接：目标是指向别处的符号链接或 junction 时，整条移入 old，避免写到安装目录外
+        let dst_is_real_dir = dst.symlink_metadata().is_ok_and(|m| m.is_dir());
+        if !dst_is_real_dir {
+            // 目标位置被同名文件或链接占用时，同样先移入 old
+            let moved = retry_file_op(&format!("移动旧文件 [{}]", dst.display()), || {
+                move_to_old_folder_dest(dst)
+            })?;
+            if let Some(backup) = moved {
+                journal.moved.push((dst.to_path_buf(), backup));
+            }
+            journal.copied.push(dst.to_path_buf());
+            std::fs::create_dir(dst)
+                .map_err(|e| format!("无法创建目录 [{}]: {}", dst.display(), e))?;
+        }
+        for entry in std::fs::read_dir(src)
+            .map_err(|e| format!("无法读取目录 [{}]: {}", src.display(), e))?
+        {
+            let entry = entry.map_err(|e| format!("无法读取目录条目: {}", e))?;
+            overlay_entry(&entry.path(), &dst.join(entry.file_name()), journal)?;
+        }
+        return Ok(());
+    }
+
+    let moved = retry_file_op(&format!("移动旧文件 [{}]", dst.display()), || {
+        move_to_old_folder_dest(dst)
+    })?;
+    if let Some(backup) = moved {
+        journal.moved.push((dst.to_path_buf(), backup));
+    }
+    journal.copied.push(dst.to_path_buf());
+    std::fs::copy(src, dst).map_err(|e| {
+        format!(
+            "无法复制文件 [{}] -> [{}]: {}",
+            src.display(),
+            dst.display(),
+            e
+        )
+    })?;
     Ok(())
 }
 
@@ -536,6 +590,16 @@ pub fn apply_full_update(extract_dir: String, target_dir: String) -> Result<(), 
     info!("apply_full_update called");
     info!("extract_dir: {}, target_dir: {}", extract_dir, target_dir);
 
+    apply_with_rollback("全量更新", |journal| {
+        run_full_update(Path::new(&extract_dir), Path::new(&target_dir), journal)
+    })
+}
+
+/// 执行更新并在失败时回滚。全部还原成功时 rolled_back 为 true，前端据此保留更新包、不走兜底
+fn apply_with_rollback(
+    kind: &str,
+    run: impl FnOnce(&mut UpdateJournal) -> Result<(), String>,
+) -> Result<(), ApplyUpdateError> {
     let _old_dir_guard = OLD_DIR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 
     // 只在更新开始时清空一次 cache/old，之后移入的旧文件作为本次更新的回滚备份
@@ -549,18 +613,14 @@ pub fn apply_full_update(extract_dir: String, target_dir: String) -> Result<(), 
         }
     }
 
-    let mut journal = FullUpdateJournal::default();
-    match run_full_update(
-        Path::new(&extract_dir),
-        Path::new(&target_dir),
-        &mut journal,
-    ) {
+    let mut journal = UpdateJournal::default();
+    match run(&mut journal) {
         Ok(()) => {
-            info!("apply_full_update success");
+            info!("{}成功", kind);
             Ok(())
         }
         Err(message) => {
-            warn!("全量更新失败，开始回滚: {}", message);
+            warn!("{}失败，开始回滚: {}", kind, message);
             let rolled_back = journal.rollback();
             if rolled_back {
                 info!("回滚完成，已恢复到更新前的状态");
@@ -575,16 +635,16 @@ pub fn apply_full_update(extract_dir: String, target_dir: String) -> Result<(), 
     }
 }
 
-/// 全量更新过程记录，用于失败时回滚
+/// 更新过程记录，用于失败时回滚
 #[derive(Default)]
-struct FullUpdateJournal {
+struct UpdateJournal {
     /// 已移入 cache/old 的旧条目：(原路径, 备份路径)
     moved: Vec<(PathBuf, PathBuf)>,
-    /// 已开始复制的新条目（目标目录下的根级路径）
+    /// 已开始复制的新条目（全量更新记根级路径，增量更新记新建的目录和文件）
     copied: Vec<PathBuf>,
 }
 
-impl FullUpdateJournal {
+impl UpdateJournal {
     /// 删除已复制的新条目，并把旧条目挪回原位。全部还原成功时返回 true
     fn rollback(&self) -> bool {
         let mut ok = true;
@@ -641,20 +701,27 @@ fn is_interface_file(name: &std::ffi::OsStr) -> bool {
         .starts_with("interface.json")
 }
 
+/// 获取解压目录中的根级条目（跳过 changes.json），interface 文件排到最后：
+/// 即使中途异常退出，版本号也仍是旧的，下次启动会继续提示更新
+fn package_root_entries(extract_path: &Path) -> Result<Vec<std::ffi::OsString>, String> {
+    // 条目读取出错时必须中止：漏掉的条目既不会复制也不会核对，更新会误报成功
+    let mut names = std::fs::read_dir(extract_path)
+        .map_err(|e| format!("无法读取解压目录: {}", e))?
+        .map(|e| e.map(|e| e.file_name()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("无法读取解压目录条目: {}", e))?;
+    names.retain(|name| name != "changes.json");
+    names.sort_by_key(|name| is_interface_file(name));
+    Ok(names)
+}
+
 fn run_full_update(
     extract_path: &Path,
     target_path: &Path,
-    journal: &mut FullUpdateJournal,
+    journal: &mut UpdateJournal,
 ) -> Result<(), String> {
-    // 1. 获取解压目录中的根级条目（跳过 changes.json），interface 文件排到最后：
-    // 即使中途异常退出，版本号也仍是旧的，下次启动会继续提示更新
-    let mut names: Vec<std::ffi::OsString> = std::fs::read_dir(extract_path)
-        .map_err(|e| format!("无法读取解压目录: {}", e))?
-        .filter_map(|e| e.ok())
-        .map(|e| e.file_name())
-        .filter(|name| name != "changes.json")
-        .collect();
-    names.sort_by_key(|name| is_interface_file(name));
+    // 1. 获取解压目录中的根级条目
+    let names = package_root_entries(extract_path)?;
 
     // 2. 将目标目录中与新包同名的文件/文件夹移动到 old 文件夹，移不走则中止
     for name in &names {
@@ -1092,11 +1159,6 @@ mod bundle_update_tests {
         for result in [
             validate_update_target(target_string.clone()),
             validate_update_target(resources.join("new/version").to_string_lossy().into_owned()),
-            apply_incremental_update(
-                missing_archive.clone(),
-                target_string.clone(),
-                vec!["interface.json".into()],
-            ),
             fallback_update(missing_archive.clone(), target_string.clone(), "2".into()).map(|_| ()),
             cleanup_extract_dir(target_string.clone()),
             cleanup_update_artifacts(target_string.clone(), target_string.clone()),
@@ -1109,6 +1171,14 @@ mod bundle_update_tests {
             extract_zip(missing_archive.clone(), target_string.clone()).unwrap_err();
         assert_eq!(extract_error.message, "SIGNED_APP_UPDATE_UNSUPPORTED");
         assert!(!extract_error.corrupt);
+        let incremental_error = apply_incremental_update(
+            missing_archive.clone(),
+            target_string.clone(),
+            vec!["interface.json".into()],
+        )
+        .unwrap_err();
+        assert_eq!(incremental_error.message, "SIGNED_APP_UPDATE_UNSUPPORTED");
+        assert!(!incremental_error.rolled_back);
         let apply_error = apply_full_update(missing_archive, target_string).unwrap_err();
         assert_eq!(apply_error.message, "SIGNED_APP_UPDATE_UNSUPPORTED");
         assert!(!apply_error.rolled_back);
