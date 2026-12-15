@@ -1214,7 +1214,14 @@ fn until_next_minute(unix_ms: i64) -> std::time::Duration {
 #[cfg(target_os = "macos")]
 #[tauri::command]
 pub async fn wait_for_schedule_minute() {
-    tokio::time::sleep(until_next_minute(chrono::Utc::now().timestamp_millis())).await;
+    // 系统时间可能被手动调整。短间隔核对墙上时间，跨分钟只通知一次。
+    let mut now = chrono::Utc::now().timestamp_millis();
+    let minute = now.div_euclid(60_000);
+    while now.div_euclid(60_000) == minute {
+        let delay = until_next_minute(now).min(std::time::Duration::from_secs(15));
+        tokio::time::sleep(delay).await;
+        now = chrono::Utc::now().timestamp_millis();
+    }
 }
 
 #[cfg(test)]

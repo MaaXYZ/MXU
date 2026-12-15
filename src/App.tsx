@@ -311,7 +311,7 @@ function AppContent() {
     (state) =>
       state.backendOS === 'macos' &&
       state.instances.some((instance) =>
-        instance.schedulePolicies?.some((p) => p.enabled && p.weekdays.length && p.times.length),
+        instance.schedulePolicies?.some((p) => p?.enabled && p.weekdays?.length && p.times?.length),
       ),
   );
   useEffect(() => {
