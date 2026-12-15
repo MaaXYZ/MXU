@@ -870,6 +870,9 @@ export default {
       'In-place updates inside a macOS app bundle are unavailable. Quit the app and install the complete new version; manually replaced files require re-signing. The downloaded update is kept.',
     installNow: 'Install Now',
     installUpdate: 'Install Update',
+    dmgManual:
+      'The application folder is not writable. Show the disk image in Finder and install it manually.',
+    discardDmg: 'Discard update',
     dmgBusy: 'Wait for the running tasks to finish before updating.',
     dmgFailed:
       'Could not verify or install the update. The app and disk image have been kept. See dmg-update.log.',

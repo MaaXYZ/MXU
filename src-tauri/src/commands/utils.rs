@@ -194,12 +194,12 @@ pub(super) fn acquire_task_start(
 ) -> Result<super::run_completion::StartPermit, String> {
     loop {
         let permit = completion.acquire_start();
-        #[cfg(target_os = "macos")]
-        if super::dmg::committing() {
-            return Err("TASKER_STOPPING".into());
-        }
         let abandoned = {
             let mut instances = maa_state.instances.lock().map_err(|e| e.to_string())?;
+            #[cfg(target_os = "macos")]
+            if super::dmg::committing() {
+                return Err("TASKER_STOPPING".into());
+            }
             let instance = instances.get_mut(instance_id).ok_or("INSTANCE_REPLACED")?;
             if !Arc::ptr_eq(&instance.run_completion, completion) {
                 return Err("INSTANCE_REPLACED".into());

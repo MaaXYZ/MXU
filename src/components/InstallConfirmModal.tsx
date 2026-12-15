@@ -1,5 +1,6 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
+import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import {
   X,
   Download,
@@ -67,10 +68,12 @@ export function InstallConfirmModal() {
   // 判断是否为"刚更新完成"模式
   const isJustUpdatedMode = !!justUpdatedInfo;
 
+  const autoInstallTriggered = useRef(false);
   // 开始安装
   const handleInstall = useCallback(async () => {
     if (!downloadSavePath || !basePath || !updateInfo) return;
 
+    autoInstallTriggered.current = true;
     setInstallStatus('installing');
     setInstallError(null);
     setInstallStage('');
@@ -169,8 +172,6 @@ export function InstallConfirmModal() {
     setShowInstallConfirmModal(false); // 否则弹窗会盖住设置页
   }, [openUpdateSettings, setShowInstallConfirmModal]);
 
-  // 用于追踪是否已触发自动安装，避免重复执行
-  const autoInstallTriggered = useRef(false);
   // 用于追踪是否已触发自动重启，避免重复执行
   const autoRestartTriggered = useRef(false);
 
@@ -508,6 +509,30 @@ export function InstallConfirmModal() {
               >
                 {t('common.close')}
               </button>
+              {downloadSavePath?.toLowerCase().endsWith('.dmg') && (
+                <>
+                  <button
+                    className="px-4 py-2 text-sm text-text-secondary"
+                    onClick={() => {
+                      clearPendingUpdateInfo();
+                      useAppStore.getState().resetDownloadState();
+                      handleClose();
+                    }}
+                  >
+                    {t('mirrorChyan.discardDmg')}
+                  </button>
+                  <button
+                    className="px-4 py-2 text-sm text-text-secondary"
+                    onClick={() => {
+                      void revealItemInDir(downloadSavePath).catch((error) =>
+                        loggers.ui.warn('Failed to reveal DMG', error),
+                      );
+                    }}
+                  >
+                    {t('mirrorChyan.openFolder')}
+                  </button>
+                </>
+              )}
               {!restartFailed && (
                 <button
                   onClick={() => {

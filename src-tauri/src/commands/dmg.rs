@@ -278,25 +278,96 @@ fn exchange(app: &Path, staged: &Path) -> Result<()> {
     Ok(())
 }
 
-fn launch(exe: &Path, args: &[String]) -> Result<Child> {
-    Ok(Command::new(exe)
-        .args(args)
+const RECOVERY_ENV: &str = "MXU_DMG_RECOVERY";
+
+#[derive(Serialize, Deserialize)]
+pub struct Recovery {
+    version: String,
+    image: PathBuf,
+    restored: bool,
+    manual: bool,
+}
+
+// Only a relaunched old binary can receive this result. Never accept an
+// installation directory or credentials from the environment.
+#[tauri::command]
+pub fn dmg_recovery() -> Option<Recovery> {
+    let report: Recovery = serde_json::from_str(&env::var(RECOVERY_ENV).ok()?).ok()?;
+    let cache = utils::get_app_data_dir().ok()?.join("cache");
+    if report.image.parent() != Some(cache.as_path()) || version(&report.version).is_err() {
+        return None;
+    }
+    Some(report)
+}
+
+fn needs_manual_install(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
+    )
+}
+
+fn read_config(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(data) => Ok(Some(data)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn restore_config(path: &Path, original: Option<&[u8]>) -> Result<()> {
+    if let Some(data) = original {
+        let mut temp =
+            tempfile::NamedTempFile::new_in(path.parent().context("no config directory")?)?;
+        temp.write_all(data)?;
+        temp.persist(path)?;
+    } else if let Err(e) = fs::remove_file(path) {
+        if e.kind() != io::ErrorKind::NotFound {
+            return Err(e.into());
+        }
+    }
+    Ok(())
+}
+
+fn launch_command(exe: &Path, args: &[String]) -> Result<Command> {
+    let mut cmd = Command::new(exe);
+    cmd.args(args)
+        .env_remove(RECOVERY_ENV)
         .current_dir(exe.parent().context("no parent")?)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?)
+        .stderr(Stdio::null());
+    Ok(cmd)
 }
 
-fn confirm_launch(child: &mut Child) -> Result<()> {
+fn launch(exe: &Path, args: &[String]) -> Result<Child> {
+    Ok(launch_command(exe, args)?.spawn()?)
+}
+
+fn restart_args(mut args: Vec<String>, skip: bool) -> Vec<String> {
+    if skip && !args.iter().any(|a| a == "--skip-startup-tasks") {
+        args.insert(0, "--skip-startup-tasks".into());
+    }
+    args
+}
+
+fn confirm_launch(child: &mut Child, quit_after_run: bool) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(60);
     while Instant::now() < deadline {
-        ensure!(child.try_wait()?.is_none(), "new application exited");
+        if let Some(status) = child.try_wait()? {
+            ensure!(
+                quit_after_run && status.success(),
+                "new application exited: {status}"
+            );
+            return Ok(());
+        }
         if NSRunningApplication::runningApplicationWithProcessIdentifier(child.id() as i32)
             .is_some_and(|app| app.isFinishedLaunching())
         {
             std::thread::sleep(Duration::from_secs(3));
-            ensure!(child.try_wait()?.is_none(), "early exit");
+            if let Some(status) = child.try_wait()? {
+                ensure!(quit_after_run && status.success(), "early exit: {status}");
+            }
             return Ok(());
         }
         NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.25));
@@ -356,9 +427,17 @@ pub fn run_helper() -> Result<()> {
         println!("busy");
         bail!("another update is active: {error}");
     }
-    let work = tempfile::Builder::new()
+    let work = match tempfile::Builder::new()
         .prefix(".mxu-update-")
-        .tempdir_in(app.parent().context("no installation directory")?)?;
+        .tempdir_in(app.parent().context("no installation directory")?)
+    {
+        Ok(work) => work,
+        Err(e) if needs_manual_install(&e) => {
+            println!("manual");
+            return Ok(());
+        }
+        Err(e) => return Err(e.into()),
+    };
     let input_id = req.image.symlink_metadata()?.ino();
     let staged = stage(&app, &req, work.path())?;
     // Ensure we can read the user's current configuration before requesting shutdown.
@@ -381,37 +460,55 @@ pub fn run_helper() -> Result<()> {
         app.metadata()?.ino() == original,
         "host changed during staging"
     );
-    let saved = fs::read(&config);
-    let args = if req.skip_startup_tasks {
-        vec!["--skip-startup-tasks".into()]
-    } else {
-        env::args().skip(2).collect()
-    };
-    let result = replace(&app, &staged, work, || {
-        let mut child = launch(&exe, &args)?;
-        if let Err(e) = confirm_launch(&mut child) {
-            if child.try_wait()?.is_none() {
-                child.kill()?;
-                child.wait()?;
-            }
-            return Err(e);
-        }
-        Ok(())
-    });
+    let args = restart_args(env::args().skip(2).collect(), req.skip_startup_tasks);
+    let quit_after_run = args
+        .iter()
+        .any(|s| matches!(s.as_str(), "-q" | "--quit-after-run"))
+        && !args.iter().any(|s| s == "--skip-startup-tasks");
+    let mut swapped = false;
+    let saved = read_config(&config);
+    let result = saved
+        .as_ref()
+        .map_err(|e| anyhow::anyhow!("cannot snapshot config: {e}"))
+        .and_then(|_| {
+            replace(&app, &staged, work, || {
+                swapped = true;
+                let mut child = launch(&exe, &args)?;
+                if let Err(e) = confirm_launch(&mut child, quit_after_run) {
+                    if child.try_wait()?.is_none() {
+                        child.kill()?;
+                        child.wait()?;
+                    }
+                    return Err(e);
+                }
+                Ok(())
+            })
+        });
     if let Err(error) = result {
         if app.metadata()?.ino() == original {
-            if let Ok(data) = saved {
-                let restore = || -> Result<()> {
-                    let mut temp = tempfile::NamedTempFile::new_in(&config_dir)?;
-                    temp.write_all(&data)?;
-                    temp.persist(&config)?;
-                    Ok(())
-                };
-                if let Err(e) = restore() {
-                    eprintln!("Could not restore config: {e}");
+            if swapped {
+                if let Ok(snapshot) = saved {
+                    if let Err(e) = restore_config(&config, snapshot.as_deref()) {
+                        eprintln!("Could not restore config: {e}");
+                    }
                 }
             }
-            launch(&exe, &["--skip-startup-tasks".into()])?;
+            // The failed process may already have consumed both WebView storage keys.
+            // The helper is the only process that knows if the swap actually happened.
+            let recovery = Recovery {
+                version: req.version,
+                image: req.image,
+                restored: swapped,
+                manual: !swapped
+                    && error
+                        .downcast_ref::<io::Error>()
+                        .is_some_and(needs_manual_install),
+            };
+            let report = serde_json::to_string(&recovery)?;
+            let args = restart_args(args, true);
+            launch_command(&exe, &args)?
+                .env(RECOVERY_ENV, report)
+                .spawn()?;
         }
         return Err(error);
     }
@@ -425,7 +522,7 @@ pub fn run_helper() -> Result<()> {
     Ok(())
 }
 
-fn idle(app: &tauri::AppHandle) -> Result<()> {
+fn check_idle(app: &tauri::AppHandle, commit: bool) -> Result<()> {
     let state = app.state::<Arc<MaaState>>();
     let instances = state
         .instances
@@ -437,6 +534,11 @@ fn idle(app: &tauri::AppHandle) -> Result<()> {
             .any(|i| i.is_running() || i.stop_in_progress),
         "busy"
     );
+    // Same instances lock as acquire_task_start. A start either owns a
+    // visible StartPermit already or observes COMMITTING before submission.
+    if commit {
+        ensure!(!COMMITTING.swap(true, Ordering::SeqCst), "busy");
+    }
     Ok(())
 }
 
@@ -450,13 +552,14 @@ fn install(app: tauri::AppHandle, request: Request) -> Result<bool> {
     {
         return Ok(false);
     }
-    idle(&app)?;
+    check_idle(&app, false)?;
     let log = fs::OpenOptions::new().create(true).append(true).open(
         utils::get_app_data_dir()
             .map_err(anyhow::Error::msg)?
             .join("dmg-update.log"),
     )?;
     let mut child = Command::new(&exe)
+        .env_remove(RECOVERY_ENV)
         .arg("--mxu-dmg-helper")
         .args(env::args_os().skip(1))
         .process_group(0)
@@ -473,12 +576,16 @@ fn install(app: tauri::AppHandle, request: Request) -> Result<bool> {
         drop(input);
         let _ = child.wait();
         ensure!(answer.trim() != "busy", "busy");
+        ensure!(answer.trim() != "manual", "manual");
         bail!("DMG staging failed")
     }
-    // Stop accepting new task submissions before checking the queue a second time.
-    ensure!(!COMMITTING.swap(true, Ordering::SeqCst), "busy");
-    if let Err(error) = idle(&app).and_then(|_| Ok(input.write_all(b"commit\n")?)) {
-        COMMITTING.store(false, Ordering::SeqCst);
+    let commit = check_idle(&app, true).and_then(|_| {
+        input.write_all(b"commit\n").map_err(|error| {
+            COMMITTING.store(false, Ordering::SeqCst);
+            error.into()
+        })
+    });
+    if let Err(error) = commit {
         drop(input);
         let _ = child.wait();
         return Err(error);
@@ -547,7 +654,7 @@ mod tests {
         let result = replace(&app, &staged, work, || {
             assert_eq!(app.metadata()?.ino(), new);
             assert_eq!(staged.metadata()?.ino(), original);
-            confirm_launch(&mut launch(Path::new("/usr/bin/false"), &[])?)
+            confirm_launch(&mut launch(Path::new("/usr/bin/false"), &[])?, false)
         });
         assert!(result.is_err());
         assert_eq!(app.metadata()?.ino(), original);
@@ -564,9 +671,74 @@ mod tests {
         let staged = work.path().join("next.app");
         fs::create_dir(&staged)?;
         let new = staged.metadata()?.ino();
-        replace(&app, &staged, work, || Ok(()))?;
+        let mut started = false;
+        replace(&app, &staged, work, || {
+            assert_eq!(app.metadata()?.ino(), new);
+            started = true;
+            Ok(())
+        })?;
+        assert!(started);
         assert_eq!(app.metadata()?.ino(), new);
         assert!(!staged.exists());
         Ok(())
+    }
+    #[test]
+    fn skip_preserves_launch_options_and_parses_once() {
+        use clap::Parser;
+        let args: Vec<String> = ["--autostart", "--instance", "work profile", "-q"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(restart_args(args.clone(), false), args);
+        let once = restart_args(args, true);
+        assert_eq!(restart_args(once.clone(), true), once);
+        let cli = super::super::system::Cli::try_parse_from(
+            std::iter::once("test".to_owned()).chain(once),
+        )
+        .unwrap();
+        assert_eq!(cli.instance.as_deref(), Some("work profile"));
+        assert!(cli.autostart && cli.quit_after_run);
+    }
+
+    #[test]
+    fn successful_one_shot_is_not_a_crash() -> Result<()> {
+        let mut done = launch(Path::new("/usr/bin/true"), &[])?;
+        done.wait()?;
+        confirm_launch(&mut done, true)?;
+        assert!(confirm_launch(&mut done, false).is_err());
+        let mut failed = launch(Path::new("/usr/bin/false"), &[])?;
+        failed.wait()?;
+        assert!(confirm_launch(&mut failed, true).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn rollback_restores_the_original_config_or_its_absence() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let config = dir.path().join("mxu.json");
+        let absent = read_config(&config)?;
+        fs::write(&config, b"new")?;
+        restore_config(&config, absent.as_deref())?;
+        assert!(!config.exists());
+        fs::write(&config, b"old")?;
+        let saved = read_config(&config)?;
+        fs::write(&config, b"new")?;
+        restore_config(&config, saved.as_deref())?;
+        assert_eq!(fs::read(&config)?, b"old");
+        assert!(read_config(dir.path()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn read_only_locations_offer_manual_installation() {
+        assert!(needs_manual_install(&io::Error::from_raw_os_error(
+            libc::EACCES
+        )));
+        assert!(needs_manual_install(&io::Error::from_raw_os_error(
+            libc::EROFS
+        )));
+        assert!(!needs_manual_install(&io::Error::from_raw_os_error(
+            libc::ENOSPC
+        )));
     }
 }

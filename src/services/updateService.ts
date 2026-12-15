@@ -1181,7 +1181,8 @@ export async function installUpdate(
             dmgRestart: true,
             autoTasksAlreadyRan: state.autoTasksRanInSession,
           });
-          clearPendingUpdateInfo();
+          // 暂存失败或宿主提前退出时保留安装包，只允许手动重试。
+          markDmgForRetry(zipPath, newVersion, 'dmgFailed');
           try {
             const restarting = await invoke<boolean>('install_dmg', {
               request: {
@@ -1196,9 +1197,14 @@ export async function installUpdate(
           } catch (error) {
             consumeUpdateCompleteInfo();
             log.error('DMG update failed', error);
-            throw new Error(
-              i18n.t(String(error) === 'busy' ? 'mirrorChyan.dmgBusy' : 'mirrorChyan.dmgFailed'),
-            );
+            const reason =
+              String(error) === 'busy'
+                ? 'dmgBusy'
+                : String(error) === 'manual'
+                  ? 'dmgManual'
+                  : 'dmgFailed';
+            markDmgForRetry(zipPath, newVersion, reason);
+            throw new Error(i18n.t(`mirrorChyan.${reason}`));
           }
           consumeUpdateCompleteInfo();
         }
@@ -1420,6 +1426,7 @@ export interface UpdateCompleteInfo {
  * 待安装的更新信息（下载完成后保存，用于下次启动时自动安装）
  */
 export interface PendingUpdateInfo {
+  dmgRetry?: 'dmgBusy' | 'dmgFailed' | 'dmgRestored' | 'dmgManual';
   versionName: string;
   releaseNote: string;
   channel?: string;
@@ -1430,13 +1437,62 @@ export interface PendingUpdateInfo {
   timestamp: number;
 }
 
+function markDmgForRetry(image: string, version: string, reason: PendingUpdateInfo['dmgRetry']) {
+  const info = useAppStore.getState().updateInfo;
+  let previous: PendingUpdateInfo | undefined;
+  try {
+    const data = localStorage.getItem(PENDING_UPDATE_STORAGE_KEY);
+    if (data) previous = JSON.parse(data);
+  } catch (error) {
+    log.warn('读取待安装记录失败', error);
+  }
+  const same = previous?.downloadSavePath === image && previous.versionName === version;
+  savePendingUpdateInfo({
+    ...(same && previous
+      ? previous
+      : {
+          versionName: version,
+          downloadSavePath: image,
+          releaseNote: info?.releaseNote ?? '',
+          timestamp: Date.now(),
+        }),
+    dmgRetry: reason,
+  });
+}
+
+interface DmgRecovery {
+  image: string;
+  version: string;
+  restored: boolean;
+  manual: boolean;
+}
+
+// 更新助手在回到旧版时给出实际结果。新版可能已读取并删除 WebView 里的记录。
+export async function recoverDmgUpdate(): Promise<boolean> {
+  const report = await invoke<DmgRecovery | null>('dmg_recovery').catch((error) => {
+    log.warn('Could not read DMG recovery status', error);
+    return null;
+  });
+  if (!report) return false;
+  const reason = report.restored ? 'dmgRestored' : report.manual ? 'dmgManual' : 'dmgFailed';
+  markDmgForRetry(report.image, report.version, reason);
+  consumeUpdateCompleteInfo();
+  installFailedInSession = true;
+  log.warn('DMG update recovery', report.version, reason);
+  return true;
+}
+
+export function suppressDmgAutoRetry() {
+  installFailedInSession = true;
+}
+
 /**
  * 保存更新完成信息到本地存储
  */
 export function saveUpdateCompleteInfo(info: UpdateCompleteInfo): void {
   try {
     localStorage.setItem(UPDATE_COMPLETE_STORAGE_KEY, JSON.stringify(info));
-    log.info('已保存更新完成信息');
+    log.info(info.dmgRestart ? '已保存待验证的 DMG 更新信息' : '已保存更新完成信息');
   } catch (error) {
     log.warn('保存更新完成信息失败:', error);
   }

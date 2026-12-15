@@ -10,6 +10,8 @@ function installer(mac?: {
   starting?: boolean;
   unsupported?: boolean;
   fail?: boolean;
+  manual?: boolean;
+  recovery?: 'restored' | 'failed' | 'manual';
 }) {
   const calls: string[] = [];
   const storage = new Map<string, string>();
@@ -32,7 +34,7 @@ function installer(mac?: {
       },
     },
     '@/utils/logger': { loggers: { app: log } },
-    '@/utils/pendingUpdateVersion': {},
+    '@/utils/pendingUpdateVersion': { isPendingUpdateObsolete: () => false },
     '@/utils/paths': { joinPath: posix.join, getCacheDir: async () => '/fixture/cache' },
     '@tauri-apps/api/core': {
       invoke: async (
@@ -41,7 +43,18 @@ function installer(mac?: {
       ) => {
         calls.push(command);
         if (command === 'cleanup_extract_dir' && cleanupError) throw cleanupError;
+        if (command === 'dmg_recovery') {
+          return mac?.recovery
+            ? {
+                image: '/fixture/cache/update.dmg',
+                version: '2.0.0',
+                restored: mac.recovery === 'restored',
+                manual: mac.recovery === 'manual',
+              }
+            : null;
+        }
         if (command === 'install_dmg') {
+          if (mac?.manual) throw 'manual';
           assert.equal(payload?.request.skipStartupTasks, true);
           assert.equal(payload?.request.version, '2.0.0');
           assert.equal(payload?.request.image, '/fixture/cache/update.dmg');
@@ -178,4 +191,37 @@ test('portable clients still use the system opener', async () => {
   assert.equal(await service.installUpdate(options), true);
   assert.equal(calls.at(-1), 'open-path');
   assert.equal(service.peekUpdateCompleteInfo(), null);
+});
+
+test('verification failure preserves the cached DMG for an explicit retry', async () => {
+  const { service, options } = installer({ fail: true });
+  await assert.rejects(service.installUpdate(options), /dmgFailed/);
+  const pending = await service.getPendingUpdateInfo('1.0.0');
+  assert.equal(pending?.downloadSavePath, options.zipPath);
+  assert.equal(pending?.dmgRetry, 'dmgFailed');
+});
+
+test('permission failures leave the image available for Finder without mounting it', async () => {
+  const { service, options, calls } = installer({ manual: true });
+  await assert.rejects(service.installUpdate(options), /dmgManual/);
+  assert.equal((await service.getPendingUpdateInfo('1.0.0'))?.dmgRetry, 'dmgManual');
+  assert.ok(!calls.includes('open-path'));
+});
+
+test('the old client can restore retry state after the new WebView consumed both markers', async () => {
+  const { service, options } = installer({ recovery: 'restored' });
+  await service.installUpdate(options);
+  service.consumeUpdateCompleteInfo();
+  service.clearPendingUpdateInfo();
+  assert.equal(await service.recoverDmgUpdate(), true);
+  assert.equal(service.hasInstallFailedInSession(), true);
+  const pending = await service.getPendingUpdateInfo('1.0.0');
+  assert.equal(pending?.dmgRetry, 'dmgRestored');
+  assert.equal(pending?.downloadSavePath, options.zipPath);
+});
+
+test('a pre-swap failure is not reported as a rollback', async () => {
+  const { service } = installer({ recovery: 'failed' });
+  await service.recoverDmgUpdate();
+  assert.equal((await service.getPendingUpdateInfo('1.0.0'))?.dmgRetry, 'dmgFailed');
 });

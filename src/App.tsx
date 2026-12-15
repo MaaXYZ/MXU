@@ -52,6 +52,8 @@ import {
   downloadUpdate,
   getUpdateSavePath,
   consumeUpdateCompleteInfo,
+  recoverDmgUpdate,
+  suppressDmgAutoRetry,
   savePendingUpdateInfo,
   getPendingUpdateInfo,
   hasInstallFailedInSession,
@@ -1095,6 +1097,7 @@ function AppContent() {
 
       // 检查是否刚更新完成（重启后）
       const isAutoStartModeNow = useAppStore.getState().isAutoStartMode;
+      let dmgFailed = isTauri() && result.backendOS === 'macos' && (await recoverDmgUpdate());
       const updateCompleteInfo = consumeUpdateCompleteInfo();
       if (updateCompleteInfo?.autoTasksAlreadyRan && autoStartTasksPending) {
         // 更新前本次进程已执行过自动任务（任务结束后才自动安装并重启），
@@ -1128,6 +1131,7 @@ function AppContent() {
             normalizeVersion(currentVersionNow) === normalizeVersion(updateCompleteInfo.newVersion)
           ) {
             log.info('版本已更新到目标版本');
+            if (updateCompleteInfo.dmgRestart) clearPendingUpdateInfo();
             if (isAutoStartModeNow) {
               // 无人值守：跳过弹窗，继续检查是否有更新版本
               log.info('自启动模式，跳过更新完成弹窗');
@@ -1140,10 +1144,9 @@ function AppContent() {
             }
           } else {
             if (updateCompleteInfo.dmgRestart) {
-              // 回滚后不立即重新下载并安装同一个版本。
-              toast.error(t('mirrorChyan.dmgRestored'));
-              dispatchPendingAutoStartTasks();
-              return;
+              // 版本不符也可能是交换前退出，不能据此断言已经回滚。
+              dmgFailed = true;
+              suppressDmgAutoRetry();
             }
             log.info('版本未更新，继续正常流程');
           }
@@ -1182,6 +1185,15 @@ function AppContent() {
           setDownloadSavePath(pendingUpdate.downloadSavePath);
           // 先设置 installStatus，再设置 downloadStatus，
           // 避免 subscribe 在 installStatus 还是 idle 时触发 tryAutoInstallUpdate 造成双发
+          if (pendingUpdate.dmgRetry) {
+            suppressDmgAutoRetry();
+            useAppStore.getState().setInstallStatus('failed');
+            useAppStore.getState().setInstallError(t(`mirrorChyan.${pendingUpdate.dmgRetry}`));
+            setDownloadStatus('completed');
+            setShowInstallConfirmModal(true);
+            dispatchPendingAutoStartTasks();
+            return;
+          }
           useAppStore.getState().setInstallStatus('installing');
           setDownloadStatus('completed');
           setShowInstallConfirmModal(true);
@@ -1193,6 +1205,13 @@ function AppContent() {
           }
           return;
         }
+      }
+
+      if (dmgFailed) {
+        // 本地镜像已被移走时也不能马上重试同一次更新。
+        toast.error(t('mirrorChyan.dmgFailed'));
+        dispatchPendingAutoStartTasks();
+        return;
       }
 
       // 自动检查更新并下载（调试版本跳过，MXU 开发模式跳过，WebUI 不支持检查更新）

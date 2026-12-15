@@ -352,6 +352,8 @@ pub fn run() {
             commands::update::extract_zip,
             #[cfg(target_os = "macos")]
             commands::dmg::install_dmg,
+            #[cfg(target_os = "macos")]
+            commands::dmg::dmg_recovery,
             commands::update::validate_update_target,
             commands::update::check_changes_json,
             commands::update::apply_incremental_update,
