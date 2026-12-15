@@ -122,12 +122,12 @@ export const SLOW_DOWNLOAD_DURATION_MS = 5000;
 function normalizeSchedulePolicies(inst: {
   schedulePolicies?: SchedulePolicy[];
 }): SchedulePolicy[] | undefined {
-  if (!inst.schedulePolicies) return undefined;
-  return inst.schedulePolicies.map((policy) => ({
+  if (!Array.isArray(inst.schedulePolicies)) return undefined;
+  return inst.schedulePolicies.filter(Boolean).map((policy) => ({
     id: policy.id,
     name: policy.name,
     enabled: policy.enabled,
-    weekdays: policy.weekdays,
+    weekdays: Array.isArray(policy.weekdays) ? policy.weekdays : [],
     times: Array.isArray(policy.times) ? policy.times : [],
   }));
 }

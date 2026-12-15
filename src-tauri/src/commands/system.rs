@@ -1203,3 +1203,31 @@ pub fn get_webview2_dir() -> WebView2DirInfo {
         }
     }
 }
+
+// 隐藏窗口时 WebKit 可能暂停 JS 计时器。只在 Rust 等到下一个分钟边界，
+// 匹配、去重及任务启动仍复用前端同一条路径，不重放已经过去的分钟。
+#[cfg(any(target_os = "macos", test))]
+fn until_next_minute(unix_ms: i64) -> std::time::Duration {
+    std::time::Duration::from_millis(60_000 - unix_ms.rem_euclid(60_000) as u64)
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub async fn wait_for_schedule_minute() {
+    // 系统时间可能被手动调整。短间隔核对墙上时间，跨分钟只通知一次。
+    let mut now = chrono::Utc::now().timestamp_millis();
+    let minute = now.div_euclid(60_000);
+    while now.div_euclid(60_000) == minute {
+        let delay = until_next_minute(now).min(std::time::Duration::from_secs(15));
+        tokio::time::sleep(delay).await;
+        now = chrono::Utc::now().timestamp_millis();
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn schedule_wait_targets_the_next_wall_clock_minute() {
+    assert_eq!(until_next_minute(120_000).as_millis(), 60_000);
+    assert_eq!(until_next_minute(137_800).as_millis(), 42_200);
+    assert_eq!(until_next_minute(179_999).as_millis(), 1);
+}

@@ -59,6 +59,7 @@ import {
   isDebugVersion,
 } from '@/services/updateService';
 import { initTelemetry, isTelemetryBlockedByBuild } from '@/services/telemetryService';
+import { scheduleService } from '@/services/scheduleService';
 import { runAutoUpdateCheck } from '@/services/autoUpdateCheck';
 import type { ProjectInterface } from '@/types/interface';
 import { useTranslation } from 'react-i18next';
@@ -304,6 +305,20 @@ function AppContent() {
       scheduledUpdateCheckTime: state.scheduledUpdateCheckTime,
     })),
   );
+
+  // 与窗口可见性及页面无关。没有启用的计划时无需唤醒 WebView。
+  const macScheduleEnabled = useAppStore(
+    (state) =>
+      state.backendOS === 'macos' &&
+      state.instances.some((instance) =>
+        instance.schedulePolicies?.some((p) => p?.enabled && p.weekdays?.length && p.times?.length),
+      ),
+  );
+  useEffect(() => {
+    if (!isTauri() || loadingState !== 'success' || !macScheduleEnabled) return;
+    scheduleService.start(() => invoke<void>('wait_for_schedule_minute'));
+    return () => scheduleService.stop();
+  }, [loadingState, macScheduleEnabled]);
 
   // 转换背景图片为 Blob URL
   useEffect(() => {
@@ -2190,6 +2205,15 @@ function AppContent() {
               key="dashboard-view"
               className={`flex-1 min-w-0 min-h-0 ${isDashboardExiting ? 'page-slide-top-exit' : 'page-slide-top-enter'}`}
             >
+              {/* 与设置页一样，保留任务启动回调，不显示工具栏。 */}
+              {macScheduleEnabled && isTauri() && (
+                <div hidden>
+                  <Toolbar
+                    showAddPanel={showAddTaskPanel}
+                    onToggleAddPanel={() => setShowAddTaskPanel(!showAddTaskPanel)}
+                  />
+                </div>
+              )}
               <Suspense fallback={null}>
                 <LazyDashboardView onClose={closeDashboardWithAnimation} />
               </Suspense>
