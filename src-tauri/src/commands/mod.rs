@@ -29,6 +29,7 @@ pub mod log_secrets;
 pub mod maa_agent;
 pub mod maa_core;
 pub mod notification;
+pub mod pi_controller;
 mod pre_action_stops;
 mod run_completion;
 pub mod run_history;

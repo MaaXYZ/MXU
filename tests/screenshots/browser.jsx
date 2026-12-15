@@ -476,6 +476,53 @@ async function probeProjectConnections() {
   );
 
   render(null);
+  const originalFind = maaService.findControllerTargets;
+  const device = { name: 'Tablet', hdc_path: '/tools/hdc', hdc_serial: '123' };
+  const page = { title: 'PI', url: 'https://example.org', target_id: 'tab' };
+  maaService.findControllerTargets = async (_, kind) => [kind === 'Browser' ? page : device];
+  for (const [controller, saved, expected] of [
+    [{ name: 'child', type: 'Win32ChildSession' }, {}, 'Win32ChildSession'],
+    [
+      { name: 'cold', type: 'Win32', win32: { deferred_binding: true } },
+      { windowName: 'Endfield' },
+      'Win32Deferred',
+    ],
+    [{ name: 'hdc', type: 'HarmonyOS' }, { harmonyos: device }, 'HarmonyOS'],
+    [{ name: 'web', type: 'Browser' }, { browser: { target_id: 'tab' } }, 'Browser'],
+    [
+      { name: 'launch', type: 'Browser', browser: { connection: 'Launch', url: page.url } },
+      {},
+      'Browser',
+    ],
+  ]) {
+    const id = controller.name;
+    const count = connections.length;
+    useAppStore.setState({
+      activeInstanceId: id,
+      instances: [instance(controller, saved)],
+      projectInterface: { ...useAppStore.getState().projectInterface, controller: [controller] },
+      selectedController: { [id]: id },
+      instanceConnectionStatus: {},
+      instanceResourceLoaded: {},
+    });
+    render(<ConnectionPanel />);
+    await settle();
+    button('controller.connect')?.click();
+    await waitFor(() => connections.length > count);
+    const config = connections.at(-1);
+    check(
+      `PI selects ${id} without a Win32 search`,
+      searches.length === 2 &&
+        config?.type === expected &&
+        config.name === id &&
+        (id !== 'hdc' || (config.hdc_path === device.hdc_path && config.hdc_serial === '123')) &&
+        (id !== 'web' || config.target_id === 'tab') &&
+        (id !== 'launch' || config.target_id === ''),
+    );
+    render(null);
+  }
+  maaService.findControllerTargets = originalFind;
+
   const custom = { name: 'custom', type: 'Custom', custom: { library: 'fixture' } };
   const other = { ...instance(custom), id: 'other' };
   for (const result of ['Succeeded', 'Failed']) {

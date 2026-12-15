@@ -8,11 +8,11 @@
 
 > [!TIP]
 >
-> MXU 已适配最新最潮的 PI v2.12.1 协议！
+> MXU 已适配最新最潮的 PI v2.13.0 协议！
 
 - 📋 **任务管理** - 可视化配置任务列表，支持拖拽排序
 - 🔧 **多实例支持** - 同时管理多个独立运行的实例（标签页多开）
-- 🎮 **多控制器类型** - 支持 Adb、Win32、MacOS、Linux、PlayCover、Gamepad、IOS、Custom
+- 🎮 **多控制器类型** - 支持 Adb、HarmonyOS、Win32、Win32ChildSession、MacOS、Linux、Browser、PlayCover、Gamepad、IOS、Custom
 - 🌍 **国际化** - 界面内置多种语言，自动加载 `interface.json` 中的翻译
 - 🎨 **明暗主题** - 支持 Light/Dark 主题切换
 - 📱 **实时截图** - 显示设备实时画面，可自定义帧率
@@ -52,7 +52,14 @@ your-project/
 
 ### 连接控制器
 
-MXU 按项目的 `interface.json` 显示控制器。选择 `Win32` 控制器后，窗口列表遵循项目配置的 `class_regex` 和 `window_regex`。项目可以在连接后通过 Pipeline 的 `BindTarget` 动作切换目标。
+MXU 按项目的 `interface.json` 显示控制器。选择 `Win32` 控制器后，窗口列表遵循项目配置的 `class_regex` 和 `window_regex`。项目声明 `win32.deferred_binding: true` 时跳过选窗，此时不能同时声明这两个正则。项目可以在连接后通过 Pipeline 的 `BindTarget` 动作切换目标。
+
+使用 PI v2.13 新控制器时，请配套使用 MaaFramework `v6.1.0-rc.1` 或更新的运行库。
+
+- `Win32ChildSession` 仅限 Windows。保留运行库中的 `MaaControllerProvider.exe`，连接时按系统提示授权。控制范围是整个子桌面。
+- `HarmonyOS` 通过 HDC 枚举设备，重连时同时匹配 HDC 路径和设备序列号。快捷键仅支持单键。
+- `Browser` 按项目声明连接现有页面或启动独立浏览器。项目未指定 Endpoint 地址时由用户填写。浏览器程序路径和用户数据目录仅可在桌面端配置。
+- Linux 的 `Weston` 截图使用所选合成器的 socket，搭配 `Wlr` 输入时共用此路径。macOS 支持项目指定的 `Gesture` 输入。
 
 ### 命令行参数
 

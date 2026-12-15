@@ -1,5 +1,6 @@
 export default {
   pi: {
+    harmonyModifiers: 'HarmonyOS는 조합 단축키를 지원하지 않습니다.',
     missingHotkeyKey: '단축키 “{{combo}}”에 {{placeholder}}에 해당하는 키가 없습니다.',
     PI_DISPLAY_OPTIONS_INVALID: '크기 조정 방식을 하나만 지정하고 양의 정수 크기를 사용하세요.',
     PI_DISPLAY_OPTIONS_UNSUPPORTED:
@@ -482,6 +483,11 @@ export default {
     methodInvalid:
       'interface.json의 {{field}} 값이 잘못되었습니다. PI에서 지원하는 방식 하나를 지정하세요.',
     windowRegexInvalid: 'interface.json의 창 검색 정규식을 확인하세요.',
+    browserEndpoint: 'CDP 주소를 입력하세요',
+    browserExecutable: '브라우저 실행 파일 (선택 사항)',
+    browserProfile: '사용자 데이터 디렉터리 (선택 사항)',
+    childBusy: 'Windows 자식 세션을 시작하고 있습니다.',
+    childFailed: 'Windows 자식 세션에 연결할 수 없습니다. 시스템 권한을 확인하세요.',
     customControllerNotDeclared: '선택한 사용자 지정 컨트롤러가 프로젝트에 정의되어 있지 않습니다.',
     customConfigInvalid:
       'interface.json에서 사용자 지정 컨트롤러의 library와 config 필드를 확인하세요.',

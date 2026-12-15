@@ -24,7 +24,14 @@ import { maaService, controllerErrorMessage } from '@/services/maaService';
 import { useAppStore } from '@/stores/appStore';
 import { resolveI18nText } from '@/services/contentResolver';
 import { LinuxInputMethod, parseLinuxInputMethod } from '@/types/maa';
-import type { AdbDevice, Win32Window, GamescopeInstance, ControllerConfig } from '@/types/maa';
+import { isTauri } from '@/utils/paths';
+import type {
+  ControllerTarget,
+  AdbDevice,
+  Win32Window,
+  GamescopeInstance,
+  ControllerConfig,
+} from '@/types/maa';
 import type { ControllerItem, ResourceItem } from '@/types/interface';
 import { computeResourcePaths } from '@/utils/resourcePath';
 import { buildIosControllerConfig } from '@/utils/iosController';
@@ -34,6 +41,11 @@ import {
   buildDesktopWindowControllerConfig,
   buildLinuxControllerConfig,
   buildCustomControllerConfig,
+  buildProjectConnection,
+  connectsWithoutTarget,
+  needsControllerTarget,
+  matchControllerTarget,
+  targetName,
   getDesktopWindowFilters,
   findMatchingAdbDevice,
   getLinuxDeviceName,
@@ -206,6 +218,20 @@ export function ConnectionPanel() {
   const currentController =
     controllers.find((c) => c.name === currentControllerName) || controllers[0];
   const controllerType = currentController?.type;
+  const [targets, setTargets] = useState<ControllerTarget[]>([]);
+  const savedBrowser = activeInstance?.savedDevice?.browser;
+  const browserFields: ('executable' | 'user_data_dir' | 'endpoint')[] = [];
+  if (controllerType === 'Browser') {
+    const options = currentController.browser;
+    if (options?.connection === 'Endpoint') {
+      if (options.endpoint === undefined) browserFields.push('endpoint');
+    } else if (isTauri()) {
+      if (options?.connection === 'Launch') browserFields.push('executable');
+      browserFields.push('user_data_dir');
+    }
+  }
+  const directConnection = currentController && connectsWithoutTarget(currentController);
+  const findTarget = currentController && needsControllerTarget(currentController);
   const [iosDevices, setIosDevices] = useState<{ name: string; udid: string }[]>([]);
   // 全局窗口缓存没有记录筛选条件，不能跨控制器复用。
   const [desktopWindows, setDesktopWindows] = useState<Win32Window[]>([]);
@@ -214,6 +240,7 @@ export function ConnectionPanel() {
   const deviceSearchGeneration = useRef(0);
   useEffect(() => {
     setIosDevices([]);
+    setTargets([]);
     setDesktopWindows([]);
     setSelectedWindow(null);
     setIsSearching(false);
@@ -223,7 +250,8 @@ export function ConnectionPanel() {
   }, [instanceId, currentControllerName, desktopWindowClassRegex, desktopWindowTitleRegex]);
   const iosUdid = currentController?.ios?.udid || activeInstance?.savedDevice?.iosUdid;
   const findIosDevice = controllerType === 'IOS' && !currentController?.ios?.udid;
-  const isDesktopWindowController = isDesktopWindowControllerType(controllerType);
+  const isDesktopWindowController =
+    !directConnection && isDesktopWindowControllerType(controllerType);
   const linuxNeeds = controllerType === 'Linux' ? getLinuxDiscoveryNeeds(currentController) : null;
   const isUinputInput =
     controllerType === 'Linux' &&
@@ -341,6 +369,7 @@ export function ConnectionPanel() {
 
   // 判断是否需要搜索设备（PlayCover 不需要搜索）
   const needsDeviceSearch =
+    findTarget ||
     findIosDevice ||
     controllerType === 'Adb' ||
     isDesktopWindowController ||
@@ -377,7 +406,9 @@ export function ConnectionPanel() {
     const savedDevice = activeInstance.savedDevice;
     const hasHistoricalDevice =
       savedDevice &&
-      ((controllerType === 'IOS' && savedDevice.iosUdid) ||
+      ((controllerType === 'HarmonyOS' && savedDevice.harmonyos) ||
+        (controllerType === 'Browser' && findTarget && savedBrowser?.target_id) ||
+        (controllerType === 'IOS' && savedDevice.iosUdid) ||
         (controllerType === 'Adb' && savedDevice.adbDeviceName) ||
         (isDesktopWindowController && savedDevice.windowName) ||
         (controllerType === 'Linux' &&
@@ -429,7 +460,23 @@ export function ConnectionPanel() {
 
       const savedDevice = activeInstance?.savedDevice;
 
-      if (controllerType === 'IOS') {
+      if (findTarget) {
+        setTargets([]);
+        const found = await maaService.findControllerTargets(
+          currentController.name,
+          currentController.type,
+          savedBrowser,
+        );
+        if (searchGeneration !== deviceSearchGeneration.current) return;
+        setTargets(found);
+        const selected = matchControllerTarget(found, savedDevice);
+        if (selected) await handleConnect(undefined, selected);
+        else if (!found.length) setDeviceError(t('controller.noDevices'));
+        else {
+          setDeviceDropdownPos(calcDropdownPosition(deviceDropdownRef));
+          setShowDeviceDropdown(true);
+        }
+      } else if (controllerType === 'IOS') {
         const devices = await maaService.findIosDevices(currentController.ios);
         if (searchGeneration !== deviceSearchGeneration.current) return;
         setIosDevices(devices);
@@ -517,7 +564,9 @@ export function ConnectionPanel() {
         let instances: GamescopeInstance[] = [];
 
         if (linuxNeeds.needWlrSocket) {
-          wlrSockets = await maaService.findWlrootsSockets();
+          wlrSockets = await maaService.findWlrootsSockets(
+            currentController.linux?.screencap === 'Weston',
+          );
           setCachedWlrootsSockets(wlrSockets);
         }
         if (linuxNeeds.needGamescopeNode || linuxNeeds.needEisSocket) {
@@ -612,7 +661,7 @@ export function ConnectionPanel() {
   };
 
   // 连接设备
-  const handleConnect = async (selectedIosUdid = iosUdid) => {
+  const handleConnect = async (selectedIosUdid = iosUdid, target?: ControllerTarget) => {
     if (!currentController) return;
 
     setInstanceConnectionStatus(instanceId, 'Connecting');
@@ -657,6 +706,17 @@ export function ConnectionPanel() {
         config = buildIosControllerConfig(currentController, selectedIosUdid);
         deviceName = selectedIosUdid;
         setInstanceSavedDevice(instanceId, { iosUdid: selectedIosUdid });
+        if (isActiveInstance()) setShowDeviceDropdown(false);
+      } else if (directConnection || findTarget) {
+        const connection = buildProjectConnection(
+          currentController,
+          target,
+          isTauri() ? savedBrowser : { endpoint: savedBrowser?.endpoint },
+        );
+        if (!connection) throw new Error(t('controller.selectDevice'));
+        config = connection.config;
+        deviceName = target ? targetName(target) : getControllerDisplayName(currentController);
+        if (connection.saved) setInstanceSavedDevice(instanceId, connection.saved);
         if (isActiveInstance()) setShowDeviceDropdown(false);
       } else if (controllerType === 'Custom') {
         config = buildCustomControllerConfig(currentController);
@@ -809,6 +869,15 @@ export function ConnectionPanel() {
 
   // 获取选中设备的显示文本
   const getSelectedDeviceText = () => {
+    if (findTarget) {
+      const saved = activeInstance?.savedDevice;
+      const selected = matchControllerTarget(targets, saved);
+      if (selected) return targetName(selected);
+      return (
+        (controllerType === 'HarmonyOS' ? saved?.harmonyos?.hdc_serial : savedBrowser?.target_id) ||
+        t('controller.selectDevice')
+      );
+    }
     if (controllerType === 'IOS')
       return (
         iosDevices.find((d) => d.udid === iosUdid)?.name || iosUdid || t('controller.selectDevice')
@@ -1144,6 +1213,15 @@ export function ConnectionPanel() {
 
   // 获取设备列表
   const getDeviceList = () => {
+    if (findTarget)
+      return targets.map((target) => ({
+        id: 'target_id' in target ? target.target_id : target.hdc_path + ':' + target.hdc_serial,
+        name: targetName(target),
+        description: 'target_id' in target ? target.url : target.hdc_serial,
+        selected: matchControllerTarget(targets, activeInstance?.savedDevice) === target,
+        isHistorical: false,
+        onClick: () => handleConnect(undefined, target),
+      }));
     if (controllerType === 'IOS')
       return iosDevices.map((d) => ({
         id: d.udid,
@@ -1254,6 +1332,8 @@ export function ConnectionPanel() {
 
   // 判断是否可以连接
   const canConnect = () => {
+    if (directConnection) return true;
+    if (findTarget) return !!matchControllerTarget(targets, activeInstance?.savedDevice);
     if (controllerType === 'Adb') return !!selectedAdbDevice;
     if (isDesktopWindowController) return !!selectedWindow;
 
@@ -1539,8 +1619,38 @@ export function ConnectionPanel() {
               </div>
             )}
 
+            {browserFields.map((field) => {
+              const label = t(
+                field === 'endpoint'
+                  ? 'controller.browserEndpoint'
+                  : field === 'executable'
+                    ? 'controller.browserExecutable'
+                    : 'controller.browserProfile',
+              );
+              return (
+                <input
+                  key={field}
+                  type="text"
+                  value={savedBrowser?.[field] ?? ''}
+                  onChange={(e) => {
+                    deviceSearchGeneration.current++;
+                    setTargets([]);
+                    setIsSearching(false);
+                    setShowDeviceDropdown(false);
+                    setInstanceSavedDevice(instanceId, {
+                      browser: { ...savedBrowser, target_id: undefined, [field]: e.target.value },
+                    });
+                  }}
+                  disabled={isConnected || isConnecting || isRunning}
+                  aria-label={label}
+                  placeholder={label}
+                  className="w-full px-2.5 py-1.5 rounded-md border bg-bg-tertiary border-border text-sm text-text-primary placeholder:text-text-muted focus:outline-none focus:border-accent disabled:opacity-60"
+                />
+              );
+            })}
             {/* 不需要搜索设备的连接方式 */}
-            {(controllerType === 'PlayCover' ||
+            {(directConnection ||
+              controllerType === 'PlayCover' ||
               controllerType === 'Custom' ||
               (controllerType === 'IOS' && !findIosDevice)) && (
               <div className="flex gap-2">
@@ -1579,7 +1689,7 @@ export function ConnectionPanel() {
                   ) : (
                     <Wifi className="w-3.5 h-3.5" />
                   )}
-                  {controllerType === 'Custom' && (
+                  {(directConnection || controllerType === 'Custom') && (
                     <span className="ms-1">{t('controller.connect')}</span>
                   )}
                 </button>
