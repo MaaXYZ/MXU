@@ -1493,6 +1493,12 @@ export function ConnectionPanel() {
         onToggle={() => setConnectionPanelExpanded(!connectionPanelExpanded)}
       />
 
+      {controllerType === 'Win32ChildSession' && (
+        <p className="px-3 pb-2 text-xs leading-relaxed text-text-secondary">
+          {t('controller.childSessionHint')}
+        </p>
+      )}
+
       {/* 可折叠内容 - 使用 grid 动画实现平滑展开/折叠 */}
       <div
         className="grid transition-[grid-template-rows] duration-150 ease-out"

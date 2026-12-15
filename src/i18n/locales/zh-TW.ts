@@ -474,6 +474,11 @@ export default {
     browserProfile: '瀏覽器使用者資料目錄（選填）',
     childBusy: '正在連線 Windows 子桌面，請稍候。',
     childFailed: '無法連線 Windows 子桌面，請檢查系統授權。',
+    childSessionHint:
+      '連線後，可在全螢幕預覽中點選操作或結束應用程式。停止任務或中斷連線不會關閉應用程式。',
+    childLaunchHint: '此程式在主桌面執行。若要在子桌面啟動應用程式，請使用專案提供的啟動任務。',
+    childTerminateHint:
+      '依名稱結束處理程序也可能關閉主桌面的同名程式。建議使用專案提供的關閉任務。',
     customControllerNotDeclared: '目前專案未宣告所選的自訂控制器。',
     customConfigInvalid: '請檢查 interface.json 中自訂控制器的 library 和 config 欄位。',
     customLibraryInvalid: '自訂控制器動態程式庫必須是專案目錄中可讀取的檔案。',

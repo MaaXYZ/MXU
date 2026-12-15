@@ -4,6 +4,8 @@ import { createRoot } from 'react-dom/client';
 import { DashboardView } from '@/components/DashboardView';
 import { ConnectionPanel } from '@/components/ConnectionPanel';
 import { ScreenshotPanel } from '@/components/ScreenshotPanel';
+import { ActionItem } from '@/components/ActionItem';
+import { TaskItem } from '@/components/TaskItem';
 import { Toolbar } from '@/components/Toolbar';
 import { useAppStore } from '@/stores/appStore';
 import { maaService } from '@/services/maaService';
@@ -521,6 +523,75 @@ async function probeProjectConnections() {
     );
     render(null);
   }
+  const child = { name: 'child', type: 'Win32ChildSession' };
+  useAppStore.setState({
+    activeInstanceId: child.name,
+    instances: [instance(child)],
+    projectInterface: {
+      ...useAppStore.getState().projectInterface,
+      controller: [desktop, child],
+      pretask: [{ exec: 'prepare.exe' }],
+    },
+    selectedController: { child: child.name },
+    instanceConnectionStatus: { child: 'Connected' },
+    instanceResourceLoaded: { child: true },
+    screenshotPanelExpanded: true,
+  });
+  const item = (taskName, optionValues = {}) => (
+    <TaskItem instanceId="child" task={{ id: taskName, taskName, enabled: true, optionValues }} />
+  );
+  const hints = (key) => document.body.textContent.split(i18n.t('controller.' + key)).length - 1;
+  render(
+    <>
+      <ConnectionPanel />
+      <ScreenshotPanel />
+      <ActionItem
+        instanceId="child"
+        action={{ id: 'pre', program: 'pre.exe' }}
+        index={0}
+        total={1}
+      />
+      {item('__MXU_PRETASK__prepare.exe')}
+      {item(task.name)}
+      {item('__MXU_LAUNCH__')}
+      {item('__MXU_KILLPROC__', { __MXU_KILLPROC_SELF_OPTION__: { type: 'switch', value: false } })}
+    </>,
+  );
+  await settle();
+  check(
+    'child session keeps the preview open and warns on host programs and termination by name',
+    useAppStore.getState().screenshotPanelExpanded &&
+      hints('childSessionHint') === 1 &&
+      hints('childLaunchHint') === 3 &&
+      hints('childTerminateHint') === 1,
+  );
+  useAppStore.setState({ screenshotPanelExpanded: false, instanceResourceLoaded: {} });
+  await settle();
+  useAppStore.setState({ instanceResourceLoaded: { child: true } });
+  await settle();
+  check(
+    'child session respects a manually folded preview',
+    !useAppStore.getState().screenshotPanelExpanded,
+  );
+  useAppStore.setState({
+    screenshotPanelExpanded: true,
+    selectedController: { child: desktop.name },
+  });
+  await settle();
+  check(
+    'switching to Win32 restores auto-fold and removes the child session hints',
+    !useAppStore.getState().screenshotPanelExpanded &&
+      !hints('childSessionHint') &&
+      !hints('childLaunchHint') &&
+      !hints('childTerminateHint'),
+  );
+  useAppStore.setState({ selectedController: { child: child.name } });
+  render(
+    item('__MXU_KILLPROC__', { __MXU_KILLPROC_SELF_OPTION__: { type: 'switch', value: true } }),
+  );
+  check('ending MXU itself needs no process name warning', !hints('childTerminateHint'));
+  render(null);
+
   const mount = async (controller, saved) => {
     const current = instance(controller, saved);
     const { id } = current;

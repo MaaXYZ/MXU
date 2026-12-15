@@ -6,7 +6,11 @@ import { CSS } from '@dnd-kit/utilities';
 import { useAppStore } from '@/stores/appStore';
 import { ContextMenu, useContextMenu } from './ContextMenu';
 import { ConfirmDialog } from './ConfirmDialog';
-import { buildListItemMenuItems, InlineNameEditor } from './listItemShared';
+import {
+  buildListItemMenuItems,
+  ChildSessionProgramHint,
+  InlineNameEditor,
+} from './listItemShared';
 import type { ActionConfig } from '@/types/interface';
 import clsx from 'clsx';
 import { FileField, TextField, SwitchField } from './FormControls';
@@ -328,6 +332,8 @@ export function ActionItem({
           </button>
         )}
       </div>
+
+      <ChildSessionProgramHint instanceId={instanceId} />
 
       {/* 展开面板 */}
       <div
