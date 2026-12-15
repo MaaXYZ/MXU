@@ -98,10 +98,19 @@ pub fn init_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
 
 /// 显示主窗口
 pub(crate) fn show_main_window(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.show();
-        let _ = window.unminimize();
-        let _ = window.set_focus();
+    let Some(window) = app.get_webview_window("main") else {
+        log::warn!("Cannot restore main window: window not found");
+        return;
+    };
+    // One failed operation must not prevent the remaining restore steps.
+    if let Err(error) = window.show() {
+        log::warn!("Failed to show main window: {error}");
+    }
+    if let Err(error) = window.unminimize() {
+        log::warn!("Failed to unminimize main window: {error}");
+    }
+    if let Err(error) = window.set_focus() {
+        log::warn!("Failed to focus main window: {error}");
     }
 }
 
