@@ -469,6 +469,13 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       if (!controller) {
         return failStart(t('errors.controllerNotFound'));
       }
+      if (
+        controller.type === 'Browser' &&
+        needsControllerTarget(controller) &&
+        !savedDevice?.browser?.target_id
+      ) {
+        return failStart(t('controller.selectDevice'));
+      }
 
       // 只有依赖 Windows 交互式桌面的实际控制器才受锁屏限制。
       // ADB、Linux 和 PlayCover 均可在锁屏时运行。
@@ -673,6 +680,13 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
                     deviceFound = true;
                   }
                 } catch (searchErr) {
+                  if (
+                    /BROWSER_ENDPOINT_REQUIRED|PI_CONTROLLER_METHOD_INVALID|PI_CONTROLLER_NOT_DECLARED|CONTROLLER_MAAFW_VERSION_REQUIRED/.test(
+                      String(searchErr),
+                    )
+                  ) {
+                    return failStart(controllerErrorMessage(searchErr));
+                  }
                   log.warn(
                     `实例 ${targetInstance.name}: ${isWindowType ? '窗口' : '设备'}搜索出错:`,
                     searchErr,
@@ -789,6 +803,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
           });
 
           let config: ControllerConfig | null = null;
+          let connectedDevice: SavedDeviceInfo | undefined;
           let deviceName = '';
           let targetType: 'device' | 'window' = 'device';
 
@@ -800,16 +815,11 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
                   savedDevice,
                 )
               : undefined;
-            const connection = buildProjectConnection(
-              controller,
-              target,
-              isTauri() ? local : { endpoint: local?.endpoint },
-            );
+            const connection = buildProjectConnection(controller, target, local);
             if (!connection) return failStart(t('taskList.autoConnect.noDeviceFound'));
             config = connection.config;
             deviceName = target ? targetName(target) : controller.name;
-            if (connection.saved)
-              useAppStore.getState().setInstanceSavedDevice(targetId, connection.saved);
+            connectedDevice = connection.saved;
           } else if (controller?.type === 'IOS') {
             const udid =
               controller.ios?.udid ||
@@ -978,9 +988,10 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
             // Only this globally unique action ID can complete this connection.
             connectResult = (await waitForCtrlResult(ctrlId)) === 'succeeded';
             if (connectResult) {
-              if (config.type === 'IOS')
-                useAppStore.getState().setInstanceSavedDevice(targetId, { iosUdid: config.udid });
               setInstanceConnectionStatus(targetId, 'Connected');
+              if (config.type === 'IOS') connectedDevice = { iosUdid: config.udid };
+              if (connectedDevice)
+                useAppStore.getState().setInstanceSavedDevice(targetId, connectedDevice);
             }
           }
 

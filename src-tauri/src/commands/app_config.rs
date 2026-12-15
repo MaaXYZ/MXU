@@ -4,6 +4,7 @@
 //! 与现有 MaaState 并列，由 `app.manage()` 注入。
 
 use chrono::{Local, NaiveDateTime};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -78,6 +79,47 @@ fn config_revision(config: &serde_json::Value) -> String {
         "{:x}",
         Sha256::digest(serde_json::to_vec(config).expect("JSON value serializes"))
     )
+}
+
+/// WebUI 可以选页面和地址，浏览器程序和用户目录只能由桌面端配置。
+fn preserve_browser_paths(current: &Value, incoming: &mut Value) {
+    let lists = ["instances", "recentlyClosed"];
+    let saved: HashMap<_, _> = lists
+        .into_iter()
+        .filter_map(|key| current[key].as_array())
+        .flatten()
+        .filter_map(|item| Some((item["id"].as_str()?, item)))
+        .collect();
+
+    for list in lists {
+        let Some(instances) = incoming.get_mut(list).and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for instance in instances {
+            let previous = instance["id"]
+                .as_str()
+                .and_then(|id| saved.get(id))
+                .filter(|old| old["controllerName"] == instance["controllerName"])
+                .and_then(|old| old.pointer("/savedDevice/browser"));
+            for field in ["executable", "user_data_dir"] {
+                if let Some(path) = previous.and_then(|browser| browser[field].as_str()) {
+                    if !instance["savedDevice"].is_object() {
+                        instance["savedDevice"] = serde_json::json!({});
+                    }
+                    let browser = &mut instance["savedDevice"]["browser"];
+                    if !browser.is_object() {
+                        *browser = serde_json::json!({});
+                    }
+                    browser[field] = path.into();
+                } else if let Some(browser) = instance
+                    .pointer_mut("/savedDevice/browser")
+                    .and_then(Value::as_object_mut)
+                {
+                    browser.remove(field);
+                }
+            }
+        }
+    }
 }
 
 /// 应用配置状态（供 HTTP server 使用）
@@ -379,10 +421,22 @@ impl AppConfigState {
         })
     }
 
-    /// 条件检查、磁盘写入及内存更新共用同一把锁，避免多个客户端同时通过检查。
-    pub fn save_config(
+    pub fn save_web_config(
         &self,
         request: ConfigSaveRequest,
+    ) -> Result<ConfigSnapshot, ConfigSaveError> {
+        self.save_config_impl(request, true)
+    }
+
+    fn save_config(&self, request: ConfigSaveRequest) -> Result<ConfigSnapshot, ConfigSaveError> {
+        self.save_config_impl(request, false)
+    }
+
+    /// 条件检查、磁盘写入及内存更新共用同一把锁，避免多个客户端同时通过检查。
+    fn save_config_impl(
+        &self,
+        request: ConfigSaveRequest,
+        from_web: bool,
     ) -> Result<ConfigSnapshot, ConfigSaveError> {
         // ID 会进入广播队列；它只是关联提示，不能携带任意大的调用方数据。
         if request.client_id.len() > 128
@@ -412,12 +466,15 @@ impl AppConfigState {
                 message: "配置已在其它客户端更新，请重新加载后再编辑".to_string(),
             });
         }
-        let config = request.config;
+        let mut config = request.config;
         if !is_valid_mxu_config(&config) {
             return Err(ConfigSaveError {
                 code: "invalid_config",
                 message: "配置结构无效".to_string(),
             });
+        }
+        if from_web {
+            preserve_browser_paths(&current, &mut config);
         }
         let data_path = self.data_path.lock().unwrap().clone();
         if data_path.is_empty() {
@@ -1046,6 +1103,53 @@ mod tests {
         let mut request = save_request(initial.config.clone(), Some(&initial.revision));
         request.client_id = "a".repeat(128);
         assert!(state.save_config(request).is_ok());
+        std::fs::remove_dir_all(data_path).unwrap();
+    }
+
+    #[test]
+    fn web_saves_keep_browser_paths_on_their_original_instances() {
+        use serde_json::json;
+
+        let (state, data_path) = initialized_state("web-browser-paths");
+        let mut desktop = state.snapshot().unwrap();
+        let paths = json!({"executable": "/chrome", "user_data_dir": "/profile"});
+        desktop.config["instances"] = json!([
+            {"id": "a", "controllerName": "launch", "savedDevice": {"browser": paths}},
+            {"id": "b", "controllerName": "attach", "savedDevice": {"browser": {"user_data_dir": "/b"}}}
+        ]);
+        let mut web = state
+            .save_config(save_request(desktop.config, Some(&desktop.revision)))
+            .unwrap();
+        web.config["instances"] = json!([
+            {"id": "b", "controllerName": "attach", "savedDevice": {"browser": {
+                "target_id": "new", "executable": "/remote", "user_data_dir": "/remote"
+            }}},
+            {"id": "new", "controllerName": "launch", "savedDevice": {"browser": paths}}
+        ]);
+        web.config["recentlyClosed"] = json!([
+            {"id": "a", "controllerName": "launch"},
+            {"id": "new-closed", "savedDevice": {"browser": paths}}
+        ]);
+        let saved = state
+            .save_web_config(save_request(web.config, Some(&web.revision)))
+            .unwrap();
+        assert_eq!(
+            saved.config["instances"][0]["savedDevice"]["browser"],
+            json!({"target_id": "new", "user_data_dir": "/b"})
+        );
+        assert_eq!(
+            saved.config["instances"][1]["savedDevice"]["browser"],
+            json!({})
+        );
+        assert_eq!(
+            saved.config["recentlyClosed"][0]["savedDevice"]["browser"],
+            paths
+        );
+        assert_eq!(
+            saved.config["recentlyClosed"][1]["savedDevice"]["browser"],
+            json!({})
+        );
+        assert_eq!(state.snapshot().unwrap().config, saved.config);
         std::fs::remove_dir_all(data_path).unwrap();
     }
 

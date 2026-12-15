@@ -3030,7 +3030,7 @@ dependencies = [
 [[package]]
 name = "maa-framework"
 version = "2.0.0"
-source = "git+https://github.com/MaaXYZ/maa-framework-rs?rev=34f233ab83add3392e8ce09c4315b1112a8fea05#34f233ab83add3392e8ce09c4315b1112a8fea05"
+source = "git+https://github.com/MaaXYZ/maa-framework-rs?rev=09346eb95e4f56ce49caaf4e4eb8eef194ee216d#09346eb95e4f56ce49caaf4e4eb8eef194ee216d"
 dependencies = [
  "bitflags 2.10.0",
  "maa-framework-sys",
@@ -3042,7 +3042,7 @@ dependencies = [
 [[package]]
 name = "maa-framework-sys"
 version = "6.1.0-rc.1"
-source = "git+https://github.com/MaaXYZ/maa-framework-rs?rev=34f233ab83add3392e8ce09c4315b1112a8fea05#34f233ab83add3392e8ce09c4315b1112a8fea05"
+source = "git+https://github.com/MaaXYZ/maa-framework-rs?rev=09346eb95e4f56ce49caaf4e4eb8eef194ee216d#09346eb95e4f56ce49caaf4e4eb8eef194ee216d"
 dependencies = [
  "libloading 0.8.9",
  "once_cell",

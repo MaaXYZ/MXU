@@ -32,7 +32,7 @@ import type {
   GamescopeInstance,
   ControllerConfig,
 } from '@/types/maa';
-import type { ControllerItem, ResourceItem } from '@/types/interface';
+import type { ControllerItem, ResourceItem, SavedDeviceInfo } from '@/types/interface';
 import { computeResourcePaths } from '@/utils/resourcePath';
 import { buildIosControllerConfig } from '@/utils/iosController';
 import { buildPlayCoverControllerConfig } from '@/utils/playCoverController';
@@ -658,6 +658,7 @@ export function ConnectionPanel() {
     } else {
       handleConnectionFailure(t('controller.connectionFailed'));
     }
+    return result === 'succeeded';
   };
 
   // 连接设备
@@ -673,9 +674,15 @@ export function ConnectionPanel() {
         throw new Error(t('maa.initFailed'));
       }
 
+      // 切换失败时，后端状态同步也不能把旧目标恢复为已连接。
+      if (isConnected && target && !matchControllerTarget([target], activeInstance?.savedDevice)) {
+        await maaService.destroyInstance(instanceId);
+        setInstanceResourceLoaded(instanceId, false);
+      }
       await maaService.createInstance(instanceId).catch(() => {});
 
       let config: ControllerConfig;
+      let connectedDevice: SavedDeviceInfo | undefined;
       let deviceName = '';
       let targetType: 'device' | 'window' = 'device';
 
@@ -708,15 +715,11 @@ export function ConnectionPanel() {
         setInstanceSavedDevice(instanceId, { iosUdid: selectedIosUdid });
         if (isActiveInstance()) setShowDeviceDropdown(false);
       } else if (directConnection || findTarget) {
-        const connection = buildProjectConnection(
-          currentController,
-          target,
-          isTauri() ? savedBrowser : { endpoint: savedBrowser?.endpoint },
-        );
+        const connection = buildProjectConnection(currentController, target, savedBrowser);
         if (!connection) throw new Error(t('controller.selectDevice'));
         config = connection.config;
         deviceName = target ? targetName(target) : getControllerDisplayName(currentController);
-        if (connection.saved) setInstanceSavedDevice(instanceId, connection.saved);
+        connectedDevice = connection.saved;
         if (isActiveInstance()) setShowDeviceDropdown(false);
       } else if (controllerType === 'Custom') {
         config = buildCustomControllerConfig(currentController);
@@ -737,7 +740,8 @@ export function ConnectionPanel() {
         );
       }
 
-      await connectControllerInternal(config, deviceName, targetType);
+      const connected = await connectControllerInternal(config, deviceName, targetType);
+      if (connected && connectedDevice) setInstanceSavedDevice(instanceId, connectedDevice);
     } catch (err) {
       handleConnectionFailure(err);
     }

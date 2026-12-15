@@ -637,7 +637,7 @@ async fn handle_put_config(
     Json(request): Json<ConfigSaveRequest>,
 ) -> impl IntoResponse {
     let client_id = request.client_id.clone();
-    match state.app_config.save_config(request) {
+    match state.app_config.save_web_config(request) {
         Ok(snapshot) => {
             emit_config_changed(&state.app_handle, &client_id, &snapshot.revision);
             Json(snapshot).into_response()
@@ -878,7 +878,7 @@ async fn handle_destroy_instance(
     State(state): State<WebState>,
     axum::extract::Path(instance_id): axum::extract::Path<String>,
 ) -> impl IntoResponse {
-    match destroy_instance_impl(&state.maa_state, &instance_id) {
+    match destroy_instance_impl(state.maa_state, instance_id).await {
         Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,

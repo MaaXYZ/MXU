@@ -196,13 +196,7 @@ pub(super) fn browser(
     Controller::new_browser(target_id, &connection, input).map_err(|e| e.to_string())
 }
 
-pub(super) fn harmonyos(
-    project: &AppConfigState,
-    name: &str,
-    path: &str,
-    serial: &str,
-) -> Result<Controller, String> {
-    declaration(project, name, "HarmonyOS")?;
+pub(super) fn harmonyos(path: &str, serial: &str) -> Result<Controller, String> {
     // Only run an HDC executable found on this host.
     let devices = Toolkit::find_harmonyos_devices(None).map_err(|e| e.to_string())?;
     let device = devices

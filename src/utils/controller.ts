@@ -339,7 +339,8 @@ export function matchControllerTarget(targets: ControllerTarget[], saved?: Saved
         target.hdc_serial === saved.harmonyos.hdc_serial,
   );
   if (match || saved?.harmonyos || saved?.browser?.target_id) return match;
-  return targets.length === 1 ? targets[0] : undefined;
+  // Browser Attach / Endpoint require an explicit page selection on first use.
+  return targets.length === 1 && 'hdc_serial' in targets[0] ? targets[0] : undefined;
 }
 
 export function targetName(target: ControllerTarget) {

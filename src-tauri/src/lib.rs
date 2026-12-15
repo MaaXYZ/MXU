@@ -480,9 +480,8 @@ pub fn run() {
         if matches!(event, tauri::RunEvent::Exit) {
             log::info!("[exit] Event loop exiting, running final cleanup");
             commands::focus::cancel_all();
-            #[cfg(windows)]
             if let Some(state) = _app_handle.try_state::<Arc<MaaState>>() {
-                commands::maa_core::close_win32_child_sessions(&state);
+                commands::maa_core::close_controller_sessions(&state);
             }
             #[cfg(target_os = "macos")]
             commands::notification::shutdown_macos_notifications();

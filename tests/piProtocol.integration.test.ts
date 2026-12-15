@@ -476,6 +476,7 @@ test('PI v2.13 only allows deferred binding for an explicit, unfiltered Win32 de
 test('HDC matches both fields and Browser uses the declared connection on reconnect', () => {
   const device = { name: 'phone', hdc_path: '/bin/hdc', hdc_serial: '123' };
   const phone = controllers.buildProjectConnection({ name: 'system', type: 'HarmonyOS' }, device);
+  assert.equal(controllers.matchControllerTarget([device]), device);
   assert.deepEqual(phone?.saved, {
     harmonyos: { hdc_path: device.hdc_path, hdc_serial: device.hdc_serial },
   });
@@ -488,6 +489,8 @@ test('HDC matches both fields and Browser uses the declared connection on reconn
   const page = { title: 'Test', url: 'https://example.org', target_id: 'tab' };
   const item = { type: 'Browser' as const, name: 'Web' };
   const attach = controllers.buildProjectConnection(item, page, { executable: 'other' });
+  assert.equal(controllers.matchControllerTarget([page]), undefined);
+  assert.equal(controllers.matchControllerTarget([page], attach?.saved), page);
   assert.ok(attach?.config.type === 'Browser' && !('executable' in attach.config));
   assert.equal(
     controllers.matchControllerTarget([{ ...page, target_id: 'new' }], attach.saved),

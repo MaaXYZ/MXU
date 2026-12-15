@@ -442,7 +442,9 @@ export const maaService = {
         log.info('浏览器环境，调用 HTTP API 连接控制器');
         const result = await apiPost<{ connId: number }>(
           `/maa/instances/${instanceId}/connect`,
-          config,
+          config.type === 'Browser'
+            ? { ...config, executable: undefined, user_data_dir: undefined }
+            : config,
         );
         return result.connId;
       }

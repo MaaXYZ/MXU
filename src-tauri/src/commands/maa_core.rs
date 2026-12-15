@@ -423,6 +423,25 @@ fn supports_win32_rebinding() -> bool {
     require_controller_version(semver::Version::new(6, 0, 0)).is_ok()
 }
 
+fn can_pool_controller(
+    project: &super::AppConfigState,
+    config: &ControllerConfig,
+) -> Result<bool, String> {
+    Ok(match config {
+        ControllerConfig::HarmonyOS { name, .. } => {
+            // Reuse still requires a matching declaration in the current project.
+            super::pi_controller::declaration(project, name, "HarmonyOS")?;
+            true
+        }
+        // A bound window, browser process or child desktop belongs to this instance.
+        ControllerConfig::Win32 { .. } => !supports_win32_rebinding(),
+        ControllerConfig::Win32Deferred { .. }
+        | ControllerConfig::Win32ChildSession { .. }
+        | ControllerConfig::Browser { .. } => false,
+        _ => true,
+    })
+}
+
 fn prepare_win32_child_session(
     state: &MaaState,
     instance_id: &str,
@@ -933,8 +952,17 @@ pub fn maa_create_instance(state: State<Arc<MaaState>>, instance_id: String) -> 
     Ok(())
 }
 
-/// 销毁实例的内部实现（可从 Tauri 命令和 HTTP 处理器共享调用）
-pub fn destroy_instance_impl(state: &Arc<MaaState>, instance_id: &str) -> Result<(), String> {
+/// 子桌面和浏览器析构可能需要等待子进程退出。
+pub async fn destroy_instance_impl(
+    state: Arc<MaaState>,
+    instance_id: String,
+) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || destroy_instance(&state, &instance_id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn destroy_instance(state: &MaaState, instance_id: &str) -> Result<(), String> {
     info!("destroy_instance_impl called, instance_id: {}", instance_id);
 
     let removed = {
@@ -990,39 +1018,41 @@ pub fn destroy_instance_impl(state: &Arc<MaaState>, instance_id: &str) -> Result
     Ok(())
 }
 
-#[cfg(windows)]
-pub(crate) fn close_win32_child_sessions(state: &Arc<MaaState>) {
+pub(crate) fn close_controller_sessions(state: &MaaState) {
     let ids: Vec<_> = match state.instances.lock() {
         Ok(instances) => instances
             .iter()
             .filter(|(_, instance)| {
                 matches!(
                     instance.controller_config,
-                    Some(ControllerConfig::Win32ChildSession { .. })
+                    Some(
+                        ControllerConfig::Win32ChildSession { .. }
+                            | ControllerConfig::Browser { .. }
+                    )
                 )
             })
             .map(|(id, _)| id.clone())
             .collect(),
         Err(err) => {
-            warn!("Could not list Windows child sessions for shutdown: {err}");
+            warn!("Could not list controller sessions for shutdown: {err}");
             return;
         }
     };
     for id in ids {
-        if let Err(err) = destroy_instance_impl(state, &id) {
-            warn!("Could not close Windows child session for instance {id}: {err}");
+        if let Err(err) = destroy_instance(state, &id) {
+            warn!("Could not close controller session for instance {id}: {err}");
         }
     }
 }
 
 /// 销毁实例
 #[tauri::command]
-pub fn maa_destroy_instance(
-    state: State<Arc<MaaState>>,
+pub async fn maa_destroy_instance(
+    state: State<'_, Arc<MaaState>>,
     instance_id: String,
 ) -> Result<(), String> {
     info!("maa_destroy_instance called, instance_id: {}", instance_id);
-    destroy_instance_impl(&state, &instance_id)
+    destroy_instance_impl(state.inner().clone(), instance_id).await
 }
 
 // ============================================================================
@@ -1099,15 +1129,7 @@ pub async fn connect_controller_impl(
             }
         }
 
-        // A bound window, browser process or child desktop belongs to this instance.
-        let poolable = match config {
-            ControllerConfig::Win32 { .. } => !supports_win32_rebinding(),
-            ControllerConfig::Win32Deferred { .. }
-            | ControllerConfig::Win32ChildSession { .. }
-            | ControllerConfig::Browser { .. }
-            | ControllerConfig::HarmonyOS { .. } => false,
-            _ => true,
-        };
+        let poolable = can_pool_controller(&app_config, &config)?;
         // ControllerPool: 检查是否有可复用的已连接控制器
         let pooled = if poolable {
             let pool = state_arc
@@ -1202,11 +1224,10 @@ pub async fn connect_controller_impl(
                     .map_err(|e| e.to_string())?
             }
             ControllerConfig::HarmonyOS {
-                name,
                 hdc_path,
                 hdc_serial,
                 ..
-            } => super::pi_controller::harmonyos(&app_config, name, hdc_path, hdc_serial)?,
+            } => super::pi_controller::harmonyos(hdc_path, hdc_serial)?,
             ControllerConfig::Browser {
                 name,
                 target_id,
@@ -1464,7 +1485,7 @@ pub async fn connect_controller_impl(
 #[cfg(test)]
 mod tests {
     use super::{
-        begin_controller_connection, destroy_instance_impl, macos_maafw_version_supported,
+        begin_controller_connection, destroy_instance, macos_maafw_version_supported,
         macos_system_version_supported, macos_window_id,
     };
     use crate::commands::types::{
@@ -1560,6 +1581,47 @@ mod tests {
     }
 
     #[test]
+    fn harmonyos_reuse_requires_a_matching_pi_declaration() {
+        let project = crate::commands::AppConfigState::default();
+        let config = serde_json::from_value(serde_json::json!({
+            "type": "HarmonyOS", "name": "phone", "hdc_path": "hdc", "hdc_serial": "serial"
+        }))
+        .unwrap();
+        for kind in ["HarmonyOS", "Adb"] {
+            *project.project_interface.lock().unwrap() = Some(serde_json::json!({
+                "controller": [{"name": "phone", "type": kind}]
+            }));
+            let allowed = super::can_pool_controller(&project, &config);
+            if kind == "HarmonyOS" {
+                assert_eq!(allowed, Ok(true));
+            } else {
+                assert_eq!(allowed, Err("PI_CONTROLLER_NOT_DECLARED".into()));
+            }
+        }
+    }
+
+    #[test]
+    fn shutdown_releases_browser_and_child_sessions() {
+        let state = MaaState::default();
+        for kind in ["Browser", "Win32ChildSession", "HarmonyOS"] {
+            let config = serde_json::from_value(serde_json::json!({
+                "type": kind, "name": kind, "target_id": "", "hdc_path": "hdc", "hdc_serial": "serial"
+            })).unwrap();
+            state
+                .instances
+                .lock()
+                .unwrap()
+                .entry(kind.into())
+                .or_default()
+                .controller_config = Some(config);
+        }
+        super::close_controller_sessions(&state);
+        let instances = state.instances.lock().unwrap();
+        assert_eq!(instances.len(), 1);
+        assert!(instances.contains_key("HarmonyOS"));
+    }
+
+    #[test]
     fn destroyed_then_recreated_instance_rejects_old_request_and_callbacks() {
         let state = Arc::new(MaaState::default());
         state
@@ -1573,7 +1635,7 @@ mod tests {
         let old_completion = Arc::clone(&state.instances.lock().unwrap()["same-id"].run_completion);
         assert!(old_completion.begin());
         let old_request = begin_controller_connection(&state, "same-id").unwrap();
-        destroy_instance_impl(&state, "same-id").unwrap();
+        destroy_instance(&state, "same-id").unwrap();
         state
             .instances
             .lock()
