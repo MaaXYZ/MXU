@@ -17,6 +17,7 @@ import {
 import clsx from 'clsx';
 import { maaService } from '@/services/maaService';
 import { useAppStore } from '@/stores/appStore';
+import { isWin32ChildSession } from '@/stores/helpers';
 import { ContextMenu, useContextMenu, type MenuItem } from './ContextMenu';
 import { getFrameInterval } from './FrameRateSelector';
 import { loggers } from '@/utils/logger';
@@ -43,6 +44,7 @@ const API_TIMEOUT = 30000;
 export function ScreenshotPanel() {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
+  const state = useAppStore();
   const {
     activeInstanceId,
     instanceConnectionStatus,
@@ -53,7 +55,7 @@ export function ScreenshotPanel() {
     screenshotPanelExpanded,
     setScreenshotPanelExpanded,
     screenshotFrameRate,
-  } = useAppStore();
+  } = state;
 
   // 在移动端单列布局中，截图面板始终可见，不受 sidePanelExpanded 影响
   const isPanelVisible = isMobile || sidePanelExpanded;
@@ -176,12 +178,13 @@ export function ScreenshotPanel() {
   }, [instanceId, connected]);
 
   const isResourceLoaded = instanceResourceLoaded[instanceId];
-  // 当设备已连接且资源已加载时自动折叠（与连接设置面板行为一致）
+  const childSession = isWin32ChildSession(state, instanceId);
+  // 子桌面只能通过截图查看，保留用户当前的展开状态。
   useEffect(() => {
-    if (connectionStatus === 'Connected' && isResourceLoaded) {
+    if (connected && isResourceLoaded && !childSession) {
       setScreenshotPanelExpanded(false);
     }
-  }, [connectionStatus, isResourceLoaded, setScreenshotPanelExpanded]);
+  }, [connected, isResourceLoaded, childSession, setScreenshotPanelExpanded]);
 
   // Opening the panel or reconnecting resumes it; switching tabs preserves
   // an explicit pause on the destination instance.

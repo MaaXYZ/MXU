@@ -498,6 +498,12 @@ export default {
     browserProfile: 'ユーザーデータディレクトリ（任意）',
     childBusy: 'Windows 子セッションの起動中です。',
     childFailed: 'Windows 子セッションに接続できません。システムの権限を確認してください。',
+    childSessionHint:
+      '接続後、全画面プレビューでクリックしてアプリを操作・終了できます。タスクの停止や切断ではアプリは終了しません。',
+    childLaunchHint:
+      'このプログラムはメインデスクトップで実行されます。子デスクトップでアプリを起動するには、プロジェクトの起動タスクを使用してください。',
+    childTerminateHint:
+      '名前を指定して終了すると、メインデスクトップの同名のプロセスも終了する可能性があります。プロジェクトの終了タスクを使用してください。',
     customControllerNotDeclared:
       '選択したカスタムコントローラーはプロジェクトに定義されていません。',
     customConfigInvalid:

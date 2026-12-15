@@ -505,6 +505,12 @@ export default {
     browserProfile: 'Browser user data directory (optional)',
     childBusy: 'A Windows child session is already starting.',
     childFailed: 'Could not connect to the Windows child session. Check system permissions.',
+    childSessionHint:
+      'Once connected, click in the fullscreen preview to use or close apps. Stopping tasks or disconnecting leaves apps running.',
+    childLaunchHint:
+      'This program runs on the main desktop. To launch an app on the child desktop, use the project’s launch task.',
+    childTerminateHint:
+      'Ending processes by name may also close apps with the same name on the main desktop. Use the project’s exit task instead.',
     customControllerNotDeclared: 'This project does not declare the selected custom controller.',
     customConfigInvalid:
       'Check the custom controller’s library and config fields in interface.json.',

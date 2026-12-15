@@ -24,12 +24,22 @@ import { OptionEditor, SwitchGrid, switchHasNestedOptions } from './OptionEditor
 import { ContextMenu, useContextMenu } from './ContextMenu';
 import { Tooltip } from './ui/Tooltip';
 import { ConfirmDialog } from './ConfirmDialog';
-import { buildListItemMenuItems, InlineNameEditor } from './listItemShared';
+import {
+  buildListItemMenuItems,
+  ChildSessionProgramHint,
+  InlineNameEditor,
+} from './listItemShared';
 import { TriStateCheckbox, getTaskCheckboxState } from './ui/TriStateCheckbox';
 import { taskStartService } from '@/services/taskStartService';
 import type { MenuItem } from './ContextMenu';
 import type { SelectedTask, CaseItem } from '@/types/interface';
-import { isMxuSpecialTask, getMxuSpecialTask, findMxuOptionByKey } from '@/types/specialTasks';
+import {
+  isMxuSpecialTask,
+  getMxuSpecialTask,
+  findMxuOptionByKey,
+  MXU_LAUNCH_TASK_NAME,
+  MXU_KILLPROC_TASK_NAME,
+} from '@/types/specialTasks';
 import { isPretaskName, getPretaskItem, buildPretaskDef } from '@/types/pretasks';
 import { getInterfaceLangKey } from '@/i18n';
 import clsx from 'clsx';
@@ -485,6 +495,7 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
   // 获取任务定义 - 支持 MXU 内置特殊任务与 pretask 前置任务
   const isMxuTask = isMxuSpecialTask(task.taskName);
   const isPretask = isPretaskName(task.taskName);
+  const killSelf = task.optionValues.__MXU_KILLPROC_SELF_OPTION__;
   const mxuSpecialTask = isMxuTask ? getMxuSpecialTask(task.taskName) : null;
   const pretaskItem = isPretask ? getPretaskItem(projectInterface, task.taskName) : undefined;
   const taskDef = isMxuTask
@@ -1272,6 +1283,13 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
           )}
         </div>
       </div>
+
+      {(task.taskName === MXU_LAUNCH_TASK_NAME || isPretask) && (
+        <ChildSessionProgramHint instanceId={instanceId} />
+      )}
+      {task.taskName === MXU_KILLPROC_TASK_NAME &&
+        killSelf?.type === 'switch' &&
+        !killSelf.value && <ChildSessionProgramHint instanceId={instanceId} terminate />}
 
       {/* 展开面板（描述和/或选项）- 使用 grid 动画实现平滑展开/折叠 */}
       {canExpand && (
