@@ -428,6 +428,8 @@ try {
     await setAppearance(skinId, 'dark');
     if (skinId === 'gugugaga' || skinId === 'default') {
       assert.equal(await companion.count(), 0);
+    }
+    if (skinId === 'default') {
       assert.equal(await page.locator('.skin-decor--tasks').count(), 0);
     }
     assert(
@@ -600,21 +602,15 @@ try {
   checks.push('empty and pre-action-only lists keep the import control centered and clickable');
 
   await setAppearance('gugugaga', 'light');
-  const emptyLogs = slot('empty-logs');
-  assert.equal(await emptyLogs.count(), 0, 'populated logs have no sitting penguin');
-  await slot('tab').filter({ hasText: '活动安排' }).click();
-  await emptyLogs.waitFor();
-  assert.match(
-    await emptyLogs.evaluate((el) => getComputedStyle(el, '::after').backgroundImage),
-    /gugugaga-sit/,
+  assert.equal(await page.locator('.gugugaga-log-flake').count(), 1);
+  assert.match(await page.locator('.gugugaga-perch__art').getAttribute('src'), /gugugaga-sit/);
+  const lastTask = await slot('task-item').last().boundingBox();
+  const perch = await page.locator('.gugugaga-perch').boundingBox();
+  assert(
+    perch && lastTask && perch.y >= lastTask.y + lastTask.height - 1,
+    'the sitting penguin only occupies space below the task list',
   );
-  await slot('logs').getByRole('tab', { name: '历史记录' }).click();
-  await emptyLogs.waitFor({ state: 'detached' });
-  await slot('logs').getByRole('tab', { name: '运行日志' }).click();
-  await slot('tab').filter({ hasText: '日常任务' }).click();
-  checks.push(
-    'the penguin decorates only empty live logs and leaves history and log entries clear',
-  );
+  checks.push('the sitting penguin sits below the tasks and the log title carries a snowflake');
 
   // Feed an image through the WebUI screenshot API and verify empty-state art goes away.
   const setConnected = (connected) =>

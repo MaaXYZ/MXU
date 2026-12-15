@@ -55,7 +55,7 @@
 }
 /* At the desktop breakpoint the sidebar needs 240px plus its 4px resize handle. */
 @media (max-width: 800px) {
-  .skin-shell:is([data-mxu-skin='deepseek'], [data-mxu-skin='naiwa']) {
+  .skin-shell:is([data-mxu-skin='deepseek'], [data-mxu-skin='naiwa'], [data-mxu-skin='gugugaga']) {
     --skin-task-min-width: calc(100% - 244px);
   }
 }
