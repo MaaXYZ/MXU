@@ -38,7 +38,6 @@ import type { PretaskItem } from '@/types/interface';
 import { getLinuxDeviceName } from '@/utils/controller';
 import { getInterfaceLangKey } from '@/i18n';
 import { getMxuSpecialTask } from '@/types/specialTasks';
-import { isTaskSelectedForRun } from '@/utils/taskRunFilter';
 import { useObjectUrl } from '@/hooks/useObjectUrl';
 import { useScreenshotStream } from '@/hooks/useScreenshotStream';
 import {
@@ -47,6 +46,9 @@ import {
   buildPretaskArgs,
   isQueueTaskCompatible,
 } from '@/types/pretasks';
+import { getWeekdayOf, filterTasksForRun, createTaskRunSelection } from '@/utils/taskRunFilter';
+import { resolveTaskLabel } from '@/utils/taskLabel';
+import { useCurrentWeekday } from '@/hooks/useCurrentWeekday';
 import { startGlobalCallbackListener } from '@/components/connection/callbackCache';
 import { stopInstanceTasks } from '@/services/taskStopService';
 import { buildPiEnvVars } from '@/utils/piEnv';
@@ -84,6 +86,7 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
     // 任务控制相关
     updateInstance,
     setInstanceTaskStatus,
+    setTaskRunSelection,
     setInstanceCurrentTaskId,
     clearScheduleExecution,
     basePath,
@@ -124,17 +127,20 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
     projectInterface?.controller[0]?.name;
   const currentResourceName =
     selectedResource[instanceId] || instance?.resourceName || projectInterface?.resource[0]?.name;
-  const enabledTasks = tasks.filter(
-    (task) =>
-      isTaskSelectedForRun(task) &&
-      isQueueTaskCompatible(
-        projectInterface,
-        task.taskName,
-        currentControllerName,
-        currentResourceName,
-      ),
+  // 周计划：只有兼容当前控制器/资源、已勾选、且今天未被周计划跳过的任务参与运行。
+  // 本视图的启动流程是独立实现（不走 Toolbar.startTasksForInstance），
+  // 因此这里必须自行过滤，否则周计划在 Dashboard 视图下会失效。
+  const compatibleTasks = tasks.filter((task) =>
+    isQueueTaskCompatible(
+      projectInterface,
+      task.taskName,
+      currentControllerName,
+      currentResourceName,
+    ),
   );
-  const canRun = isConnected && isResourceLoaded && enabledTasks.length > 0;
+  const todayWeekday = useCurrentWeekday();
+  const runPreview = filterTasksForRun(compatibleTasks, todayWeekday);
+  const canRun = isConnected && isResourceLoaded && runPreview.tasks.length > 0;
 
   // 获取连接状态信息
   const getStatusInfo = useCallback(() => {
@@ -224,7 +230,7 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
     async (e: React.MouseEvent) => {
       e.stopPropagation();
 
-      if (!instance || (!canRun && !isRunning)) return;
+      if (!instance) return;
 
       if (isRunning) {
         // 停止任务
@@ -242,7 +248,36 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
         }
       } else {
         // 启动任务
-        if (!canRun) return;
+        if (!isConnected || !isResourceLoaded) return;
+
+        // 以点击启动时刻和最新任务列表构建快照，运行中跨天不再改变本批任务。
+        const runWeekday = getWeekdayOf();
+        const latestTasks =
+          useAppStore.getState().instances.find((item) => item.id === instanceId)?.selectedTasks ||
+          [];
+        const runTasks = latestTasks.filter((task) =>
+          isQueueTaskCompatible(
+            projectInterface,
+            task.taskName,
+            currentControllerName,
+            currentResourceName,
+          ),
+        );
+        const runSelection = filterTasksForRun(runTasks, runWeekday);
+        const enabledTasks = runSelection.tasks;
+        setTaskRunSelection(instanceId, createTaskRunSelection(runSelection, runWeekday));
+
+        // 周计划：记录本次被跳过的任务，避免"任务莫名没跑"
+        runSelection.skippedByWeeklySchedule.forEach((task) => {
+          addLog(instanceId, {
+            type: 'info',
+            message: t('taskList.taskSkippedByWeeklySchedule', {
+              taskName: resolveTaskLabel(task, projectInterface, translations, t),
+            }),
+          });
+        });
+
+        if (enabledTasks.length === 0) return;
 
         setIsStarting(true);
         // 启动流程中 isRunning 尚未置位，标记启动中以阻止自动安装更新替换文件
@@ -438,14 +473,18 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
       instanceId,
       instanceName,
       isRunning,
-      canRun,
-      enabledTasks,
+      isConnected,
+      isResourceLoaded,
       currentControllerName,
       currentResourceName,
+      language,
+      maaVersion,
+      t,
       projectInterface,
       basePath,
       updateInstance,
       setInstanceTaskStatus,
+      setTaskRunSelection,
       setInstanceCurrentTaskId,
       clearScheduleExecution,
       registerTaskIdName,
@@ -693,7 +732,9 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
                     ? t('taskList.stopTasks')
                     : canRun
                       ? t('taskList.startTasks')
-                      : t('dashboard.noEnabledTasks')
+                      : runPreview.skippedByWeeklySchedule.length > 0
+                        ? t('taskList.allTasksSkippedByWeeklySchedule')
+                        : t('dashboard.noEnabledTasks')
             }
           >
             {isStarting || isStopping ? (

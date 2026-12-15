@@ -25,6 +25,7 @@ import type {
   GamescopeInstance,
 } from '@/types/maa';
 import type { AccentColor, CustomAccent } from '@/themes';
+import type { TaskRunSelection } from '@/utils/taskRunFilter';
 import type { BuiltinSkinId } from '@/skins/types';
 
 /** 单个任务的运行状态 */
@@ -209,6 +210,8 @@ export interface AppState {
   reorderTasks: (instanceId: string, oldIndex: number, newIndex: number) => void;
   toggleTaskEnabled: (instanceId: string, taskId: string) => void;
   setTaskRunOnce: (instanceId: string, taskId: string, runOnce: boolean) => void;
+  /** 设置任务的周计划（0-6，0=周日）；传空数组表示取消周计划 */
+  setTaskWeeklySchedule: (instanceId: string, taskId: string, weekdays: number[]) => void;
   clearAllTaskRunOnce: (instanceId: string) => void;
   toggleTaskExpanded: (instanceId: string, taskId: string) => void;
   toggleOptionCollapsed: (instanceId: string, taskId: string, optionKey: string) => void;
@@ -524,6 +527,9 @@ export interface AppState {
 
   // 任务运行状态（只读缓存，由 restoreBackendStates 从后端填充）
   instanceTaskRunStatus: Record<string, Record<string, TaskRunStatus>>;
+  /** 本地启动参与快照，与后端执行状态分开，不写入配置。 */
+  instanceTaskRunSelection: Record<string, TaskRunSelection>;
+  setTaskRunSelection: (instanceId: string, selection: TaskRunSelection) => void;
   maaTaskIdMapping: Record<string, Record<number, string>>;
   instancePendingTaskIds: Record<string, number[]>;
   instanceCurrentTaskIndex: Record<string, number>;

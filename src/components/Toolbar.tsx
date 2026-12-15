@@ -72,7 +72,15 @@ import { scheduleService } from '@/services/scheduleService';
 import { stopInstanceTasks } from '@/services/taskStopService';
 import { SHOW_RUN_LOGS_EVENT } from '@/services/runHistoryService';
 import { taskStartService, type TaskStartOptions } from '@/services/taskStartService';
-import { isTaskSelectedForRun, filterTasksForRun } from '@/utils/taskRunFilter';
+import {
+  isTaskSelectedForRun,
+  isTaskChecked,
+  filterTasksForRun,
+  createTaskRunSelection,
+  getWeekdayOf,
+} from '@/utils/taskRunFilter';
+import { resolveTaskLabel } from '@/utils/taskLabel';
+import { useCurrentWeekday } from '@/hooks/useCurrentWeekday';
 import { isTauri } from '@/utils/paths';
 import { buildPiEnvVars } from '@/utils/piEnv';
 import {
@@ -173,6 +181,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
     instanceResourceLoaded,
     setInstanceCurrentTaskId,
     setInstanceTaskStatus,
+    setTaskRunSelection,
     setInstanceConnectionStatus,
     setInstanceResourceLoaded,
     selectedController,
@@ -256,7 +265,14 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
     ),
   );
   const allEnabled = compatibleTasks.length > 0 && compatibleTasks.every((task) => task.enabled);
-  const canRun = compatibleTasks.some(isTaskSelectedForRun);
+  // 只要有"今天会被执行"的兼容任务就可以运行（连接和资源加载会在 startTasksForInstance 中自动处理）
+  // 被周计划跳过的任务不计入；跨天或窗口恢复后自动刷新
+  const todayWeekday = useCurrentWeekday();
+  const runPreview = filterTasksForRun(compatibleTasks, todayWeekday);
+  const canRun = runPreview.tasks.length > 0;
+  // 已勾选的兼容任务今天全部被周计划跳过：用于解释开始按钮为何不可用
+  const allCheckedSkippedByWeeklySchedule =
+    !canRun && runPreview.skippedByWeeklySchedule.length > 0;
 
   const handleSelectAll = () => {
     if (!instance) return;
@@ -353,15 +369,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
         return false;
       };
 
-      const tasksToRun = filterTasksForRun(targetTasks, { startFromTaskId, singleTaskId });
-      if (tasksToRun.length === 0) {
-        if (singleTaskId || startFromTaskId) {
-          return failStart(t('taskList.autoConnect.taskNotFound'));
-        }
-        return failStart(t('dashboard.noEnabledTasks'));
-      }
-
-      // 检查是否正在运行
+      // 运行中的批次快照不能被另一次启动请求覆盖。
       if (targetInstance.isRunning || preActionControlledInstanceIdRef.current === targetId) {
         return failStart(t('taskList.autoConnect.alreadyRunning'));
       }
@@ -375,6 +383,57 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
         selectedResource[targetId] ||
         targetInstance.resourceName ||
         projectInterface?.resource[0]?.name;
+
+      // 周计划以本次启动时刻的星期为准，整个运行期不再变化
+      const runWeekday = getWeekdayOf();
+      const visibleTargetTasks = targetTasks.filter((t) =>
+        isQueueTaskVisible(projectInterface, t.taskName, controllerName, resourceName),
+      );
+      const runSelection = filterTasksForRun(visibleTargetTasks, runWeekday, {
+        startFromTaskId,
+        singleTaskId,
+      });
+      const { tasks: tasksToRun } = runSelection;
+      const skippedByWeeklySchedule = runSelection.skippedByWeeklySchedule.filter((t) =>
+        isQueueTaskCompatible(projectInterface, t.taskName, controllerName, resourceName),
+      );
+      setTaskRunSelection(
+        targetId,
+        createTaskRunSelection({ tasks: tasksToRun, skippedByWeeklySchedule }, runWeekday),
+      );
+
+      // 被周计划跳过的任务逐条记录日志（不算失败，其余任务照常执行）
+      const logWeeklySkipped = () => {
+        skippedByWeeklySchedule.forEach((task) => {
+          addLog(targetId, {
+            type: 'info',
+            message: t('taskList.taskSkippedByWeeklySchedule', {
+              taskName: resolveTaskLabel(task, projectInterface, translations, t),
+            }),
+          });
+        });
+      };
+
+      if (tasksToRun.length === 0) {
+        if (singleTaskId || startFromTaskId) {
+          return failStart(t('taskList.autoConnect.taskNotFound'));
+        }
+        // 已勾选的任务全部因周计划被跳过：属于正常情况，不按启动失败处理
+        if (skippedByWeeklySchedule.length > 0) {
+          logWeeklySkipped();
+          addLog(targetId, {
+            type: 'info',
+            message: t('taskList.allTasksSkippedByWeeklySchedule'),
+          });
+          log.info(`实例 ${targetInstance.name}: 今日无任务需执行（已勾选任务全部被周计划跳过）`);
+          onPhaseChange?.('idle');
+          return false;
+        }
+        return failStart(t('dashboard.noEnabledTasks'));
+      }
+
+      // 部分任务被周计划跳过：记录日志后继续执行其余任务
+      logWeeklySkipped();
 
       // 过滤掉不兼容当前控制器/资源的任务
       const compatibleTasks = tasksToRun.filter((t) => {
@@ -1094,6 +1153,11 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
             })
           : undefined;
 
+        // 连接切换可能清理本地运行缓存；提交前恢复同一份筛选快照。
+        setTaskRunSelection(
+          targetId,
+          createTaskRunSelection({ tasks: compatibleTasks, skippedByWeeklySchedule }, runWeekday),
+        );
         updateInstance(targetId, { isRunning: true });
         setInstanceTaskStatus(targetId, 'Running');
         setShowAddTaskPanel(false);
@@ -1224,6 +1288,8 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
     },
     [
       projectInterface,
+      translations,
+      setTaskRunSelection,
       basePath,
       selectedController,
       selectedResource,
@@ -1297,7 +1363,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       if (started) {
         log.info(`定时任务启动成功: 实例 "${inst.name}"`);
       } else {
-        log.warn(`定时任务启动失败或跳过: 实例 "${inst.name}"`);
+        log.info(`定时策略触发后未启动任务: 实例 "${inst.name}"`);
       }
 
       return started;
@@ -1394,8 +1460,13 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       }
     } else {
       // 启动任务
-      if (!canRun) {
-        log.warn('无法运行任务：没有启用的任务');
+      const runWeekday = getWeekdayOf();
+      if (!compatibleTasks.some((task) => isTaskSelectedForRun(task, runWeekday))) {
+        log.warn(
+          compatibleTasks.some(isTaskChecked)
+            ? '无法运行任务：已勾选的任务今天均被周计划跳过'
+            : '无法运行任务：没有启用的任务',
+        );
         return;
       }
 
@@ -1553,8 +1624,8 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [instance?.id, instance?.isRunning, isStopping]);
 
-  // canRun 只检查是否有启用的任务；运行中时按钮用于停止，不应禁用
-  const isDisabled = (tasks.length === 0 || !canRun) && !isStartStopRunning;
+  // canRun 已计入周计划；运行中时按钮用于停止，不应禁用
+  const isDisabled = (compatibleTasks.length === 0 || !canRun) && !isStartStopRunning;
 
   // 获取启动按钮的文本
   const getStartButtonText = () => {
@@ -1577,6 +1648,10 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
   const getButtonTitle = () => {
     if (autoConnectError) {
       return autoConnectError;
+    }
+    // 有勾选任务但今天都不能跑时，说明按钮为何不可用
+    if (allCheckedSkippedByWeeklySchedule) {
+      return t('taskList.allTasksSkippedByWeeklySchedule');
     }
     return undefined;
   };

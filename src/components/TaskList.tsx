@@ -1,4 +1,5 @@
 import { isTaskSelectedForRun } from '@/utils/taskRunFilter';
+import { useCurrentWeekday } from '@/hooks/useCurrentWeekday';
 import { PiIcon } from './PiContent';
 import { useCallback, useRef, useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -281,13 +282,14 @@ function PresetSelector({ instanceId, presets }: { instanceId: string; presets: 
 
 function TaskQueueHeading({ tasks }: { tasks: SelectedTask[] }) {
   const { t } = useTranslation();
+  const todayWeekday = useCurrentWeekday();
   return (
     <header className="queue-heading">
       <h1>{t('taskList.title')}</h1>
       {tasks.length > 0 && (
         <span>
           {t('workspace.selection', {
-            selected: tasks.filter(isTaskSelectedForRun).length,
+            selected: tasks.filter((task) => isTaskSelectedForRun(task, todayWeekday)).length,
             total: tasks.length,
           })}
         </span>
