@@ -676,9 +676,9 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
             className={clsx(
               'absolute bottom-2 right-2 p-1.5 rounded-md transition-all',
               isStarting || isStopping
-                ? 'bg-warning text-black'
+                ? 'bg-warning text-white'
                 : isRunning
-                  ? 'bg-error hover:bg-error/90 text-black'
+                  ? 'bg-error hover:bg-error/90 text-white'
                   : canRun
                     ? 'accent-action'
                     : 'bg-black/30 text-white/50 cursor-not-allowed',
