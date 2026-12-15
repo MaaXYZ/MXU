@@ -911,29 +911,74 @@ pub fn migrate_legacy_autostart(project_name: Option<&str>) {
     }
 }
 
+/// 自启动计划任务的优先级。省略时默认为 7，进程会以低于正常的 CPU、低 I/O、低内存页优先级运行，
+/// 并传给它启动的所有子进程；4 与手动启动的进程一致
+#[cfg(windows)]
+const AUTOSTART_TASK_PRIORITY: &str = "4";
+
+/// 生成自启动计划任务的 XML。命令行参数无法设置优先级，因此用 XML 创建；
+/// 未写出的设置均取任务计划程序的默认值，与 `schtasks /create` 创建时一致
+#[cfg(windows)]
+fn autostart_task_xml(exe: &str) -> String {
+    let exe = exe
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Triggers>
+    <LogonTrigger>
+      <Delay>PT30S</Delay>
+    </LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>HighestAvailable</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <Priority>{AUTOSTART_TASK_PRIORITY}</Priority>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>"{exe}"</Command>
+      <Arguments>--autostart</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+"#
+    )
+}
+
 #[cfg(windows)]
 fn create_schtask_autostart() -> Result<(), String> {
+    use std::io::Write;
     use std::os::windows::process::CommandExt;
     let exe_path = std::env::current_exe().map_err(|e| format!("获取程序路径失败: {}", e))?;
-    let exe = exe_path.to_string_lossy();
+    let xml = autostart_task_xml(&exe_path.to_string_lossy());
+
+    // schtasks 要求 XML 文件为带 BOM 的 UTF-16 LE
+    let mut xml_file = tempfile::Builder::new()
+        .suffix(".xml")
+        .tempfile()
+        .map_err(|e| format!("创建计划任务临时文件失败: {}", e))?;
+    let mut bytes = vec![0xFF, 0xFE];
+    bytes.extend(xml.encode_utf16().flat_map(u16::to_le_bytes));
+    xml_file
+        .write_all(&bytes)
+        .and_then(|_| xml_file.flush())
+        .map_err(|e| format!("写入计划任务临时文件失败: {}", e))?;
+    // 关闭文件句柄再交给 schtasks，否则会因共享冲突无法读取；路径在离开作用域时自动删除
+    let xml_path = xml_file.into_temp_path();
+
+    // 触发器：登录后延迟 30 秒再启动，降低桌面会话尚未完全就绪时的白屏/卡死概率
+    // 交互式运行：确保进程绑定到用户桌面会话，避免登录早期会话未就绪导致 WebView 白屏
     let output = std::process::Command::new("schtasks")
-        .args([
-            "/create",
-            "/tn",
-            autostart_task_name(),
-            "/tr",
-            &format!("\"{}\" --autostart", exe),
-            "/sc",
-            "onlogon",
-            // 登录后延迟 30 秒再启动，降低桌面会话尚未完全就绪时的白屏/卡死概率
-            "/delay",
-            "0000:30",
-            // 强制交互式运行，确保进程绑定到用户桌面会话，避免登录早期会话未就绪导致 WebView 白屏
-            "/it",
-            "/rl",
-            "highest",
-            "/f",
-        ])
+        .args(["/create", "/tn", autostart_task_name(), "/xml"])
+        .arg(&xml_path)
+        .arg("/f")
         .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map_err(|e| format!("执行 schtasks 失败: {}", e))?;
@@ -1025,7 +1070,9 @@ fn schtask_autostart_needs_refresh() -> bool {
 
     let has_interactive = tag_equals("LogonType", "InteractiveToken");
     let has_delay_30s = tag_equals("Delay", "PT30S");
-    !(has_interactive && has_delay_30s)
+    // 旧任务没有 Priority 标签（即默认的 7），需要重建
+    let has_priority = tag_equals("Priority", AUTOSTART_TASK_PRIORITY);
+    !(has_interactive && has_delay_30s && has_priority)
 }
 
 /// 清理旧版注册表自启动条目（tauri-plugin-autostart 遗留）
