@@ -1,21 +1,21 @@
 {
   "name": "dark",
   "bg": {
-    "primary": "#09090b",
-    "secondary": "#18181b",
-    "tertiary": "#27272a",
-    "hover": "#3f3f46",
-    "active": "#52525b"
+    "primary": "#191c21",
+    "secondary": "#24282f",
+    "tertiary": "#20242a",
+    "hover": "#323943",
+    "active": "#424b58"
   },
   "text": {
-    "primary": "#fafafa",
-    "secondary": "#a1a1aa",
-    "tertiary": "#71717a",
-    "muted": "#52525b"
+    "primary": "#f1f3f6",
+    "secondary": "#c5cbd4",
+    "tertiary": "#b3bdc9",
+    "muted": "#a6b1bf"
   },
   "border": {
-    "default": "#27272a",
-    "strong": "#3f3f46"
+    "default": "#3a414b",
+    "strong": "#515b68"
   },
   "shadow": {
     "sm": "0 1px 2px 0 rgb(0 0 0 / 0.3)",

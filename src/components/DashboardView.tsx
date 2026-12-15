@@ -25,6 +25,9 @@ import {
 import clsx from 'clsx';
 import { useAppStore } from '@/stores/appStore';
 import { maaService } from '@/services/maaService';
+import { preservesTaskRun } from '@/utils/taskErrors';
+import { buildTaskOptionSummary } from '@/services/telemetryService';
+import { collectPasswordPlaintextsFromRunnableTasks } from '@/utils/passwordOptionValues';
 import { ContextMenu, useContextMenu, type MenuItem } from './ContextMenu';
 import { FrameRateSelector, getFrameInterval } from './FrameRateSelector';
 import { resolveI18nText } from '@/services/contentResolver';
@@ -32,14 +35,25 @@ import { loggers, generateTaskPipelineOverride } from '@/utils';
 import type { TaskConfig } from '@/types/maa';
 import { normalizeAgentConfigs } from '@/types/interface';
 import type { PretaskItem } from '@/types/interface';
+import { getLinuxDeviceName } from '@/utils/controller';
 import { getInterfaceLangKey } from '@/i18n';
 import { getMxuSpecialTask } from '@/types/specialTasks';
-import { isTaskCompatible } from '@/stores/helpers';
-import { isPretaskName, getPretaskItem, buildPretaskArgs, buildPretaskDef } from '@/types/pretasks';
-import { splitTasksIntoThreeSegments } from '@/utils/taskSegmentation';
+import { isTaskSelectedForRun } from '@/utils/taskRunFilter';
+import { useObjectUrl } from '@/hooks/useObjectUrl';
+import { useScreenshotStream } from '@/hooks/useScreenshotStream';
+import {
+  isPretaskName,
+  getPretaskItem,
+  buildPretaskArgs,
+  isQueueTaskCompatible,
+} from '@/types/pretasks';
 import { startGlobalCallbackListener } from '@/components/connection/callbackCache';
 import { stopInstanceTasks } from '@/services/taskStopService';
 import { buildPiEnvVars } from '@/utils/piEnv';
+import {
+  formatCheckboxCountViolation,
+  validateInstanceCheckboxCounts,
+} from '@/utils/checkboxOptionValidation';
 
 const log = loggers.ui;
 
@@ -75,9 +89,9 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
     basePath,
     registerTaskIdName,
     registerEntryTaskName,
-    registerCtrlIdName,
     screenshotFrameRate,
     setShowAddTaskPanel,
+    addLog,
     tcpCompatMode,
     maaVersion,
   } = useAppStore();
@@ -87,18 +101,12 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
 
   const { state: menuState, show: showMenu, hide: hideMenu } = useContextMenu();
 
-  const [screenshotUrl, setScreenshotUrl] = useState<string | null>(null);
+  const [screenshot, setScreenshot] = useState<Blob | null>(null);
+  const screenshotUrl = useObjectUrl(screenshot);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isStarting, setIsStarting] = useState(false);
   const [isStopping, setIsStopping] = useState(false);
-  const streamingRef = useRef(false);
-  const lastFrameTimeRef = useRef(0);
-  const frameIntervalRef = useRef(getFrameInterval(screenshotFrameRate));
-
-  // 帧率配置变化时更新帧间隔
-  useEffect(() => {
-    frameIntervalRef.current = getFrameInterval(screenshotFrameRate);
-  }, [screenshotFrameRate]);
+  const connectionVersion = useRef(0);
 
   const connectionStatus = instanceConnectionStatus[instanceId];
   const taskStatus = instanceTaskStatus[instanceId];
@@ -110,30 +118,50 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
   const instance = instances.find((i) => i.id === instanceId);
   const isRunning = instance?.isRunning || false;
   const tasks = instance?.selectedTasks || [];
-  const enabledTasks = tasks.filter((t) => t.enabled);
-  const canRun = isConnected && isResourceLoaded && enabledTasks.length > 0;
-
-  // 获取当前控制器和资源名（用于 pipeline override 生成）
   const currentControllerName =
-    selectedController[instanceId] || projectInterface?.controller[0]?.name;
-  const currentResourceName = selectedResource[instanceId] || projectInterface?.resource[0]?.name;
+    selectedController[instanceId] ||
+    instance?.controllerName ||
+    projectInterface?.controller[0]?.name;
+  const currentResourceName =
+    selectedResource[instanceId] || instance?.resourceName || projectInterface?.resource[0]?.name;
+  const enabledTasks = tasks.filter(
+    (task) =>
+      isTaskSelectedForRun(task) &&
+      isQueueTaskCompatible(
+        projectInterface,
+        task.taskName,
+        currentControllerName,
+        currentResourceName,
+      ),
+  );
+  const canRun = isConnected && isResourceLoaded && enabledTasks.length > 0;
 
   // 获取连接状态信息
   const getStatusInfo = useCallback(() => {
     const controllers = projectInterface?.controller || [];
     const resources = projectInterface?.resource || [];
-    const currentControllerName = selectedController[instanceId] || controllers[0]?.name;
-    const currentResourceName = selectedResource[instanceId] || resources[0]?.name;
     const currentController = controllers.find((c) => c.name === currentControllerName);
     const currentResource = resources.find((r) => r.name === currentResourceName);
 
     // 获取设备名称
     const savedDevice = instance?.savedDevice;
     let deviceName = '';
-    if (savedDevice?.adbDeviceName) {
+    if (currentController?.type === 'IOS') {
+      deviceName = currentController.ios?.udid || savedDevice?.iosUdid || '';
+    } else if (savedDevice?.adbDeviceName) {
       deviceName = savedDevice.adbDeviceName;
     } else if (savedDevice?.windowName) {
       deviceName = savedDevice.windowName;
+    } else if (currentController?.type === 'Linux' && savedDevice) {
+      // Linux：按当前配置输出实际使用的设备（portal/uinput 等忽略残留的 gamescope-<n>）
+      deviceName = getLinuxDeviceName(
+        currentController,
+        {
+          wlrSocketPath: savedDevice.wlrSocketPath,
+          gamescopeDisplayNo: savedDevice.gamescopeDisplayNo,
+        },
+        { portal: t('controller.portal'), linux: t('controller.linux') },
+      );
     } else if (savedDevice?.wlrSocketPath) {
       deviceName = savedDevice.wlrSocketPath;
     } else if (savedDevice?.playcoverAddress) {
@@ -148,7 +176,7 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
       : '';
 
     return { controllerLabel, resourceLabel, deviceName };
-  }, [projectInterface, selectedController, selectedResource, instance, instanceId, translations]);
+  }, [projectInterface, currentControllerName, currentResourceName, instance, translations, t]);
 
   const statusInfo = getStatusInfo();
 
@@ -217,17 +245,39 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
         if (!canRun) return;
 
         setIsStarting(true);
+        // 启动流程中 isRunning 尚未置位，标记启动中以阻止自动安装更新替换文件
+        useAppStore.getState().beginInstanceStarting(instanceId);
 
         try {
+          const checkboxViolations = validateInstanceCheckboxCounts(
+            enabledTasks,
+            projectInterface,
+            currentControllerName,
+            currentResourceName,
+            useAppStore.getState().globalOptionValues,
+          );
+          if (checkboxViolations.length > 0) {
+            for (const violation of checkboxViolations) {
+              const message = formatCheckboxCountViolation(
+                violation,
+                enabledTasks,
+                projectInterface,
+                translations,
+                t,
+              );
+              log.warn(`[${instanceName}] ${message}`);
+              addLog(instanceId, { type: 'error', message });
+            }
+            setIsStarting(false);
+            return;
+          }
+
           // v2.7.0: 连接 Controller 前执行 pretask（如游戏设置）
           // pretask 以伪任务形式存在于任务列表中，此处从已启用任务中筛出。
           const enabledPretasks = enabledTasks
             .filter((task) => isPretaskName(task.taskName))
             .map((task) => ({ task, item: getPretaskItem(projectInterface, task.taskName) }))
-            .filter((p): p is { task: (typeof enabledTasks)[0]; item: PretaskItem } => !!p.item)
-            .filter(({ item }) =>
-              isTaskCompatible(buildPretaskDef(item), currentControllerName, currentResourceName),
-            );
+            .filter((p): p is { task: (typeof enabledTasks)[0]; item: PretaskItem } => !!p.item);
           for (const { task, item } of enabledPretasks) {
             const args = buildPretaskArgs(
               item,
@@ -265,16 +315,7 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
             })
             .filter((item): item is NonNullable<typeof item> => item !== null);
 
-          const { leading, middle, trailing } = splitTasksIntoThreeSegments(runnableTasks);
-          const primaryBatch = [...leading, ...middle];
-          const hasTrailingBatch = trailing.length > 0;
-
-          log.info(
-            `[${instanceName}] 开始执行任务, 数量: ${runnableTasks.length}, 分段: ${[
-              `primary:${primaryBatch.length}`,
-              `trailing:${trailing.length}`,
-            ].join(', ')}`,
-          );
+          log.info(`[${instanceName}] 开始执行任务, 数量: ${runnableTasks.length}`);
 
           if (runnableTasks.length === 0) {
             log.warn(`[${instanceName}] 没有可执行的任务`);
@@ -282,8 +323,8 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
             return;
           }
 
-          const buildTaskConfigs = (batchTasks: typeof runnableTasks): TaskConfig[] =>
-            batchTasks.map(({ selectedTask, taskDef, specialTask }) => {
+          const taskConfigs: TaskConfig[] = runnableTasks.map(
+            ({ selectedTask, taskDef, specialTask }) => {
               const taskDisplayName =
                 selectedTask.customName ||
                 (specialTask && taskDef.label
@@ -302,8 +343,15 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
                   useAppStore.getState().globalOptionValues,
                 ),
                 selected_task_id: selectedTask.id,
+                task_name: taskDef.name,
+                options: buildTaskOptionSummary(
+                  selectedTask,
+                  taskDef.option,
+                  specialTask?.optionDefs ?? projectInterface?.option,
+                ),
               };
-            });
+            },
+          );
 
           // 准备 Agent 配置（支持单个或多个 Agent）
           const agentConfigs = normalizeAgentConfigs(projectInterface?.agent);
@@ -327,72 +375,61 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
           // 任务可能在 startTasks 返回前就瞬时结束，先启动全局回调缓存再提交。
           await startGlobalCallbackListener();
 
-          const startedTaskIds: number[] = [];
-          const runBatch = async (
-            batchTasks: typeof runnableTasks,
-            resetState: boolean,
-            useDummyController: boolean,
-          ) => {
-            if (batchTasks.length === 0) return [] as number[];
-            if (useDummyController) {
-              log.info(`[${instanceName}] 收尾特殊任务切换为 Dummy Controller`);
-              const dummyCtrlId = await maaService.connectController(instanceId, {
-                type: 'Dummy',
-                display_short_side: undefined,
-              });
-              registerCtrlIdName(instanceId, dummyCtrlId, 'MXU Dummy Controller', 'device');
-              setInstanceConnectionStatus(instanceId, 'Connected');
-            }
+          const startedTaskIds = await maaService.startTasks(
+            instanceId,
+            taskConfigs,
+            agentConfigs,
+            basePath,
+            tcpCompatMode,
+            piEnvs,
+            {
+              name: currentControllerName,
+              type: projectInterface?.controller.find((c) => c.name === currentControllerName)
+                ?.type,
+            },
+            collectPasswordPlaintextsFromRunnableTasks(
+              runnableTasks,
+              useAppStore.getState().globalOptionValues,
+              projectInterface?.option ?? {},
+            ),
+          );
 
-            const batchTaskIds = await maaService.startTasks(
-              instanceId,
-              buildTaskConfigs(batchTasks),
-              agentConfigs,
-              basePath,
-              tcpCompatMode,
-              piEnvs,
-              resetState,
-            );
-
-            batchTaskIds.forEach((maaTaskId, index) => {
-              const runnable = batchTasks[index];
-              if (!runnable) return;
-              const { selectedTask, taskDef, specialTask } = runnable;
-              const taskDisplayName =
-                selectedTask.customName ||
-                (specialTask && taskDef.label
-                  ? t(taskDef.label)
-                  : resolveI18nText(taskDef.label, translations)) ||
-                selectedTask.taskName;
-              registerTaskIdName(maaTaskId, taskDisplayName);
-            });
-
-            return batchTaskIds;
-          };
-
-          startedTaskIds.push(...(await runBatch(primaryBatch, true, false)));
-          if (hasTrailingBatch) {
-            startedTaskIds.push(...(await runBatch(trailing, false, true)));
-          }
+          startedTaskIds.forEach((maaTaskId, index) => {
+            const runnable = runnableTasks[index];
+            if (!runnable) return;
+            const { selectedTask, taskDef, specialTask } = runnable;
+            const taskDisplayName =
+              selectedTask.customName ||
+              (specialTask && taskDef.label
+                ? t(taskDef.label)
+                : resolveI18nText(taskDef.label, translations)) ||
+              selectedTask.taskName;
+            registerTaskIdName(maaTaskId, taskDisplayName);
+          });
 
           log.info(`[${instanceName}] 任务已提交, task_ids:`, startedTaskIds);
 
           setIsStarting(false);
         } catch (err) {
           log.error(`[${instanceName}] 任务启动异常:`, err);
-          const failedAgentConfigs = normalizeAgentConfigs(projectInterface?.agent);
-          if (failedAgentConfigs && failedAgentConfigs.length > 0) {
-            try {
-              await maaService.stopAgent(instanceId);
-            } catch {
-              // 忽略
-            }
+          addLog(instanceId, {
+            type: 'error',
+            message: `${t('taskList.autoConnect.startFailed')}: ${err instanceof Error ? err.message : String(err)}`,
+          });
+          if (preservesTaskRun(err)) {
+            const backendStates = await maaService.getAllStates();
+            if (backendStates) useAppStore.getState().restoreBackendStates(backendStates);
+            setIsStarting(false);
+            return;
           }
+          // Backend startup owns rollback; do not stop a later client's run.
           updateInstance(instanceId, { isRunning: false });
           setInstanceTaskStatus(instanceId, 'Failed');
           setInstanceCurrentTaskId(instanceId, null);
           clearScheduleExecution(instanceId);
           setIsStarting(false);
+        } finally {
+          useAppStore.getState().endInstanceStarting(instanceId);
         }
       }
     },
@@ -403,6 +440,8 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
       isRunning,
       canRun,
       enabledTasks,
+      currentControllerName,
+      currentResourceName,
       projectInterface,
       basePath,
       updateInstance,
@@ -412,127 +451,40 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
       registerTaskIdName,
       registerEntryTaskName,
       setShowAddTaskPanel,
+      addLog,
       translations,
       tcpCompatMode,
     ],
   );
 
   // 获取最新缓存截图（后端截图循环负责更新缓存，前端无需主动触发 postScreencap）
-  const captureFrame = useCallback(async (): Promise<string | null> => {
-    if (!instanceId) return null;
-
+  const captureFrame = useCallback(async (): Promise<Blob | null> => {
+    if (!isConnected) return null;
+    const version = connectionVersion.current;
     try {
       const imageData = await maaService.getCachedImage(instanceId);
-      return imageData || null;
+      return version === connectionVersion.current ? imageData : null;
     } catch {
       return null;
     }
-  }, [instanceId]);
+  }, [instanceId, isConnected]);
 
-  const loopRunningRef = useRef(false);
-
-  const streamLoop = useCallback(async () => {
-    if (loopRunningRef.current) return;
-    loopRunningRef.current = true;
-
-    try {
-      let nextFrameTime = Date.now();
-
-      while (streamingRef.current) {
-        const now = Date.now();
-        const sleepTime = nextFrameTime - now;
-        if (sleepTime > 0) {
-          await new Promise((resolve) => setTimeout(resolve, sleepTime));
-        }
-
-        const frameInterval = frameIntervalRef.current;
-        if (frameInterval > 0) {
-          nextFrameTime += frameInterval;
-          if (nextFrameTime < Date.now()) {
-            nextFrameTime = Date.now() + frameInterval;
-          }
-        } else {
-          nextFrameTime = Date.now();
-        }
-
-        lastFrameTimeRef.current = Date.now();
-
-        try {
-          const imageData = await captureFrame();
-          if (imageData && streamingRef.current) {
-            setScreenshotUrl(imageData);
-          }
-        } catch {
-          // 静默处理
-        }
-      }
-    } finally {
-      loopRunningRef.current = false;
-    }
-  }, [instanceId, captureFrame]);
-
-  // 组件卸载时停止流
+  // A new connection starts live view. A pause lasts until the next connection.
   useEffect(() => {
+    setInstanceScreenshotStreaming(instanceId, isConnected);
+    if (!isConnected) setScreenshot(null);
     return () => {
-      streamingRef.current = false;
+      connectionVersion.current++;
     };
-  }, []);
+  }, [instanceId, isConnected, setInstanceScreenshotStreaming]);
 
-  // 订阅/退订后端截图循环（确保全局只有一份 post_screencap 在运行）
-  useEffect(() => {
-    if (!instanceId || !isStreaming) return;
-
-    const intervalMs = getFrameInterval(screenshotFrameRate);
-    maaService
-      .screenshotSubscribe(instanceId, `dashboard-${instanceId}`, intervalMs)
-      .catch(() => {});
-
-    return () => {
-      maaService.screenshotUnsubscribe(instanceId, `dashboard-${instanceId}`).catch(() => {});
-    };
-  }, [instanceId, isStreaming, screenshotFrameRate]);
-
-  // 响应 store 中 isStreaming 状态变化
-  useEffect(() => {
-    // 同步 ref 与 store 状态
-    streamingRef.current = isStreaming;
-
-    // 如果状态变为开启且已连接，启动流
-    if (isStreaming && isConnected) {
-      streamLoop();
-    }
-  }, [isStreaming, isConnected, streamLoop]);
-
-  // 连接后自动开始截图流
-  const prevConnectedRef = useRef(false);
-  const hasAutoStartedRef = useRef(false);
-
-  // 组件挂载或状态恢复后，如果已连接，自动启动截图流
-  useEffect(() => {
-    // 避免重复启动
-    if (hasAutoStartedRef.current) return;
-
-    if (isConnected && !isStreaming) {
-      hasAutoStartedRef.current = true;
-      streamingRef.current = true;
-      setInstanceScreenshotStreaming(instanceId, true);
-      streamLoop();
-    }
-  }, [isConnected, isStreaming, instanceId, setInstanceScreenshotStreaming, streamLoop]);
-
-  // 连接状态变化时的处理（从未连接变为已连接时重新启动）
-  useEffect(() => {
-    const wasConnected = prevConnectedRef.current;
-    prevConnectedRef.current = isConnected;
-
-    // 从未连接变为已连接时，重置自动启动标记并启动
-    if (isConnected && !wasConnected && !isStreaming) {
-      hasAutoStartedRef.current = true;
-      streamingRef.current = true;
-      setInstanceScreenshotStreaming(instanceId, true);
-      streamLoop();
-    }
-  }, [isConnected, isStreaming, instanceId, setInstanceScreenshotStreaming, streamLoop]);
+  useScreenshotStream(
+    instanceId,
+    isConnected && isStreaming,
+    getFrameInterval(screenshotFrameRate),
+    captureFrame,
+    setScreenshot,
+  );
 
   // 全屏模式切换
   const toggleFullscreen = useCallback(
@@ -562,30 +514,33 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
 
   // 保存截图
   const saveScreenshot = useCallback(async () => {
-    if (!screenshotUrl) return;
+    if (!screenshot) return;
+    // 显示用的 URL 会在下一帧撤销，菜单点击时可能已失效，所以单独创建
+    const url = URL.createObjectURL(screenshot);
     try {
       const link = document.createElement('a');
-      link.href = screenshotUrl;
+      link.href = url;
       link.download = `screenshot_${instanceName}_${Date.now()}.png`;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
     } catch {
       // 静默处理
+    } finally {
+      // WebView 可能在 click 返回后才读取下载 URL
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
-  }, [screenshotUrl, instanceName]);
+  }, [screenshot, instanceName]);
 
   // 复制截图到剪贴板
   const copyScreenshot = useCallback(async () => {
-    if (!screenshotUrl) return;
+    if (!screenshot) return;
     try {
-      const response = await fetch(screenshotUrl);
-      const blob = await response.blob();
-      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': screenshot })]);
     } catch (err) {
       log.warn('复制截图失败:', err);
     }
-  }, [screenshotUrl]);
+  }, [screenshot]);
 
   // 断开连接
   const disconnect = useCallback(async () => {
@@ -593,19 +548,17 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
       await maaService.destroyInstance(instanceId);
       setInstanceConnectionStatus(instanceId, 'Disconnected');
       useAppStore.getState().setInstanceResourceLoaded(instanceId, false);
-      setScreenshotUrl(null);
-      streamingRef.current = false;
-      setInstanceScreenshotStreaming(instanceId, false);
+      setScreenshot(null);
     } catch {
       // 静默处理
     }
-  }, [instanceId, setInstanceConnectionStatus, setInstanceScreenshotStreaming]);
+  }, [instanceId, setInstanceConnectionStatus]);
 
   // 强制刷新
   const forceRefresh = useCallback(async () => {
     const imageData = await captureFrame();
     if (imageData) {
-      setScreenshotUrl(imageData);
+      setScreenshot(imageData);
     }
   }, [captureFrame]);
 
@@ -623,14 +576,7 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
           disabled: !isConnected,
           onClick: () => {
             if (!instanceId || !isConnected) return;
-            if (isStreaming) {
-              streamingRef.current = false;
-              setInstanceScreenshotStreaming(instanceId, false);
-            } else {
-              streamingRef.current = true;
-              setInstanceScreenshotStreaming(instanceId, true);
-              streamLoop();
-            }
+            setInstanceScreenshotStreaming(instanceId, !isStreaming);
           },
         },
         {
@@ -683,7 +629,6 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
       isStreaming,
       screenshotUrl,
       setInstanceScreenshotStreaming,
-      streamLoop,
       forceRefresh,
       saveScreenshot,
       copyScreenshot,
@@ -697,8 +642,8 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
       onClick={onSelect}
       onContextMenu={handleContextMenu}
       className={clsx(
-        'group relative bg-bg-secondary rounded-xl border-2 overflow-hidden cursor-pointer transition-all duration-200 hover:scale-[1.02] hover:shadow-lg',
-        isActive ? 'border-accent shadow-md' : 'border-border hover:border-accent/50',
+        'group relative bg-bg-secondary rounded-xl border overflow-hidden cursor-pointer transition-shadow hover:shadow-md',
+        isActive ? 'border-accent ring-1 ring-accent' : 'border-border hover:border-accent/50',
       )}
     >
       {/* 截图区域 */}
@@ -708,8 +653,8 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
             <img src={screenshotUrl} alt="Screenshot" className="w-full h-full object-contain" />
             {/* 流状态指示器 */}
             {isStreaming && (
-              <div className="absolute top-2 right-2 flex items-center gap-1 px-1.5 py-0.5 bg-success/80 rounded text-white text-xs">
-                <span className="w-1.5 h-1.5 bg-white rounded-full animate-pulse" />
+              <div className="absolute top-2 right-2 flex items-center gap-1 px-1.5 py-0.5 bg-success rounded text-on-accent text-xs">
+                <span className="w-1.5 h-1.5 bg-current rounded-full animate-pulse" />
                 LIVE
               </div>
             )}
@@ -724,20 +669,20 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
         )}
 
         {/* 任务控制按钮 */}
-        {isConnected && (
+        {(isConnected || isRunning) && (
           <button
             onClick={handleStartStop}
             disabled={isStarting || isStopping || (!canRun && !isRunning)}
             className={clsx(
               'absolute bottom-2 right-2 p-1.5 rounded-md transition-all',
               isStarting || isStopping
-                ? 'bg-yellow-500/80 text-white'
+                ? 'bg-warning text-white'
                 : isRunning
-                  ? 'bg-red-500/80 hover:bg-red-600/80 text-white'
+                  ? 'bg-error hover:bg-error/90 text-white'
                   : canRun
-                    ? 'bg-success/80 hover:bg-success text-white'
+                    ? 'accent-action'
                     : 'bg-black/30 text-white/50 cursor-not-allowed',
-              'opacity-0 group-hover:opacity-100',
+              'row-action',
             )}
             title={
               isStarting
@@ -767,14 +712,19 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
         <div className="flex items-center justify-between gap-2">
           {/* 左侧：实例名称 + 控制器/设备信息 */}
           <div className="flex items-center gap-2 min-w-0 flex-1">
-            <span
+            <button
+              type="button"
+              onClick={(event) => {
+                event.stopPropagation();
+                onSelect();
+              }}
               className={clsx(
-                'font-medium truncate flex-shrink-0',
+                'font-semibold truncate min-w-0',
                 isActive ? 'text-accent' : 'text-text-primary',
               )}
             >
               {instanceName}
-            </span>
+            </button>
             {/* 控制器/设备信息标签 */}
             {(statusInfo.controllerLabel || statusInfo.deviceName) && (
               <div className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-bg-tertiary text-text-secondary text-xs truncate min-w-0">
@@ -802,11 +752,11 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
             className={clsx(
               'flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors flex-shrink-0',
               isRunning || taskStatus === 'Running'
-                ? 'bg-success text-white'
+                ? 'bg-success text-on-accent'
                 : taskStatus === 'Failed'
-                  ? 'bg-error text-white'
+                  ? 'bg-error text-black'
                   : taskStatus === 'Succeeded'
-                    ? 'bg-accent text-white'
+                    ? 'bg-accent text-on-accent'
                     : isConnected
                       ? 'bg-bg-tertiary text-text-secondary'
                       : 'bg-bg-active text-text-tertiary',
@@ -864,7 +814,7 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
         >
           {/* 卡片容器 */}
           <div
-            className="relative bg-bg-secondary rounded-xl border border-border shadow-2xl max-w-[90vw] max-h-[90vh] flex flex-col overflow-hidden"
+            className="mxu-overlay-surface relative bg-bg-secondary rounded-xl border border-border shadow-2xl max-w-[90vw] max-h-[90vh] flex flex-col overflow-hidden"
             onClick={(e) => e.stopPropagation()}
             onContextMenu={handleContextMenu}
           >
@@ -875,8 +825,8 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
                 <span className="text-sm font-medium text-text-primary">{instanceName}</span>
                 {/* 流模式指示器 */}
                 {isStreaming && (
-                  <div className="flex items-center gap-1 px-2 py-0.5 bg-success/90 rounded text-white text-xs ml-2">
-                    <span className="w-1.5 h-1.5 bg-white rounded-full animate-pulse" />
+                  <div className="flex items-center gap-1 px-2 py-0.5 bg-success rounded text-on-accent text-xs ml-2">
+                    <span className="w-1.5 h-1.5 bg-current rounded-full animate-pulse" />
                     LIVE
                   </div>
                 )}
@@ -934,74 +884,31 @@ export function DashboardView({ onClose }: DashboardViewProps) {
 
   return (
     <div className="h-full flex flex-col bg-bg-primary overflow-hidden">
-      {/* 实例网格 */}
-      <div className="flex-1 overflow-auto p-6">
-        {instances.length === 0 ? (
-          <div className="h-full flex items-center justify-center text-text-muted">
-            <p>{t('dashboard.noInstances')}</p>
-          </div>
-        ) : (
-          <div
-            className={clsx(
-              'w-full flex',
-              align === 'left' && 'justify-start',
-              align === 'center' && 'justify-center',
-              align === 'right' && 'justify-end',
-            )}
-          >
-            <div
-              className={clsx(
-                'grid gap-4',
-                instances.length === 1
-                  ? 'grid-cols-1 max-w-2xl'
-                  : instances.length === 2
-                    ? 'grid-cols-2 max-w-4xl'
-                    : instances.length <= 4
-                      ? 'grid-cols-2 lg:grid-cols-2 max-w-5xl'
-                      : 'grid-cols-2 lg:grid-cols-3 xl:grid-cols-4',
-              )}
-              style={
-                {
-                  transform: `scale(${zoom})`,
-                  transformOrigin:
-                    align === 'left' ? 'top left' : align === 'right' ? 'top right' : 'top center',
-                } as CSSProperties
-              }
-            >
-              {instances.map((instance) => (
-                <InstanceCard
-                  key={instance.id}
-                  instanceId={instance.id}
-                  instanceName={instance.name}
-                  isActive={instance.id === activeInstanceId}
-                  onSelect={() => handleSelectInstance(instance.id)}
-                />
-              ))}
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* 底部工具栏 */}
-      <div className="flex items-center justify-between px-6 py-4 border-t border-border bg-bg-secondary">
+      {/* 中控台标题和视图工具 */}
+      <header className="dashboard-heading">
         <div className="flex items-center gap-3">
           <LayoutGrid className="w-5 h-5 text-accent" />
-          <h1 className="text-lg font-semibold text-text-primary">{t('dashboard.title')}</h1>
-          <span className="px-2 py-0.5 text-xs bg-accent/10 text-accent rounded-full">
+          <h1 className="text-xl font-semibold tracking-tight text-text-primary">
+            {t('dashboard.title')}
+          </h1>
+          <span className="text-sm text-text-secondary tabular-nums">
             {instances.length} {t('dashboard.instances')}
           </span>
         </div>
 
-        {/* 中间：排列 + 缩放（放在底部中间区域） */}
-        <div className="flex items-center justify-center gap-4">
+        {/* 排列和缩放 */}
+        <div className="flex items-center flex-wrap gap-2">
           {/* 对齐方式切换 */}
           <div className="flex items-center gap-1 bg-bg-tertiary rounded-md px-1.5 py-1">
             <button
               type="button"
+              aria-pressed={align === 'left'}
               onClick={() => setAlign('left')}
               className={clsx(
                 'p-1.5 rounded-md text-xs flex items-center justify-center',
-                align === 'left' ? 'bg-accent text-white' : 'text-text-secondary hover:bg-bg-hover',
+                align === 'left'
+                  ? 'bg-bg-secondary text-text-primary shadow-sm'
+                  : 'text-text-secondary hover:bg-bg-hover',
               )}
               title={t('dashboard.alignLeft')}
             >
@@ -1009,11 +916,12 @@ export function DashboardView({ onClose }: DashboardViewProps) {
             </button>
             <button
               type="button"
+              aria-pressed={align === 'center'}
               onClick={() => setAlign('center')}
               className={clsx(
                 'p-1.5 rounded-md text-xs flex items-center justify-center',
                 align === 'center'
-                  ? 'bg-accent text-white'
+                  ? 'bg-bg-secondary text-text-primary shadow-sm'
                   : 'text-text-secondary hover:bg-bg-hover',
               )}
               title={t('dashboard.alignCenter')}
@@ -1022,11 +930,12 @@ export function DashboardView({ onClose }: DashboardViewProps) {
             </button>
             <button
               type="button"
+              aria-pressed={align === 'right'}
               onClick={() => setAlign('right')}
               className={clsx(
                 'p-1.5 rounded-md text-xs flex items-center justify-center',
                 align === 'right'
-                  ? 'bg-accent text-white'
+                  ? 'bg-bg-secondary text-text-primary shadow-sm'
                   : 'text-text-secondary hover:bg-bg-hover',
               )}
               title={t('dashboard.alignRight')}
@@ -1060,7 +969,7 @@ export function DashboardView({ onClose }: DashboardViewProps) {
         </div>
 
         {/* 右侧：帧率 + 退出按钮 */}
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-2">
           <FrameRateSelector compact />
           <button
             onClick={handleClose}
@@ -1069,6 +978,53 @@ export function DashboardView({ onClose }: DashboardViewProps) {
             {t('dashboard.exit')}
           </button>
         </div>
+      </header>
+      {/* 实例网格 */}
+      <div className="flex-1 min-h-0 overflow-auto p-3 sm:p-5 lg:p-6">
+        {instances.length === 0 ? (
+          <div className="h-full flex items-center justify-center text-text-muted">
+            <p>{t('dashboard.noInstances')}</p>
+          </div>
+        ) : (
+          <div
+            className={clsx(
+              'w-full flex',
+              align === 'left' && 'justify-start',
+              align === 'center' && 'justify-center',
+              align === 'right' && 'justify-end',
+            )}
+          >
+            <div
+              className={clsx(
+                'grid w-full gap-4',
+                instances.length === 1
+                  ? 'grid-cols-1 max-w-2xl'
+                  : instances.length === 2
+                    ? 'grid-cols-1 sm:grid-cols-2 max-w-4xl'
+                    : instances.length <= 4
+                      ? 'grid-cols-1 sm:grid-cols-2 max-w-5xl'
+                      : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4',
+              )}
+              style={
+                {
+                  transform: `scale(${zoom})`,
+                  transformOrigin:
+                    align === 'left' ? 'top left' : align === 'right' ? 'top right' : 'top center',
+                } as CSSProperties
+              }
+            >
+              {instances.map((instance) => (
+                <InstanceCard
+                  key={instance.id}
+                  instanceId={instance.id}
+                  instanceName={instance.name}
+                  isActive={instance.id === activeInstanceId}
+                  onSelect={() => handleSelectInstance(instance.id)}
+                />
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

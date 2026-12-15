@@ -5,10 +5,9 @@
 use log::{debug, error, info, warn};
 use std::collections::HashMap;
 use std::fs::OpenOptions;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::atomic::Ordering;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -20,82 +19,12 @@ use maa_framework::controller::Controller;
 use maa_framework::resource::Resource;
 use maa_framework::tasker::Tasker;
 
-use super::types::{
-    terminate_agent_child, AgentConfig, MaaState, PendingAgentState, TaskConfig,
-    AGENT_DISCONNECT_TIMEOUT_MS,
-};
+use super::agent_process::{disconnect_clients, AgentChild};
+use super::types::{AgentConfig, ControllerInfo, MaaState, StartupTasks, TaskConfig};
 use super::utils::{emit_callback_event, get_logs_dir, handle_task_callback, normalize_path};
 use regex::Regex;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
-
-const AGENT_STOP_TIMEOUT: Duration = Duration::from_secs(5);
-
-struct PendingAgent {
-    maa_state: Arc<MaaState>,
-    identifier: String,
-    state: Arc<PendingAgentState>,
-}
-
-impl PendingAgent {
-    fn register(maa_state: Arc<MaaState>, identifier: String, instance_id: String) -> Self {
-        let state = Arc::new(PendingAgentState::new(instance_id));
-        let mut pending = match maa_state.pending_agent_children.lock() {
-            Ok(pending) => pending,
-            Err(poisoned) => {
-                warn!("Pending agent children lock was poisoned; continuing registration");
-                poisoned.into_inner()
-            }
-        };
-        pending.insert(identifier.clone(), state.clone());
-        drop(pending);
-
-        Self {
-            maa_state,
-            identifier,
-            state,
-        }
-    }
-
-    fn set_child(&self, child: Child) -> Result<(), Child> {
-        if self.state.cancelled.load(Ordering::Relaxed) {
-            return Err(child);
-        }
-
-        let mut child_slot = match self.state.child.lock() {
-            Ok(child_slot) => child_slot,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        if self.state.cancelled.load(Ordering::Relaxed) {
-            return Err(child);
-        }
-        *child_slot = Some(child);
-        Ok(())
-    }
-
-    fn take_child(&self) -> Option<Child> {
-        match self.state.child.lock() {
-            Ok(mut child) => child.take(),
-            Err(poisoned) => poisoned.into_inner().take(),
-        }
-    }
-
-    fn terminate_child(&self) {
-        if let Some(child) = self.take_child() {
-            terminate_agent_child(child);
-        }
-    }
-}
-
-impl Drop for PendingAgent {
-    fn drop(&mut self) {
-        let mut pending = match self.maa_state.pending_agent_children.lock() {
-            Ok(pending) => pending,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        pending.remove(&self.identifier);
-    }
-}
 
 /// Agent 输出事件载荷
 #[derive(Clone, serde::Serialize)]
@@ -117,6 +46,8 @@ pub(crate) struct AgentOutputBatcher {
     app: tauri::AppHandle,
     instance_id: String,
     state: Mutex<AgentOutputBatchState>,
+    /// 串行化「取出批次 + 发送」，保证 flush 返回时之前入队的输出均已发出
+    emit_lock: Mutex<()>,
 }
 
 impl AgentOutputBatcher {
@@ -131,6 +62,7 @@ impl AgentOutputBatcher {
                 flush_deadline: None,
                 flush_running: false,
             }),
+            emit_lock: Mutex::new(()),
         })
     }
 
@@ -179,6 +111,7 @@ impl AgentOutputBatcher {
                 continue;
             }
 
+            let _emit_guard = self.emit_lock.lock().unwrap();
             let payload = {
                 let mut state = self.state.lock().unwrap();
                 match state.flush_deadline {
@@ -232,6 +165,98 @@ impl AgentOutputBatcher {
         let mut state = self.state.lock().unwrap();
         state.flush_running = false;
     }
+
+    /// 立即发送已排队的输出，用于进程结束时保证输出先于后续日志到达前端
+    pub(crate) fn flush(&self) {
+        let _emit_guard = self.emit_lock.lock().unwrap();
+        let payload = {
+            let mut state = self.state.lock().unwrap();
+            if state.lines.is_empty() {
+                None
+            } else {
+                let merged_line = state.lines.join("\n");
+                state.lines.clear();
+                let stream = if state.has_mixed_streams {
+                    "mixed".to_string()
+                } else {
+                    state
+                        .first_stream
+                        .take()
+                        .unwrap_or_else(|| "stdout".to_string())
+                };
+                state.has_mixed_streams = false;
+                Some((stream, merged_line))
+            }
+        };
+        if let Some((stream, merged_line)) = payload {
+            emit_agent_output(&self.app, &self.instance_id, &stream, &merged_line);
+        }
+    }
+}
+
+/// 子进程输出日志文件（延迟创建：仅在有实际输出时才打开文件）
+pub(crate) struct ChildOutputLog {
+    path: PathBuf,
+    file: Mutex<Option<std::fs::File>>,
+}
+
+impl ChildOutputLog {
+    pub(crate) fn new(file_name: &str) -> Arc<Self> {
+        Arc::new(Self {
+            path: get_logs_dir().join(file_name),
+            file: Mutex::new(None),
+        })
+    }
+
+    fn write_line(&self, stream: &str, line: &str) {
+        if let Ok(mut guard) = self.file.lock() {
+            if guard.is_none() {
+                *guard = OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&self.path)
+                    .ok();
+            }
+            if let Some(file) = guard.as_mut() {
+                let timestamp = Local::now().format("%Y-%m-%d %H:%M:%S");
+                let _ = writeln!(file, "{} [{}] {}", timestamp, stream, line);
+            }
+        }
+    }
+}
+
+/// 在单独线程中按行读取子进程输出：写入日志文件、记录日志并发送到前端日志面板。
+/// Agent 与 pretask 共用。
+pub(crate) fn spawn_child_output_reader<R: Read + Send + 'static>(
+    source: R,
+    stream: &'static str,
+    log_tag: String,
+    log_file: Arc<ChildOutputLog>,
+    batcher: Arc<AgentOutputBatcher>,
+) -> thread::JoinHandle<()> {
+    thread::spawn(move || {
+        let mut reader = BufReader::new(source);
+        let mut buffer = Vec::new();
+        loop {
+            buffer.clear();
+            match reader.read_until(b'\n', &mut buffer) {
+                Ok(0) => break,
+                Ok(_) => {
+                    let line = String::from_utf8_lossy(&buffer);
+                    let clean_line = super::log_secrets::redact(line.trim_end());
+                    let clean_line = clean_line.as_str();
+                    log_file.write_line(stream, clean_line);
+                    if stream == "stderr" {
+                        warn!(target: "agent", "[{}][{}] {}", log_tag, stream, clean_line);
+                    } else {
+                        info!(target: "agent", "[{}][{}] {}", log_tag, stream, clean_line);
+                    }
+                    batcher.enqueue(stream, clean_line);
+                }
+                Err(_) => break,
+            }
+        }
+    })
 }
 
 /// 发送 Agent 输出事件（Tauri WebView + WebSocket 浏览器客户端）
@@ -319,7 +344,11 @@ fn classify_child_exec(child_exec: &str) -> ChildExecKind {
 /// - 裸命令名（如 `python` / `node`）-> 原样返回，由系统 PATH 解析
 /// - 相对路径型 child_exec -> 先基于 cwd 拼接，再通过 `normalize_path` 规范化
 /// - 绝对路径 / 带盘符前缀路径 -> 不拼接 cwd，但会通过 `normalize_path` 规范化
-fn resolve_child_exec_path(child_exec: &str, cwd: &str) -> PathBuf {
+///
+/// 供 Agent 启动与 pretask 执行共用，确保相对入口的解析行为一致：Windows 下相对
+/// 可执行路径会相对“父进程当前目录”而非子进程 `current_dir` 解析，因此必须在拼好
+/// 绝对路径后再交给 `Command`，否则会出现“系统找不到指定的路径 (os error 3)”。
+pub(crate) fn resolve_child_exec_path(child_exec: &str, cwd: &str) -> PathBuf {
     match classify_child_exec(child_exec) {
         // 空字符串由上层提前校验；这里保守返回原值，避免误拼 cwd。
         ChildExecKind::Empty => PathBuf::from(child_exec),
@@ -351,35 +380,114 @@ fn agent_spawn_hint_tag(error: &std::io::Error) -> Option<&'static str> {
     None
 }
 
+/// Agent stdout 关闭后，判断它是不是在运行中意外退出
+fn spawn_agent_exit_watcher(
+    app: tauri::AppHandle,
+    instance_id: String,
+    agent_index: usize,
+    pid: u32,
+    stdout_reader: thread::JoinHandle<()>,
+    output_batcher: Arc<AgentOutputBatcher>,
+) {
+    thread::spawn(move || {
+        let _ = stdout_reader.join();
+        // stdout 关闭到进程退出码可读之间可能有短暂间隔
+        for _ in 0..20 {
+            match check_unexpected_agent_exit(&app, &instance_id, pid) {
+                None => return,
+                Some(None) => thread::sleep(Duration::from_millis(100)),
+                Some(Some(status)) => {
+                    error!(
+                        "[agent#{}] Agent process exited unexpectedly: {}",
+                        agent_index, status
+                    );
+                    // 先送出 Agent 最后的输出（如崩溃转储路径），再报错
+                    output_batcher.flush();
+                    let details = serde_json::json!({
+                        "agent_index": agent_index,
+                        "exit_status": status,
+                    });
+                    emit_callback_event(
+                        &app,
+                        &instance_id,
+                        "MXU.Agent.Exited".to_string(),
+                        details.to_string(),
+                    );
+                    let state = app.state::<Arc<MaaState>>();
+                    match super::maa_core::stop_task_impl(&app, &state, &instance_id) {
+                        Ok(()) => {
+                            super::utils::emit_state_changed(&app, &instance_id, "task-stopped")
+                        }
+                        Err(e) => warn!("[agent#{}] Failed to stop tasks: {}", agent_index, e),
+                    }
+                    return;
+                }
+            }
+        }
+        warn!(
+            "[agent#{}] stdout closed but process is still running",
+            agent_index
+        );
+    });
+}
+
+/// 返回 None 表示该 Agent 不在实例的 agent_children 中（已被 MXU 停止回收，或尚未登记），不报错；
+/// Some(None) 表示进程尚未退出，Some(Some(status)) 表示意外退出。
+fn check_unexpected_agent_exit(
+    app: &tauri::AppHandle,
+    instance_id: &str,
+    pid: u32,
+) -> Option<Option<String>> {
+    let state = app.state::<Arc<MaaState>>();
+    let instances = state.instances.lock().ok()?;
+    let instance = instances.get(instance_id)?;
+    let pos = instance
+        .agent_children
+        .iter()
+        .position(|child| child.id() == pid)?;
+    let status = match instance.agent_children[pos].try_wait() {
+        Ok(Some(status)) => status,
+        Ok(None) => return Some(None),
+        Err(e) => {
+            warn!("Failed to query agent process {}: {}", pid, e);
+            return None;
+        }
+    };
+    // 应用退出时主动结束的进程不属于 Agent 崩溃。
+    state.agents.lock().ok()?.ensure_open().ok()?;
+    // 卡在 Agent 调用里的任务会无限等待回包，改为立即超时才能停下来
+    if let Some(client) = instance.agent_clients.get(pos) {
+        let _ = client.set_timeout(0);
+    }
+    Some(Some(status.to_string()))
+}
+
 /// 启动单个 Agent 子进程并完成连接
 async fn start_single_agent(
     app: tauri::AppHandle,
     agent: AgentConfig,
     agent_index: usize,
     instance_id: String,
-    maa_state: Arc<MaaState>,
     cwd: String,
     tcp_compat_mode: bool,
     resource: Resource,
     controller: Controller,
     tasker: Tasker,
     pi_envs: Arc<HashMap<String, String>>,
-) -> Result<(AgentClient, PendingAgent), String> {
-    info!("[agent#{}] Starting agent: {:?}", agent_index, agent);
+) -> Result<(AgentClient, AgentChild), String> {
+    info!(
+        "[agent#{}] Starting agent: {}",
+        agent_index, agent.child_exec
+    );
 
     // 将整个启动过程移入 spawn_blocking，避免阻塞 async runtime 线程
     tauri::async_runtime::spawn_blocking(move || {
-        // 端点创建与 pending 登记必须相对退出清理原子化。退出流程会先设置
-        // agent_shutdown_requested，再等待同一把锁，因此不会漏掉半创建的客户端。
-        let lifecycle_guard = match maa_state.agent_lifecycle_lock.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        if maa_state.agent_shutdown_requested.load(Ordering::Relaxed) {
-            return Err("Application is shutting down".to_string());
-        }
-
-        let mut client = if tcp_compat_mode {
+        // 创建客户端时就会绑定 socket。创建、spawn 和登记必须与退出互斥，
+        // 但不能在等待 Agent 连接或执行 RPC 时持锁。
+        let state = app.state::<Arc<MaaState>>();
+        let mut agents = state.agents.lock().map_err(|e| e.to_string())?;
+        agents.ensure_open()?;
+        let mut client = if tcp_compat_mode && agent.identifier.is_none() {
             debug!("[agent#{}] Creating TCP agent client...", agent_index);
             AgentClient::create_tcp(0).or_else(|e| {
                 warn!(
@@ -390,7 +498,7 @@ async fn start_single_agent(
             }).map_err(|e| e.to_string())?
         } else {
             debug!("[agent#{}] Creating default agent client...", agent_index);
-            AgentClient::new(None).map_err(|e| e.to_string())?
+            AgentClient::new(agent.identifier.as_deref()).map_err(|e| e.to_string())?
         };
 
         if let Err(e) = client.bind(resource.clone()) {
@@ -402,24 +510,6 @@ async fn start_single_agent(
             .identifier()
             .ok_or_else(|| format!("Failed to get identifier for agent #{}", agent_index))?;
         info!("[agent#{}] Agent socket_id: {}", agent_index, socket_id);
-
-        // AgentClient 创建 IPC 端点后立即登记 identifier。即使退出发生在 spawn 前，
-        // 全局清理也能精确删除这个尚未转入 InstanceRuntime 的 socket。
-        let pending_agent = PendingAgent::register(
-            Arc::clone(&maa_state),
-            socket_id.clone(),
-            instance_id.clone(),
-        );
-        drop(lifecycle_guard);
-
-        if pending_agent
-            .maa_state
-            .agent_shutdown_requested
-            .load(Ordering::Relaxed)
-            || pending_agent.state.cancelled.load(Ordering::Relaxed)
-        {
-            return Err("Agent startup was interrupted by application shutdown".to_string());
-        }
 
         // 启动子进程
         let mut args = agent.child_args.clone().unwrap_or_default();
@@ -436,8 +526,8 @@ async fn start_single_agent(
         let exec_path = resolve_child_exec_path(child_exec, &cwd);
 
         info!(
-            "[agent#{}] Spawning process: {:?} {:?} in {}",
-            agent_index, exec_path, args, cwd
+            "[agent#{}] Spawning process: {:?} in {}",
+            agent_index, exec_path, cwd
         );
 
         #[cfg(windows)]
@@ -488,7 +578,7 @@ async fn start_single_agent(
             );
         }
 
-        let child = cmd.spawn().map_err(|e| {
+        let mut child = cmd.spawn().map_err(|e| {
             let mut msg = format!(
                 "Failed to spawn agent #{}: {} (path: {:?})",
                 agent_index, e, exec_path
@@ -499,114 +589,55 @@ async fn start_single_agent(
             msg
         })?;
 
-        // 退出线程和启动线程通过同一个 Option<Child> 槽位转移所有权。
-        if let Err(child) = pending_agent.set_child(child) {
-            terminate_agent_child(child);
-            return Err("Agent startup was interrupted by application shutdown".to_string());
-        }
-        let (pid, stdout, stderr) = {
-            let mut child_slot = match pending_agent.state.child.lock() {
-                Ok(child) => child,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            let child = child_slot
-                .as_mut()
-                .ok_or("Agent startup was interrupted by application shutdown")?;
-            (child.id(), child.stdout.take(), child.stderr.take())
-        };
+        let pid = child.id();
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        let child = agents.register(child, &socket_id);
+        drop(agents);
 
         // agent 日志文件路径（延迟创建：仅在有实际输出时才打开文件）
-        let log_filename = format!("mxu-agent-{}-{}.log", agent_index, pid);
-        let agent_log_path = Arc::new(get_logs_dir().join(&log_filename));
-        let log_file: Arc<Mutex<Option<std::fs::File>>> = Arc::new(Mutex::new(None));
+        let log_file = ChildOutputLog::new(&format!("mxu-agent-{}-{}.log", agent_index, pid));
         let output_batcher = AgentOutputBatcher::new(app.clone(), instance_id.clone());
 
-        // 在单独线程中读取 stdout
         if let Some(stdout) = stdout {
-            let lf = log_file.clone();
-            let lf_path = agent_log_path.clone();
-            let batcher = output_batcher.clone();
-            thread::spawn(move || {
-                let mut reader = BufReader::new(stdout);
-                let mut buffer = Vec::new();
-                loop {
-                    buffer.clear();
-                    match reader.read_until(b'\n', &mut buffer) {
-                        Ok(0) => break,
-                        Ok(_) => {
-                            let line = String::from_utf8_lossy(&buffer);
-                            let clean_line = line.trim_end();
-                            if let Ok(mut guard) = lf.lock() {
-                                if guard.is_none() {
-                                    *guard = OpenOptions::new()
-                                        .create(true)
-                                        .append(true)
-                                        .open(lf_path.as_ref())
-                                        .ok();
-                                }
-                                if let Some(file) = guard.as_mut() {
-                                    let timestamp = Local::now().format("%Y-%m-%d %H:%M:%S");
-                                    let _ = writeln!(file, "{} [stdout] {}", timestamp, clean_line);
-                                }
-                            }
-                            info!(target: "agent", "[agent#{}][stdout] {}", agent_index, clean_line);
-                            batcher.enqueue("stdout", clean_line);
-                        }
-                        Err(_) => break,
-                    }
-                }
-            });
+            let stdout_reader = spawn_child_output_reader(
+                stdout,
+                "stdout",
+                format!("agent#{}", agent_index),
+                log_file.clone(),
+                output_batcher.clone(),
+            );
+            spawn_agent_exit_watcher(
+                app.clone(),
+                instance_id.clone(),
+                agent_index,
+                pid,
+                stdout_reader,
+                output_batcher.clone(),
+            );
         }
-
-        // Stderr thread
         if let Some(stderr) = stderr {
-            let lf = log_file.clone();
-            let lf_path = agent_log_path.clone();
-            let batcher = output_batcher.clone();
-            thread::spawn(move || {
-                let mut reader = BufReader::new(stderr);
-                let mut buffer = Vec::new();
-                loop {
-                    buffer.clear();
-                    match reader.read_until(b'\n', &mut buffer) {
-                        Ok(0) => break,
-                        Ok(_) => {
-                            let line = String::from_utf8_lossy(&buffer);
-                            let clean_line = line.trim_end();
-                            if let Ok(mut guard) = lf.lock() {
-                                if guard.is_none() {
-                                    *guard = OpenOptions::new()
-                                        .create(true)
-                                        .append(true)
-                                        .open(lf_path.as_ref())
-                                        .ok();
-                                }
-                                if let Some(file) = guard.as_mut() {
-                                    let timestamp = Local::now().format("%Y-%m-%d %H:%M:%S");
-                                    let _ = writeln!(file, "{} [stderr] {}", timestamp, clean_line);
-                                }
-                            }
-                            warn!(target: "agent", "[agent#{}][stderr] {}", agent_index, clean_line);
-                            batcher.enqueue("stderr", clean_line);
-                        }
-                        Err(_) => break,
-                    }
-                }
-            });
+            spawn_child_output_reader(
+                stderr,
+                "stderr",
+                format!("agent#{}", agent_index),
+                log_file.clone(),
+                output_batcher.clone(),
+            );
         }
 
-        // 设置连接超时
-        let timeout = agent.timeout.unwrap_or(-1);
-        if let Err(e) = client.set_timeout(timeout) {
+        // Agent 连接沿用无限等待，不从 PI 读取额外的超时字段。
+        if let Err(e) = client.set_timeout(-1) {
             warn!("Failed to set timeout for agent #{}: {}", agent_index, e);
         }
 
         info!("[agent#{}] Connecting to agent...", agent_index);
 
         if let Err(e) = client.connect() {
-             error!("[agent#{}] Connection failed: {}", agent_index, e);
-             pending_agent.terminate_child();
-             return Err(e.to_string());
+            error!("[agent#{}] Connection failed: {}", agent_index, e);
+            child.terminate();
+            drop(client);
+            return Err(e.to_string());
         }
 
         info!("[agent#{}] Connected successfully!", agent_index);
@@ -614,31 +645,13 @@ async fn start_single_agent(
         // 注册 Agent sink
         if let Err(e) = client.register_sinks(resource, controller, tasker) {
             error!("[agent#{}] Failed to register sinks: {}", agent_index, e);
-            pending_agent.terminate_child();
+            child.terminate();
+            drop(client);
             return Err(e.to_string());
         }
 
-        Ok((client, pending_agent))
+        Ok((client, child))
     }).await.map_err(|e| e.to_string())?
-}
-
-fn cleanup_untracked_agents(
-    clients: Vec<AgentClient>,
-    pending_agents: Vec<PendingAgent>,
-    children: Vec<Child>,
-) {
-    for mut client in clients {
-        if client.set_timeout(AGENT_DISCONNECT_TIMEOUT_MS).is_ok() {
-            let _ = client.disconnect();
-        }
-    }
-
-    for pending_agent in pending_agents {
-        pending_agent.terminate_child();
-    }
-    for child in children {
-        terminate_agent_child(child);
-    }
 }
 
 /// 启动任务的核心实现（Tauri invoke 和 HTTP handler 共享）
@@ -652,25 +665,64 @@ pub async fn start_tasks_impl(
     tcp_compat_mode: bool,
     pi_envs: Option<HashMap<String, String>>,
     reset_state: bool,
+    controller_info: Option<ControllerInfo>,
+    startup_run: bool,
 ) -> Result<Vec<i64>, String> {
     info!("start_tasks_impl called");
 
-    if maa_state.agent_shutdown_requested.load(Ordering::Relaxed) {
-        return Err("Application is shutting down".to_string());
-    }
+    // 和手动提权串行化，按实际提交到 Tasker 的结果记录本次启动任务。
+    let startup_tasks = if startup_run {
+        let state = maa_state.startup_tasks.lock().await;
+        if *state == StartupTasks::Restarting {
+            return Err("TASKER_STOPPING".into());
+        }
+        Some(state)
+    } else {
+        None
+    };
+
+    // 上一轮的完成通知与 Agent 注销可能仍在进行；不要让旧注销晚于新注册。
+    let completion = {
+        let instances = maa_state.instances.lock().map_err(|e| e.to_string())?;
+        Arc::clone(
+            &instances
+                .get(&instance_id)
+                .ok_or("Instance not found")?
+                .run_completion,
+        )
+    };
+    let start_completion = Arc::clone(&completion);
+    let start_state = Arc::clone(maa_state);
+    let start_app = app.clone();
+    let start_instance_id = instance_id.clone();
+    let _start_permit = tauri::async_runtime::spawn_blocking(move || {
+        super::utils::acquire_task_start(
+            &start_state,
+            &start_app,
+            &start_instance_id,
+            &start_completion,
+            reset_state,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())??;
 
     info!("instance_id: {}", instance_id);
-    info!("tasks: {:?}", tasks);
-    info!("agent_configs: {:?}", agent_configs);
+    info!("task count: {}", tasks.len());
+    info!(
+        "agent count: {}",
+        agent_configs.as_ref().map_or(0, Vec::len)
+    );
     info!("cwd: {}, tcp_compat_mode: {}", cwd, tcp_compat_mode);
 
     let (resource, controller, tasker) = {
         debug!("[start_tasks] Acquiring instances lock...");
         let mut instances = maa_state.instances.lock().map_err(|e| e.to_string())?;
         debug!("[start_tasks] Instances lock acquired");
-        let instance = instances
-            .get_mut(&instance_id)
-            .ok_or("Instance not found")?;
+        let instance = instances.get_mut(&instance_id).ok_or("INSTANCE_REPLACED")?;
+        if !Arc::ptr_eq(&instance.run_completion, &completion) {
+            return Err("INSTANCE_REPLACED".to_string());
+        }
         debug!("[start_tasks] Instance found: {}", instance_id);
 
         let res = instance
@@ -707,17 +759,26 @@ pub async fn start_tasks_impl(
             let app_handle = app.clone();
             let maa_state_for_sink = Arc::clone(maa_state);
             let inst_id_for_sink = instance_id.clone();
+            let lifetime = instance.callback_lifetime.clone();
             t.add_sink(move |msg, detail| {
+                if !lifetime.is_active() {
+                    return;
+                }
                 // 先更新后端 TaskRunState（单一真相来源）
-                handle_task_callback(
+                let normalized = handle_task_callback(
                     &maa_state_for_sink,
                     &app_handle,
                     &inst_id_for_sink,
+                    &lifetime,
                     msg,
                     detail,
                 );
-                // 再转发原始回调到前端
-                emit_callback_event(&app_handle, msg, detail);
+                emit_callback_event(
+                    &app_handle,
+                    &inst_id_for_sink,
+                    msg,
+                    normalized.as_deref().unwrap_or(detail),
+                );
             })
             .map_err(|e| e.to_string())?;
             debug!("[start_tasks] Tasker sink added");
@@ -725,8 +786,21 @@ pub async fn start_tasks_impl(
             // 添加 Context Sink，用于接收 Node 级别的通知（包含 focus 消息）
             debug!("[start_tasks] Adding tasker context sink...");
             let app_handle = app.clone();
+            let inst_id_for_ctx_sink = instance_id.clone();
+            let lifetime = instance.callback_lifetime.clone();
             t.add_context_sink(move |msg, detail| {
-                emit_callback_event(&app_handle, msg, detail);
+                if !lifetime.is_active() {
+                    return;
+                }
+                // 遥测：把失败节点挂到任务 Span 下，形成失败链路
+                super::telemetry::on_node_event(&inst_id_for_ctx_sink, msg, detail);
+                super::focus::emit_context(
+                    &app_handle,
+                    &inst_id_for_ctx_sink,
+                    msg,
+                    detail,
+                    &lifetime,
+                );
             })
             .map_err(|e| e.to_string())?;
             debug!("[start_tasks] Tasker context sink added");
@@ -754,29 +828,31 @@ pub async fn start_tasks_impl(
 
     // 启动所有 Agent（如果配置了）
     debug!("[start_tasks] Checking agent configs...");
-    let pi_envs = Arc::new(pi_envs.unwrap_or_default());
     if let Some(configs) = agent_configs {
         if configs.is_empty() {
             debug!("[start_tasks] Agent configs list is empty, skipping agent setup");
         } else {
             info!("[start_tasks] Starting {} agent(s)...", configs.len());
 
+            // PI v2.11.0: 使用后端实际数据目录，不随资源目录或客户端传值变化。
+            let data_dir = super::utils::resolve_user_data_dir()?;
+            let mut pi_envs = pi_envs.unwrap_or_default();
+            pi_envs.insert(
+                "PI_USER_DATA_DIR".to_string(),
+                data_dir.to_string_lossy().to_string(),
+            );
+            let pi_envs = Arc::new(pi_envs);
+
             // 用于收集所有成功启动的 agent，失败时需要回滚清理
             let mut new_clients = Vec::new();
-            let mut pending_agents = Vec::new();
+            let mut new_children = Vec::new();
 
             for (idx, config) in configs.iter().enumerate() {
-                if maa_state.agent_shutdown_requested.load(Ordering::Relaxed) {
-                    cleanup_untracked_agents(new_clients, pending_agents, Vec::new());
-                    return Err("Application is shutting down".to_string());
-                }
-
                 let res_clone = resource.clone();
                 let ctrl_clone = controller.clone();
                 let tasker_clone = tasker.clone();
                 let app_handle = app.clone();
                 let inst_id = instance_id.clone();
-                let maa_state_clone = Arc::clone(maa_state);
                 let cwd_clone = cwd.clone();
                 let pi_envs_clone = Arc::clone(&pi_envs);
 
@@ -785,7 +861,6 @@ pub async fn start_tasks_impl(
                     config.clone(),
                     idx,
                     inst_id,
-                    maa_state_clone,
                     cwd_clone,
                     tcp_compat_mode,
                     res_clone,
@@ -795,9 +870,9 @@ pub async fn start_tasks_impl(
                 )
                 .await
                 {
-                    Ok((client, pending_agent)) => {
+                    Ok((client, child)) => {
                         new_clients.push(client);
-                        pending_agents.push(pending_agent);
+                        new_children.push(child);
                     }
                     Err(e) => {
                         error!(
@@ -806,68 +881,35 @@ pub async fn start_tasks_impl(
                         );
 
                         // 回滚：清理已启动的 agent
-                        cleanup_untracked_agents(new_clients, pending_agents, Vec::new());
+                        disconnect_clients(new_clients, &new_children);
+                        for child in &new_children {
+                            child.terminate();
+                        }
                         return Err(format!("Agent start failed: {}", e));
                     }
                 }
             }
 
-            // pending -> instance 的最终转移与 stop/exit 使用同一把生命周期锁，
-            // 防止 stop 在 tracked 与 pending 两次清理之间漏掉刚完成连接的 Agent。
-            let lifecycle_guard = match maa_state.agent_lifecycle_lock.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-
-            // 保存所有 agent 状态到 instance
-            let mut instances = match maa_state.instances.lock() {
-                Ok(instances) => instances,
-                Err(poisoned) => {
-                    warn!("MaaState instances lock was poisoned; continuing agent transfer");
-                    poisoned.into_inner()
+            // A destroyed/recreated ID must not receive the old instance's Agents.
+            let attached = {
+                let mut instances = maa_state.instances.lock().map_err(|e| e.to_string())?;
+                let agents = maa_state.agents.lock().map_err(|e| e.to_string())?;
+                agents.ensure_open()?;
+                if let Some(instance) = instances
+                    .get_mut(&instance_id)
+                    .filter(|instance| Arc::ptr_eq(&instance.run_completion, &completion))
+                {
+                    instance.agent_clients.append(&mut new_clients);
+                    instance.agent_children.append(&mut new_children);
+                    true
+                } else {
+                    false
                 }
             };
-            if maa_state.agent_shutdown_requested.load(Ordering::Relaxed) {
-                drop(instances);
-                cleanup_untracked_agents(new_clients, pending_agents, Vec::new());
-                return Err("Application is shutting down".to_string());
+            if !attached {
+                stop_agent_resources(new_clients, new_children);
+                return Err("INSTANCE_REPLACED".to_string());
             }
-
-            if !instances.contains_key(&instance_id) {
-                drop(instances);
-                cleanup_untracked_agents(new_clients, pending_agents, Vec::new());
-                return Err(format!(
-                    "Instance '{}' was removed while starting agents",
-                    instance_id
-                ));
-            }
-
-            let mut new_children = Vec::with_capacity(pending_agents.len());
-            let mut startup_interrupted = false;
-            for pending_agent in &pending_agents {
-                match pending_agent.take_child() {
-                    Some(child) => new_children.push(child),
-                    None => {
-                        startup_interrupted = true;
-                        break;
-                    }
-                }
-            }
-            if startup_interrupted {
-                drop(instances);
-                cleanup_untracked_agents(new_clients, pending_agents, new_children);
-                return Err("Agent startup was interrupted by application shutdown".to_string());
-            }
-
-            let instance = instances
-                .get_mut(&instance_id)
-                .expect("instance existence checked while holding instances lock");
-            instance.agent_clients.extend(new_clients);
-            instance.agent_children.extend(new_children);
-            // 句柄已经在 instances 锁内完成转移，现在可以从 pending 监督表移除。
-            drop(pending_agents);
-            drop(instances);
-            drop(lifecycle_guard);
 
             info!(
                 "[start_tasks] All {} agent(s) started successfully",
@@ -880,83 +922,162 @@ pub async fn start_tasks_impl(
         debug!("[start_tasks] No agent configs, skipping agent setup");
     };
 
+    // 遥测：整批运行开始（仅首批；追加批次沿用已有 Transaction）
+    // 必须在 post_task 之前，否则首个任务的开始回调会早于 Transaction 创建、丢掉它的 Span
+    if reset_state {
+        let task_names: Vec<String> = tasks
+            .iter()
+            .map(|task| task.task_name.clone().unwrap_or_else(|| task.entry.clone()))
+            .collect();
+        super::telemetry::on_run_start(&instance_id, &task_names, controller_info.as_ref());
+    }
+
     debug!("[start_tasks] Submitting {} tasks...", tasks.len());
     // (maa_task_id, selected_task_id) 配对列表，用于后续初始化 TaskRunState
     let mut task_id_pairs: Vec<(i64, Option<String>)> = Vec::new();
-    for (idx, task) in tasks.iter().enumerate() {
-        debug!("[start_tasks] Preparing task {}: entry={}", idx, task.entry);
-
-        info!(
-            "[start_tasks] Calling post_task: entry={}, override={}",
-            task.entry, task.pipeline_override
+    // 持锁提交，确保任务开始回调不会早于遥测元数据登记
+    let mut telemetry_posting = super::telemetry::begin_posting(&instance_id);
+    let task_ids_ret;
+    let completion_to_schedule;
+    let idle_observer;
+    {
+        // 初始化/追加后端 TaskRunState（单一真相来源）并缓存 task_ids
+        debug!(
+            "[start_tasks] Updating TaskRunState (reset_state={})...",
+            reset_state
         );
-        match tasker.post_task(&task.entry, &task.pipeline_override) {
-            Ok(job) => {
-                info!("[start_tasks] post_task returned task_id: {}", job.id);
-                task_id_pairs.push((job.id, task.selected_task_id.clone()));
-                debug!(
-                    "[start_tasks] Task {} submitted successfully, task_id: {}",
-                    idx, job.id
+        let mut instances = maa_state.instances.lock().map_err(|e| e.to_string())?;
+        let instance = instances.get_mut(&instance_id).ok_or("INSTANCE_REPLACED")?;
+        if !Arc::ptr_eq(&instance.run_completion, &completion) {
+            return Err("INSTANCE_REPLACED".to_string());
+        }
+        // Stop may arrive while Agent registration is awaiting a child process,
+        // even when the previous tasks have already become idle.
+        if instance.stop_in_progress || completion.submission_cancelled() {
+            return Err("TASKER_STOPPING".to_string());
+        }
+        // The old queue can lose its final callback while this append awaits
+        // Agent registration. Do not resurrect it by posting into an idle Tasker.
+        if instance.has_abandoned_queue() {
+            completion.cancel_submission();
+            let finishing = instance.begin_stop();
+            drop(instances);
+            drop(telemetry_posting);
+            if let Some((tasker, finishing)) = finishing {
+                super::utils::schedule_run_completion(
+                    maa_state,
+                    &app,
+                    &instance_id,
+                    tasker,
+                    finishing,
                 );
             }
-            Err(_e) => {
-                warn!("[start_tasks] Failed to post task: {}", task.entry);
-            }
+            return Err("TASKER_STOPPING".into());
         }
-    }
-
-    let task_ids: Vec<i64> = task_id_pairs.iter().map(|(id, _)| *id).collect();
-    debug!(
-        "[start_tasks] All tasks submitted, total: {} task_ids",
-        task_ids.len()
-    );
-
-    // 初始化/追加后端 TaskRunState（单一真相来源）并缓存 task_ids
-    debug!(
-        "[start_tasks] Updating TaskRunState (reset_state={})...",
-        reset_state
-    );
-    {
-        let mut instances = maa_state.instances.lock().map_err(|e| e.to_string())?;
-        if let Some(instance) = instances.get_mut(&instance_id) {
-            if reset_state {
-                // 首批：重置任务运行状态
-                instance.task_ids = task_ids.clone();
-                let state = &mut instance.task_run_state;
-                state.statuses.clear();
-                state.mappings.clear();
-                state.pending_task_ids = task_ids.clone();
-                state.current_task_index = 0;
-            } else {
-                // 追加批次（分段运行）：保留已完成状态，仅追加新任务
-                instance.task_ids.extend(task_ids.iter().copied());
-                let state = &mut instance.task_run_state;
-                state.pending_task_ids.extend(task_ids.iter().copied());
-            }
-
+        let agents = maa_state.agents.lock().map_err(|e| e.to_string())?;
+        agents.ensure_open()?;
+        if reset_state {
+            // 首批：重置任务运行状态
+            instance.task_ids.clear();
+            instance.task_results.clear();
             let state = &mut instance.task_run_state;
-            state.overall_status = Some("Running".to_string());
+            state.statuses.clear();
+            state.mappings.clear();
+            state.pending_task_ids.clear();
+            state.current_task_index = 0;
+        }
+        for (idx, task) in tasks.iter().enumerate() {
+            debug!("[start_tasks] Preparing task {}: entry={}", idx, task.entry);
 
-            // 建立 maaTaskId -> selectedTaskId 映射，并将有映射的任务初始化为 "pending"
-            for (maa_task_id, selected_task_id) in &task_id_pairs {
-                if let Some(sel_id) = selected_task_id {
-                    state.mappings.insert(*maa_task_id, sel_id.clone());
-                    state.statuses.insert(sel_id.clone(), "pending".to_string());
+            info!(
+                "[start_tasks] Calling post_task: entry={}, override_len={}",
+                task.entry,
+                task.pipeline_override.len()
+            );
+            match super::maa_core::post_task_id(&tasker, &task.entry, &task.pipeline_override) {
+                Ok(task_id) => {
+                    info!("[start_tasks] post_task returned task_id: {}", task_id);
+                    task_id_pairs.push((task_id, task.selected_task_id.clone()));
+                    // 立即登记，保证回调不会先于状态
+                    let state = &mut instance.task_run_state;
+                    state.pending_task_ids.push(task_id);
+                    if let Some(sel_id) = &task.selected_task_id {
+                        state.mappings.insert(task_id, sel_id.clone());
+                        state.statuses.insert(sel_id.clone(), "pending".to_string());
+                    }
+                    if let Some(posting) = telemetry_posting.as_mut() {
+                        posting.register(
+                            task_id,
+                            super::telemetry::TaskMeta {
+                                // 缺少 interface 任务名时退回 entry，保证 Span 有可读的名字
+                                name: task.task_name.clone().unwrap_or_else(|| task.entry.clone()),
+                                options: task.options.clone().unwrap_or_default(),
+                            },
+                        );
+                    }
+                    debug!(
+                        "[start_tasks] Task {} submitted successfully, task_id: {}",
+                        idx, task_id
+                    );
+                }
+                Err(error) => {
+                    warn!(
+                        "[start_tasks] Failed to post task {}: {}",
+                        task.entry, error
+                    );
+                    instance.submission_failed = true;
+                    if let Some(selected_id) = &task.selected_task_id {
+                        instance
+                            .task_run_state
+                            .statuses
+                            .insert(selected_id.clone(), "failed".to_string());
+                    }
                 }
             }
         }
+        drop(agents);
+        let task_ids: Vec<i64> = task_id_pairs.iter().map(|(id, _)| *id).collect();
+        task_ids_ret = task_ids.clone();
+        debug!(
+            "[start_tasks] All tasks submitted, total: {} task_ids",
+            task_ids.len()
+        );
+        let state = &mut instance.task_run_state;
+        state.overall_status = Some("Running".to_string());
+        if reset_state {
+            instance.task_ids = task_ids;
+        } else {
+            instance.task_ids.extend(task_ids);
+        }
+        completion_to_schedule = instance
+            .queue_result()
+            .and_then(|succeeded| instance.begin_completion(succeeded));
+        idle_observer = completion.begin_idle_observer();
+        debug!("[start_tasks] TaskRunState updated");
     }
-    debug!("[start_tasks] TaskRunState updated");
-
-    info!(
-        "[start_tasks] start_tasks_impl completed successfully, returning {} task_ids",
-        task_ids.len()
-    );
+    // 提交完成，释放遥测状态锁（后续有 await，不能继续持有）
+    drop(telemetry_posting);
+    if let Some(mut state) = startup_tasks {
+        if !task_ids_ret.is_empty() {
+            *state = StartupTasks::Started;
+        }
+    }
 
     // 通知所有客户端：任务已启动，需刷新运行时状态
     super::utils::emit_state_changed(&app, &instance_id, "task-started");
+    if let Some((tasker, completion)) = completion_to_schedule {
+        super::utils::schedule_run_completion(maa_state, &app, &instance_id, tasker, completion);
+    }
+    if let Some(generation) = idle_observer {
+        super::utils::schedule_idle_observer(maa_state, &app, &instance_id, completion, generation);
+    }
 
-    Ok(task_ids)
+    info!(
+        "[start_tasks] start_tasks_impl completed successfully, returning {} task_ids",
+        task_ids_ret.len()
+    );
+
+    Ok(task_ids_ret)
 }
 
 /// 启动任务（支持多个 Agent）— Tauri invoke 入口，委托给 start_tasks_impl
@@ -971,6 +1092,8 @@ pub async fn maa_start_tasks(
     tcp_compat_mode: bool,
     pi_envs: Option<HashMap<String, String>>,
     reset_state: Option<bool>,
+    controller_info: Option<ControllerInfo>,
+    startup_run: Option<bool>,
 ) -> Result<Vec<i64>, String> {
     start_tasks_impl(
         app,
@@ -982,107 +1105,99 @@ pub async fn maa_start_tasks(
         tcp_compat_mode,
         pi_envs,
         reset_state.unwrap_or(true),
+        controller_info,
+        startup_run.unwrap_or(false),
     )
     .await
 }
 
-fn stop_agent_blocking(maa_state: &Arc<MaaState>, instance_id: &str) -> Result<(), String> {
+/// 停止所有 Agent 的核心实现（Tauri invoke 和 HTTP handler 共享）
+pub async fn stop_agent_impl(maa_state: Arc<MaaState>, instance_id: String) -> Result<(), String> {
     info!("stop_agent_impl called for instance: {}", instance_id);
 
-    let _lifecycle_guard = maa_state
-        .agent_lifecycle_lock
-        .lock()
-        .map_err(|e| e.to_string())?;
-
-    let (clients, children) = {
-        let mut instances = maa_state.instances.lock().map_err(|e| e.to_string())?;
-        let instance = instances.get_mut(instance_id).ok_or("Instance not found")?;
-
+    let (completion, generation) = {
+        let instances = maa_state.instances.lock().map_err(|e| e.to_string())?;
+        let instance = instances.get(&instance_id).ok_or("INSTANCE_REPLACED")?;
         (
-            std::mem::take(&mut instance.agent_clients),
-            std::mem::take(&mut instance.agent_children),
+            Arc::clone(&instance.run_completion),
+            instance.run_completion.generation(),
         )
     };
+    // 先记录请求所属的轮次，再移出事件循环等待启动许可和子进程回收。
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(_stop_permit) = completion.acquire_generation(generation) else {
+            return Ok(()); // The observed run already finished; leave newer Agents alone.
+        };
 
-    // 同一实例仍在 connect 的 Agent 也属于本次 stop；取消后它们无法再写回实例。
-    maa_state.cleanup_pending_agents(Some(instance_id));
+        let (clients, children) = {
+            let mut instances = maa_state.instances.lock().map_err(|e| e.to_string())?;
+            let instance = instances.get_mut(&instance_id).ok_or("INSTANCE_REPLACED")?;
+            if !Arc::ptr_eq(&instance.run_completion, &completion) {
+                return Err("INSTANCE_REPLACED".to_string());
+            }
 
+            (
+                std::mem::take(&mut instance.agent_clients),
+                std::mem::take(&mut instance.agent_children),
+            )
+        };
+
+        stop_agent_resources(clients, children);
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 清理已从实例取走的本轮 Agent，避免后台清理误取下一轮的 Agent。
+pub(super) fn stop_agent_resources(clients: Vec<AgentClient>, children: Vec<AgentChild>) {
     if clients.is_empty() && children.is_empty() {
         debug!("[stop_agent] No agents to stop");
-        return Ok(());
+        return;
     }
 
     info!(
-        "[stop_agent] Disconnecting {} agent client(s) and stopping {} child process(es)...",
+        "[stop_agent] Stopping {} agent client(s) and {} child process(es)...",
         clients.len(),
         children.len()
     );
 
-    // 必须在返回前销毁 AgentClient。临时收紧 timeout，避免失联 Agent 无限阻塞 stop。
-    for mut client in clients {
-        if let Err(e) = client.set_timeout(AGENT_DISCONNECT_TIMEOUT_MS) {
-            warn!("Failed to set agent disconnect timeout: {}", e);
-            continue;
-        }
-        if let Err(e) = client.disconnect() {
-            warn!("Failed to disconnect agent client: {}", e);
-        }
-    }
-
-    // 所有子进程共享一个总 deadline，避免多个失联 Agent 产生 N * timeout 的等待。
-    let deadline = Instant::now() + AGENT_STOP_TIMEOUT;
-    for (i, mut child) in children.into_iter().enumerate() {
-        debug!("Waiting for agent process #{} to exit...", i);
-        let mut exited = false;
-
-        loop {
-            match child.try_wait() {
+    // 在 disconnect 前启动看门狗，避免 Agent 收尾卡死时永远阻塞完成通知。
+    let reaper_children = children.clone();
+    let reaper = thread::spawn(move || {
+        let mut children: Vec<_> = reaper_children.into_iter().enumerate().collect();
+        // One deadline for the whole batch, below the frontend's 8s stop budget.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !children.is_empty() && Instant::now() < deadline {
+            children.retain_mut(|(i, child)| match child.try_wait() {
                 Ok(Some(_)) => {
-                    exited = true;
-                    break;
+                    info!("Background: Agent #{} child process exited", i);
+                    false
                 }
-                Ok(None) => {}
-                Err(e) => {
-                    error!("Error waiting for agent #{}: {}", i, e);
-                    break;
+                Ok(None) => true,
+                Err(error) => {
+                    warn!("Error waiting for agent #{}: {}", i, error);
+                    child.terminate();
+                    false
                 }
-            }
-
-            let now = Instant::now();
-            if now >= deadline {
-                break;
-            }
-            thread::sleep((deadline - now).min(Duration::from_millis(100)));
-        }
-
-        if exited {
-            info!("Agent #{} child process exited", i);
-            continue;
-        }
-
-        warn!("Agent process #{} did not exit in time, killing it...", i);
-        match child.kill() {
-            Ok(()) => {
-                let _ = child.wait();
-            }
-            Err(e) => {
-                // kill 失败时不再无界 wait；退出兜底也不会因此永久阻塞。
-                error!("Failed to kill agent process #{}: {}", i, e);
+            });
+            if !children.is_empty() {
+                thread::sleep(Duration::from_millis(100));
             }
         }
+        for (i, child) in children {
+            warn!("Agent process #{} did not exit in time, killing it...", i);
+            child.terminate();
+        }
+    });
+
+    // 同步断开所有 client：确保 custom 反注册在返回前完成，
+    // 避免旧 agent 的反注册晚于新 agent 的注册，误删新 agent 的同名 custom 条目。
+    disconnect_clients(clients, &children);
+    // -q 会在完成通知后退出；先回收本轮子进程，避免退出时丢下后台看门狗。
+    if reaper.join().is_err() {
+        warn!("Agent child reaper panicked");
     }
-
-    Ok(())
-}
-
-/// 停止所有 Agent 的核心实现（Tauri invoke 和 HTTP handler 共享）。
-pub async fn stop_agent_impl(
-    maa_state: Arc<MaaState>,
-    instance_id: String,
-) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || stop_agent_blocking(&maa_state, &instance_id))
-        .await
-        .map_err(|e| format!("Agent cleanup worker failed: {}", e))?
 }
 
 /// 停止所有 Agent 并断开连接 — Tauri invoke 入口，委托给 stop_agent_impl
@@ -1091,6 +1206,5 @@ pub async fn maa_stop_agent(
     state: State<'_, Arc<MaaState>>,
     instance_id: String,
 ) -> Result<(), String> {
-    let maa_state = state.inner().clone();
-    stop_agent_impl(maa_state, instance_id).await
+    stop_agent_impl(Arc::clone(state.inner()), instance_id).await
 }

@@ -179,7 +179,7 @@ export function VCRedistModal({ show, onClose }: VCRedistModalProps) {
       onClick={canClose ? onClose : undefined}
     >
       <div
-        className="w-full max-w-md mx-4 bg-bg-secondary rounded-xl shadow-2xl border border-border overflow-hidden animate-in zoom-in-95 duration-200"
+        className="mxu-overlay-surface w-full max-w-md mx-4 bg-bg-secondary rounded-xl shadow-2xl border border-border overflow-hidden animate-in zoom-in-95 duration-200"
         onClick={(e) => e.stopPropagation()}
       >
         {/* 标题栏 */}
@@ -306,7 +306,7 @@ export function VCRedistModal({ show, onClose }: VCRedistModalProps) {
                   hasStarted.current = false;
                   runAutoProcess();
                 }}
-                className="px-4 py-2 text-sm bg-accent text-white hover:bg-accent-hover rounded-lg transition-colors"
+                className="px-4 py-2 text-sm accent-action rounded-lg transition-colors"
               >
                 {t('vcredist.retry', '重试')}
               </button>
@@ -317,7 +317,7 @@ export function VCRedistModal({ show, onClose }: VCRedistModalProps) {
           {(status === 'success' || status === 'failed') && (
             <button
               onClick={onClose}
-              className="px-4 py-2 text-sm bg-accent text-white hover:bg-accent-hover rounded-lg transition-colors"
+              className="px-4 py-2 text-sm accent-action rounded-lg transition-colors"
             >
               {t('common.confirm', '确定')}
             </button>

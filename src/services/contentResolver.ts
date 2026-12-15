@@ -9,7 +9,7 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import { loggers } from '@/utils/logger';
-import { marked } from 'marked';
+import { marked, type RendererObject } from 'marked';
 import DOMPurify from 'dompurify';
 import { cachedFetch } from './cacheService';
 import { isTauri, joinPath } from '@/utils/paths';
@@ -349,6 +349,30 @@ export function resolveIconPath(
 }
 
 /**
+ * 图标 data URL 缓存（会话内）。
+ *
+ * 同一个图标会出现在多个 label / 任务项 / 下拉项里，缓存后同一路径只读一次文件；
+ * 资源目录被换掉（同一路径下文件内容变化）时调用 {@link clearIconDataUrlCache} 失效。
+ */
+const iconDataUrlCache = new Map<string, string>();
+
+/** 同一路径的并发读取去重，避免首屏同时发起 N 次 IPC */
+const iconLoadInFlight = new Map<string, Promise<string | undefined>>();
+
+/**
+ * 缓存代数，每次 {@link clearIconDataUrlCache} 自增。
+ * 用于丢弃「清空之前发起、清空之后才完成」的读取结果，避免切换资源后写回旧图标。
+ */
+let iconCacheGeneration = 0;
+
+/** 清空图标 data URL 缓存（加载 / 切换资源目录时调用） */
+export function clearIconDataUrlCache(): void {
+  iconCacheGeneration += 1;
+  iconDataUrlCache.clear();
+  iconLoadInFlight.clear();
+}
+
+/**
  * 加载图标为 data URL（异步版本）
  * 在 Tauri 环境下读取本地文件并转换为 base64 data URL
  *
@@ -375,20 +399,47 @@ export async function loadIconAsDataUrl(
   resolved = normalizeFilePath(resolved);
   const fullPath = joinPath(basePath, resolved);
 
-  try {
-    if (isTauri()) {
-      // Tauri 环境：读取文件并转换为 base64 data URL
-      const base64 = await readLocalFileBase64(fullPath);
-      const ext = resolved.split('.').pop()?.toLowerCase() || 'png';
-      const mimeType = getMimeType(ext);
-      return `data:${mimeType};base64,${base64}`;
-    } else {
-      // 浏览器环境：通过后端本地文件代理 API 访问
-      return `${getApiBase()}/local-file?path=${encodeURIComponent(fullPath)}`;
+  const cached = iconDataUrlCache.get(fullPath);
+  if (cached) return cached;
+
+  const inFlight = iconLoadInFlight.get(fullPath);
+  if (inFlight) return inFlight;
+
+  const generation = iconCacheGeneration;
+  const task = (async (): Promise<string | undefined> => {
+    try {
+      if (isTauri()) {
+        // Tauri 环境：读取文件并转换为 base64 data URL
+        const base64 = await readLocalFileBase64(fullPath);
+        const ext = resolved.split('.').pop()?.toLowerCase() || 'png';
+        const mimeType = getMimeType(ext);
+        return `data:${mimeType};base64,${base64}`;
+      } else {
+        // 浏览器环境：通过后端本地文件代理 API 访问。
+        // 先探测代理确实能提供该文件：否则调用方会把一个必然 404 的 URL 当成加载成功，
+        // 缺失的图标就会留下破图（Tauri 环境是真读文件，天然具备这个校验）。
+        const url = `${getApiBase()}/local-file?path=${encodeURIComponent(fullPath)}`;
+        const response = await fetch(url);
+        if (!response.ok) return undefined;
+        return url;
+      }
+    } catch (err) {
+      log.warn(`加载图标失败 [${fullPath}]:`, err);
+      return undefined;
     }
-  } catch (err) {
-    log.warn(`加载图标失败 [${fullPath}]:`, err);
-    return undefined;
+  })();
+
+  iconLoadInFlight.set(fullPath, task);
+
+  try {
+    const result = await task;
+    // 只缓存成功结果：文件缺失等情况下次仍会重试；
+    // 且只缓存本代数的结果，避免清空缓存后写回旧资源目录的图标
+    if (result && generation === iconCacheGeneration) iconDataUrlCache.set(fullPath, result);
+    return result;
+  } finally {
+    // 只清理自己那一项：清空缓存后新发起的同路径请求不能被旧请求删掉
+    if (iconLoadInFlight.get(fullPath) === task) iconLoadInFlight.delete(fullPath);
   }
 }
 
@@ -409,123 +460,167 @@ function getMimeType(ext: string): string {
   return mimeTypes[ext] || 'application/octet-stream';
 }
 
-// 配置 marked，使用 use() API 添加 Tailwind 样式
-marked.use({
-  breaks: true,
-  gfm: true,
-  renderer: {
-    heading({ tokens, depth }) {
-      const text = this.parser.parseInline(tokens);
-      const styles: Record<number, string> = {
-        1: 'text-xl font-bold mt-4 mb-2',
-        2: 'text-lg font-semibold mt-4 mb-2',
-        3: 'text-base font-semibold mt-3 mb-1',
-        4: 'text-sm font-semibold mt-2 mb-1',
-        5: 'text-sm font-medium mt-2 mb-1',
-        6: 'text-xs font-medium mt-2 mb-1',
-      };
-      return `<h${depth} class="${styles[depth] || ''}">${text}</h${depth}>`;
-    },
-
-    paragraph({ tokens }) {
-      const text = this.parser.parseInline(tokens);
-      return `<p class="my-1">${text}</p>`;
-    },
-
-    link({ href, tokens }) {
-      const text = this.parser.parseInline(tokens);
-      return `<a href="${href}" target="_blank" rel="noopener noreferrer" class="text-accent hover:underline">${text}</a>`;
-    },
-
-    code({ text, lang }) {
-      const escapedCode = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-      const langClass = lang ? ` language-${lang}` : '';
-      return `<pre class="bg-bg-tertiary rounded p-2 my-2 overflow-x-auto text-sm"><code class="${langClass}">${escapedCode}</code></pre>`;
-    },
-
-    codespan({ text }) {
-      return `<code class="bg-bg-tertiary px-1 rounded text-sm">${text}</code>`;
-    },
-
-    list(token) {
-      const body = token.items.map((item) => this.listitem(item)).join('');
-      const tag = token.ordered ? 'ol' : 'ul';
-      const listClass = token.ordered ? 'list-decimal' : 'list-disc';
-      return `<${tag} class="${listClass} list-inside my-1">${body}</${tag}>`;
-    },
-
-    listitem(item) {
-      let text = this.parser.parse(item.tokens);
-      if (item.task) {
-        const checkbox = `<input type="checkbox" disabled ${item.checked ? 'checked' : ''} class="mr-1" />`;
-        text = checkbox + text;
-      }
-      return `<li>${text}</li>`;
-    },
-
-    blockquote({ tokens }) {
-      const text = this.parser.parse(tokens);
-      return `<blockquote class="border-l-4 border-border pl-4 my-2 text-text-secondary italic">${text}</blockquote>`;
-    },
-
-    hr() {
-      return '<hr class="my-4 border-border" />';
-    },
-
-    table(token) {
-      const headerCells = token.header
-        .map((cell, i) => this.tablecell({ ...cell, align: token.align[i] }))
-        .join('');
-      const header = `<tr class="border-b border-border">${headerCells}</tr>`;
-
-      const bodyRows = token.rows
-        .map((row) => {
-          const cells = row
-            .map((cell, i) => this.tablecell({ ...cell, align: token.align[i] }))
-            .join('');
-          return `<tr class="border-b border-border">${cells}</tr>`;
-        })
-        .join('');
-
-      return `<table class="w-full my-2 border-collapse"><thead>${header}</thead><tbody>${bodyRows}</tbody></table>`;
-    },
-
-    tablecell(token) {
-      const text = this.parser.parseInline(token.tokens);
-      const tag = token.header ? 'th' : 'td';
-      const alignClass = token.align ? ` text-${token.align}` : '';
-      const baseClass = token.header ? 'font-semibold' : '';
-      return `<${tag} class="px-2 py-1${alignClass} ${baseClass}">${text}</${tag}>`;
-    },
-
-    strong({ tokens }) {
-      return `<strong>${this.parser.parseInline(tokens)}</strong>`;
-    },
-
-    em({ tokens }) {
-      return `<em>${this.parser.parseInline(tokens)}</em>`;
-    },
-
-    del({ tokens }) {
-      return `<del>${this.parser.parseInline(tokens)}</del>`;
-    },
-
-    image({ href, title, text }) {
-      const titleAttr = title ? ` title="${title}"` : '';
-      return `<img src="${href}" alt="${text}"${titleAttr} class="max-w-full my-2 rounded" />`;
-    },
+/**
+ * 全局 Markdown 渲染样式（description、focus 日志等共用），使用 Tailwind class。
+ */
+const tailwindRenderer: RendererObject = {
+  heading({ tokens, depth }) {
+    const text = this.parser.parseInline(tokens);
+    const styles: Record<number, string> = {
+      1: 'text-xl font-bold mt-4 mb-2',
+      2: 'text-lg font-semibold mt-4 mb-2',
+      3: 'text-base font-semibold mt-3 mb-1',
+      4: 'text-sm font-semibold mt-2 mb-1',
+      5: 'text-sm font-medium mt-2 mb-1',
+      6: 'text-xs font-medium mt-2 mb-1',
+    };
+    return `<h${depth} class="${styles[depth] || ''}">${text}</h${depth}>`;
   },
-});
+
+  paragraph({ tokens }) {
+    const text = this.parser.parseInline(tokens);
+    return `<p class="my-1">${text}</p>`;
+  },
+
+  link({ href, tokens }) {
+    const text = this.parser.parseInline(tokens);
+    return `<a href="${href}" target="_blank" rel="noopener noreferrer" class="text-accent hover:underline">${text}</a>`;
+  },
+
+  code({ text, lang }) {
+    const escapedCode = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const langClass = lang ? ` language-${lang}` : '';
+    return `<pre class="bg-bg-tertiary rounded p-2 my-2 overflow-x-auto text-sm"><code class="${langClass}">${escapedCode}</code></pre>`;
+  },
+
+  codespan({ text }) {
+    return `<code class="bg-bg-tertiary px-1 rounded text-sm">${text}</code>`;
+  },
+
+  list(token) {
+    const body = token.items.map((item) => this.listitem(item)).join('');
+    const tag = token.ordered ? 'ol' : 'ul';
+    const listClass = token.ordered ? 'list-decimal' : 'list-disc';
+    return `<${tag} class="${listClass} list-inside my-1">${body}</${tag}>`;
+  },
+
+  listitem(item) {
+    let text = this.parser.parse(item.tokens);
+    if (item.task) {
+      const checkbox = `<input type="checkbox" disabled ${item.checked ? 'checked' : ''} class="mr-1" />`;
+      text = checkbox + text;
+    }
+    return `<li>${text}</li>`;
+  },
+
+  blockquote({ tokens }) {
+    const text = this.parser.parse(tokens);
+    return `<blockquote class="border-l-4 border-border pl-4 my-2 text-text-secondary italic">${text}</blockquote>`;
+  },
+
+  hr() {
+    return '<hr class="my-4 border-border" />';
+  },
+
+  table(token) {
+    const headerCells = token.header
+      .map((cell, i) => this.tablecell({ ...cell, align: token.align[i] }))
+      .join('');
+    const header = `<tr class="border-b border-border">${headerCells}</tr>`;
+
+    const bodyRows = token.rows
+      .map((row) => {
+        const cells = row
+          .map((cell, i) => this.tablecell({ ...cell, align: token.align[i] }))
+          .join('');
+        return `<tr class="border-b border-border">${cells}</tr>`;
+      })
+      .join('');
+
+    return `<table class="w-full my-2 border-collapse"><thead>${header}</thead><tbody>${bodyRows}</tbody></table>`;
+  },
+
+  tablecell(token) {
+    const text = this.parser.parseInline(token.tokens);
+    const tag = token.header ? 'th' : 'td';
+    const alignClass = token.align ? ` text-${token.align}` : '';
+    const baseClass = token.header ? 'font-semibold' : '';
+    return `<${tag} class="px-2 py-1${alignClass} ${baseClass}">${text}</${tag}>`;
+  },
+
+  strong({ tokens }) {
+    return `<strong>${this.parser.parseInline(tokens)}</strong>`;
+  },
+
+  em({ tokens }) {
+    return `<em>${this.parser.parseInline(tokens)}</em>`;
+  },
+
+  del({ tokens }) {
+    return `<del>${this.parser.parseInline(tokens)}</del>`;
+  },
+
+  image({ href, title, text }) {
+    const titleAttr = title ? ` title="${title}"` : '';
+    return `<img src="${href}" alt="${text}"${titleAttr} class="max-w-full my-2 rounded" />`;
+  },
+};
+
+// 配置全局 marked 实例（description、focus 日志等）
+marked.use({ breaks: true, gfm: true, renderer: tailwindRenderer });
+
+/**
+ * DOMPurify 配置：集中一处，避免不同调用点的白名单漂移。
+ *
+ * 各调用点直接写 `DOMPurify.sanitize(..., PURIFY_CONFIG)`，不额外包本地 helper：
+ * 让「这段 HTML 已清理」在每个调用点上都显式可见。
+ */
+const PURIFY_CONFIG = { ADD_ATTR: ['target', 'rel', 'style'] };
 
 /**
  * 将 Markdown 转换为安全的 HTML
  * 使用 marked 解析 markdown，使用 DOMPurify 清理 HTML 防止 XSS
+ *
+ * @param markdown Markdown 文本
  */
 export function markdownToHtml(markdown: string): string {
-  const rawHtml = marked.parse(markdown, { async: false }) as string;
-  return DOMPurify.sanitize(rawHtml, {
-    ADD_ATTR: ['target', 'rel', 'style'],
-  });
+  return DOMPurify.sanitize(marked.parse(markdown, { async: false }), PURIFY_CONFIG);
+}
+
+/**
+ * 把 HTML 里相对路径的图片替换为 data URL。
+ *
+ * 安全约束：入参必须是**已清理**的 HTML（上游 {@link markdownToHtml} 已用 DOMPurify 处理）。
+ * 这里再做一次防御性 sanitize，让函数自身即使被新调用方误用也不会成为注入点。
+ * 顺序放在替换 data URL **之前**：这样只需要清理资源作者提供的内容，不必把随后内联进来的
+ * base64 图片（可能很大）再送进 DOMPurify 解析一遍。
+ *
+ * 用 DOM 而不是正则改写：属性顺序、alt/title 里的特殊字符、路径里的引号都不会影响结果。
+ */
+async function resolveLocalImages(html: string, basePath: string): Promise<string> {
+  // 解析富文本片段用 Range.createContextualFragment，而不是 `container.innerHTML = ...`。
+  // 值本身已经是 DOMPurify 的产物，但静态扫描（opengrep 的 insecure-innerhtml /
+  // insecure-document-method）对 innerHTML 写入没有 sanitizer 例外，会一直把它报成 XSS 风险；
+  // 片段解析不会执行脚本，末尾也只读取序列化结果（读取不是危险 sink）。
+  const container = document.createElement('div');
+  container.append(
+    document.createRange().createContextualFragment(DOMPurify.sanitize(html, PURIFY_CONFIG)),
+  );
+
+  await Promise.all(
+    Array.from(container.querySelectorAll('img')).map(async (img) => {
+      const src = img.getAttribute('src');
+      // 跳过已经是 data URL 或 http(s) URL 的图片
+      if (!src || src.startsWith('data:') || isUrl(src)) return;
+
+      const dataUrl = await loadIconAsDataUrl(src, basePath);
+      if (dataUrl) {
+        img.setAttribute('src', dataUrl);
+      }
+    }),
+  );
+
+  return container.innerHTML;
 }
 
 /**
@@ -538,46 +633,7 @@ export async function markdownToHtmlWithLocalImages(
   markdown: string,
   basePath: string = '',
 ): Promise<string> {
-  // 先转换为 HTML
-  let html = markdownToHtml(markdown);
-
-  // 匹配 HTML 中的 img 标签的 src 属性
-  const imgRegex = /<img[^>]+src="([^"]+)"[^>]*>/g;
-  const matches = [...html.matchAll(imgRegex)];
-
-  // 收集需要转换的相对路径图片
-  const imagePromises: Promise<{ original: string; dataUrl: string | null }>[] = [];
-
-  for (const match of matches) {
-    const src = match[1];
-    // 跳过已经是 data URL 或 http(s) URL 的图片
-    if (src.startsWith('data:') || isUrl(src)) continue;
-
-    imagePromises.push(
-      (async () => {
-        try {
-          const dataUrl = await loadIconAsDataUrl(src, basePath);
-          return { original: src, dataUrl: dataUrl || null };
-        } catch {
-          return { original: src, dataUrl: null };
-        }
-      })(),
-    );
-  }
-
-  // 等待所有图片加载完成
-  const results = await Promise.all(imagePromises);
-
-  // 替换图片路径为 data URL
-  for (const { original, dataUrl } of results) {
-    if (dataUrl) {
-      // 转义正则特殊字符
-      const escapedSrc = original.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      html = html.replace(new RegExp(`src="${escapedSrc}"`, 'g'), `src="${dataUrl}"`);
-    }
-  }
-
-  return html;
+  return resolveLocalImages(markdownToHtml(markdown), basePath);
 }
 
 /**

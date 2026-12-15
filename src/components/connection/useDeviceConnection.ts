@@ -1,16 +1,22 @@
+import { getControllerDisplayOptions } from '@/utils/controllerDisplay';
 import { useState, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { maaService } from '@/services/maaService';
+import { maaService, controllerErrorMessage } from '@/services/maaService';
 import { useAppStore } from '@/stores/appStore';
 import type { AdbDevice, Win32Window, ControllerConfig } from '@/types/maa';
-import { parseWin32ScreencapMethod, parseWin32InputMethod } from '@/types/maa';
 import type { ControllerItem } from '@/types/interface';
+import {
+  buildDesktopWindowControllerConfig,
+  getDesktopWindowFilters,
+  isDesktopWindowControllerType,
+} from '@/utils/controller';
+import { buildPlayCoverControllerConfig } from '@/utils/playCoverController';
 import { startGlobalCallbackListener, waitForCtrlResult } from './callbackCache';
 
 interface UseDeviceConnectionProps {
   instanceId: string;
   currentController: ControllerItem | undefined;
-  controllerType: string | undefined;
+  controllerType: ControllerItem['type'] | undefined;
 }
 
 export function useDeviceConnection({
@@ -22,10 +28,8 @@ export function useDeviceConnection({
   const {
     cachedAdbDevices,
     cachedWin32Windows,
-    cachedWlrootsSockets,
     setCachedAdbDevices,
     setCachedWin32Windows,
-    setCachedWlrootsSockets,
     setInstanceConnectionStatus,
     setInstanceResourceLoaded,
     setInstanceSavedDevice,
@@ -41,11 +45,13 @@ export function useDeviceConnection({
   const [deviceError, setDeviceError] = useState<string | null>(null);
   const [selectedAdbDevice, setSelectedAdbDevice] = useState<AdbDevice | null>(null);
   const [selectedWindow, setSelectedWindow] = useState<Win32Window | null>(null);
-  const [selectedWlrootsSocket, setSelectedWlrootsSocket] = useState<string | null>(null);
   const [showDeviceDropdown, setShowDeviceDropdown] = useState(false);
   const [playcoverAddress, setPlaycoverAddress] = useState(
     activeInstance?.savedDevice?.playcoverAddress || '127.0.0.1:1717',
   );
+  const isDesktopWindowController = isDesktopWindowControllerType(controllerType);
+  const { classRegex: desktopWindowClassRegex, titleRegex: desktopWindowTitleRegex } =
+    getDesktopWindowFilters(currentController);
 
   const deviceDropdownRef = useRef<HTMLButtonElement>(null);
   const deviceMenuRef = useRef<HTMLDivElement>(null);
@@ -121,12 +127,11 @@ export function useDeviceConnection({
         } else if (devices.length > 0) {
           setShowDeviceDropdown(true);
         }
-      } else if (controllerType === 'Win32' || controllerType === 'Gamepad') {
-        const classRegex =
-          currentController.win32?.class_regex || currentController.gamepad?.class_regex;
-        const windowRegex =
-          currentController.win32?.window_regex || currentController.gamepad?.window_regex;
-        const windows = await maaService.findWin32Windows(classRegex, windowRegex);
+      } else if (isDesktopWindowController) {
+        const windows = await maaService.findWin32Windows(
+          desktopWindowClassRegex,
+          desktopWindowTitleRegex,
+        );
         setCachedWin32Windows(windows);
 
         let autoSelected: Win32Window | null = null;
@@ -144,28 +149,9 @@ export function useDeviceConnection({
         } else if (windows.length > 0) {
           setShowDeviceDropdown(true);
         }
-      } else if (controllerType === 'WlRoots') {
-        const sockets = await maaService.findWlrootsSockets();
-        setCachedWlrootsSockets(sockets);
-
-        let autoSelected: string | null = null;
-        if (savedDevice?.wlrSocketPath) {
-          const matched = sockets.filter((s) => s === savedDevice.wlrSocketPath);
-          if (matched.length === 1) {
-            autoSelected = matched[0];
-          }
-        } else if (sockets.length > 0) {
-          autoSelected = sockets[0];
-        }
-
-        if (autoSelected) {
-          handleSelectWlrootsSocket(autoSelected);
-        } else if (sockets.length > 0) {
-          setShowDeviceDropdown(true);
-        }
       }
     } catch (err) {
-      setDeviceError(err instanceof Error ? err.message : t('controller.connectionFailed'));
+      setDeviceError(controllerErrorMessage(err));
     } finally {
       setIsSearching(false);
     }
@@ -173,9 +159,11 @@ export function useDeviceConnection({
     currentController,
     controllerType,
     activeInstance?.savedDevice,
+    isDesktopWindowController,
+    desktopWindowClassRegex,
+    desktopWindowTitleRegex,
     setCachedAdbDevices,
     setCachedWin32Windows,
-    setCachedWlrootsSockets,
     t,
   ]);
 
@@ -211,12 +199,12 @@ export function useDeviceConnection({
           screencap_methods: device.screencap_methods,
           input_methods: device.input_methods,
           config: device.config,
-          display_short_side: currentController?.display_short_side,
+          ...getControllerDisplayOptions(currentController),
         };
 
         await connectControllerInternal(config, device.name || device.address, 'device');
       } catch (err) {
-        setDeviceError(err instanceof Error ? err.message : t('controller.connectionFailed'));
+        setDeviceError(controllerErrorMessage(err));
         setIsConnected(false);
         setInstanceConnectionStatus(instanceId, 'Disconnected');
         setIsConnecting(false);
@@ -233,7 +221,7 @@ export function useDeviceConnection({
     ],
   );
 
-  // 选择 Win32 窗口并自动连接
+  // 选择桌面窗口并自动连接
   const handleSelectWindow = useCallback(
     async (win: Win32Window) => {
       setSelectedWindow(win);
@@ -258,27 +246,14 @@ export function useDeviceConnection({
 
         await maaService.createInstance(instanceId).catch(() => {});
 
-        let config: ControllerConfig;
-        if (controllerType === 'Win32') {
-          config = {
-            type: 'Win32',
-            handle: win.handle,
-            screencap_method: parseWin32ScreencapMethod(currentController?.win32?.screencap || ''),
-            mouse_method: parseWin32InputMethod(currentController?.win32?.mouse || ''),
-            keyboard_method: parseWin32InputMethod(currentController?.win32?.keyboard || ''),
-            display_short_side: currentController?.display_short_side,
-          };
-        } else {
-          config = {
-            type: 'Gamepad',
-            handle: win.handle,
-            display_short_side: currentController?.display_short_side,
-          };
+        const config = buildDesktopWindowControllerConfig(currentController, win.handle);
+        if (!config) {
+          throw new Error(t('controller.selectWindow'));
         }
 
         await connectControllerInternal(config, win.window_name || win.class_name, 'window');
       } catch (err) {
-        setDeviceError(err instanceof Error ? err.message : t('controller.connectionFailed'));
+        setDeviceError(controllerErrorMessage(err));
         setIsConnected(false);
         setInstanceConnectionStatus(instanceId, 'Disconnected');
         setIsConnecting(false);
@@ -289,56 +264,6 @@ export function useDeviceConnection({
       isConnected,
       controllerType,
       currentController,
-      setInstanceSavedDevice,
-      setInstanceConnectionStatus,
-      setInstanceResourceLoaded,
-      connectControllerInternal,
-      t,
-    ],
-  );
-
-  // 选择 WlRoots socket 并自动连接
-  const handleSelectWlrootsSocket = useCallback(
-    async (socketPath: string) => {
-      setSelectedWlrootsSocket(socketPath);
-      setShowDeviceDropdown(false);
-
-      setInstanceSavedDevice(instanceId, { wlrSocketPath: socketPath });
-
-      setIsConnecting(true);
-      setDeviceError(null);
-
-      try {
-        if (isConnected) {
-          await maaService.destroyInstance(instanceId).catch(() => {});
-          setIsConnected(false);
-          setInstanceResourceLoaded(instanceId, false);
-        }
-
-        const initialized = await ensureMaaInitialized();
-        if (!initialized) {
-          throw new Error(t('maa.initFailed'));
-        }
-
-        await maaService.createInstance(instanceId).catch(() => {});
-
-        const config: ControllerConfig = {
-          type: 'WlRoots',
-          wlr_socket_path: socketPath,
-          use_win32_vk_code: currentController?.wlroots?.use_win32_vk_code ?? false,
-        };
-
-        await connectControllerInternal(config, socketPath, 'device');
-      } catch (err) {
-        setDeviceError(err instanceof Error ? err.message : t('controller.connectionFailed'));
-        setIsConnected(false);
-        setInstanceConnectionStatus(instanceId, 'Disconnected');
-        setIsConnecting(false);
-      }
-    },
-    [
-      instanceId,
-      isConnected,
       setInstanceSavedDevice,
       setInstanceConnectionStatus,
       setInstanceResourceLoaded,
@@ -362,16 +287,15 @@ export function useDeviceConnection({
 
       setInstanceSavedDevice(instanceId, { playcoverAddress });
 
-      const config: ControllerConfig = {
-        type: 'PlayCover',
-        address: playcoverAddress,
-        uuid: currentController?.playcover?.uuid || 'maa.playcover',
-        display_short_side: currentController?.display_short_side,
-      };
+      const config: ControllerConfig = buildPlayCoverControllerConfig(
+        playcoverAddress,
+        currentController?.playcover?.uuid,
+        currentController,
+      );
 
       await connectControllerInternal(config, playcoverAddress, 'device');
     } catch (err) {
-      setDeviceError(err instanceof Error ? err.message : t('controller.connectionFailed'));
+      setDeviceError(controllerErrorMessage(err));
       setIsConnected(false);
       setInstanceConnectionStatus(instanceId, 'Disconnected');
       setIsConnecting(false);
@@ -399,7 +323,7 @@ export function useDeviceConnection({
       }
       return t('controller.selectDevice');
     }
-    if (controllerType === 'Win32' || controllerType === 'Gamepad') {
+    if (isDesktopWindowController) {
       if (selectedWindow) {
         return selectedWindow.window_name || selectedWindow.class_name;
       }
@@ -408,21 +332,13 @@ export function useDeviceConnection({
       }
       return t('controller.selectWindow');
     }
-    if (controllerType === 'WlRoots') {
-      if (selectedWlrootsSocket) {
-        return selectedWlrootsSocket;
-      }
-      if (savedDevice?.wlrSocketPath) {
-        return savedDevice.wlrSocketPath;
-      }
-      return t('controller.selectDevice');
-    }
+
     return t('controller.selectDevice');
   }, [
     controllerType,
+    isDesktopWindowController,
     selectedAdbDevice,
     selectedWindow,
-    selectedWlrootsSocket,
     activeInstance?.savedDevice,
     t,
   ]);
@@ -430,11 +346,17 @@ export function useDeviceConnection({
   // 判断是否可以连接
   const canConnect = useCallback(() => {
     if (controllerType === 'Adb') return !!selectedAdbDevice;
-    if (controllerType === 'Win32' || controllerType === 'Gamepad') return !!selectedWindow;
-    if (controllerType === 'WlRoots') return !!selectedWlrootsSocket;
+    if (isDesktopWindowController) return !!selectedWindow;
+
     if (controllerType === 'PlayCover') return playcoverAddress.trim().length > 0;
     return false;
-  }, [controllerType, selectedAdbDevice, selectedWindow, selectedWlrootsSocket, playcoverAddress]);
+  }, [
+    controllerType,
+    isDesktopWindowController,
+    selectedAdbDevice,
+    selectedWindow,
+    playcoverAddress,
+  ]);
 
   return {
     // 状态
@@ -448,7 +370,6 @@ export function useDeviceConnection({
     playcoverAddress,
     cachedAdbDevices,
     cachedWin32Windows,
-    cachedWlrootsSockets,
     // Refs
     deviceDropdownRef,
     deviceMenuRef,

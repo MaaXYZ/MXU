@@ -4,20 +4,16 @@ import type { Instance } from '@/types/interface';
 
 const log = loggers.task;
 
-const STORAGE_KEY_LAST_CHECK = 'mxu_schedule_lastCheckAt';
 const STORAGE_KEY_TRIGGERED = 'mxu_schedule_triggeredSlots';
 
 const CHECK_INTERVAL_MS = 30_000; // 每 30 秒轮询一次（分钟精度下降低到点延迟）
 const SLOT_TTL_MS = 48 * 60 * 60 * 1000; // 触发记录保留 48 小时
-const MAX_COMPENSATE_MS = 3 * 60 * 60 * 1000; // 最多补偿 3 小时内的遗漏
 const DEBOUNCE_MS = 2_000; // 事件触发后 2 秒内去重
-const CURRENT_SLOT_COMPENSATION_GRACE_MS = 30 * 1000; // 当前分钟超过 30 秒后补触发也记为补偿
 
 export type ScheduleTriggerCallback = (
   instance: Instance,
   policyName: string,
   slotLabel: string,
-  isCompensation: boolean,
 ) => Promise<boolean>;
 
 function formatSlotKey(date: Date): string {
@@ -61,49 +57,13 @@ function normalizeTriggeredSlotKey(key: string): string | null {
   return instanceId ? buildTriggeredSlotKey(instanceId, slotStr) : null;
 }
 
-function shouldMarkSlotAsCompensation(
-  slotDate: Date,
-  currentSlot: Date,
-  nowTs: number,
-  lastCheckAt: number,
-  hadPreviousCheck: boolean,
-): boolean {
-  const slotTs = slotDate.getTime();
-  const currentSlotTs = currentSlot.getTime();
-
-  if (slotTs < currentSlotTs) {
-    return true;
-  }
-
-  if (slotTs !== currentSlotTs) {
-    return false;
-  }
-
-  if (!hadPreviousCheck) {
-    return false;
-  }
-
-  if (nowTs - slotTs <= CURRENT_SLOT_COMPENSATION_GRACE_MS) {
-    return false;
-  }
-
-  return lastCheckAt < slotTs;
-}
-
 class ScheduleService {
   private intervalId: ReturnType<typeof setInterval> | null = null;
+  private nativeClock: AbortController | null = null;
   private checking = false;
+  private checkPending = false;
   private triggerFn: ScheduleTriggerCallback | null = null;
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
-
-  private getLastCheckAt(): number {
-    const val = localStorage.getItem(STORAGE_KEY_LAST_CHECK);
-    return val ? parseInt(val, 10) : 0;
-  }
-
-  private setLastCheckAt(ts: number) {
-    localStorage.setItem(STORAGE_KEY_LAST_CHECK, String(ts));
-  }
 
   private getTriggeredSlots(): Set<string> {
     try {
@@ -179,19 +139,68 @@ class ScheduleService {
     this.triggerFn = fn;
   }
 
-  start() {
-    if (this.intervalId) return;
+  start(waitForMinute?: () => Promise<void>) {
+    if (this.intervalId || this.nativeClock) return;
 
-    log.info('[调度器] 启动，轮询间隔', CHECK_INTERVAL_MS / 1000, '秒');
-
-    this.check();
-    this.intervalId = setInterval(() => this.check(), CHECK_INTERVAL_MS);
+    if (waitForMinute) {
+      log.info('[调度器] 使用 macOS 原生分钟计时器');
+      this.nativeClock = new AbortController();
+      void this.runNativeClock(waitForMinute, this.nativeClock.signal);
+    } else {
+      this.startPolling();
+    }
+    void this.check();
 
     document.addEventListener('visibilitychange', this.handleVisibilityChange);
     window.addEventListener('focus', this.handleFocus);
   }
 
+  private startPolling() {
+    log.info('[调度器] 启动，轮询间隔', CHECK_INTERVAL_MS / 1000, '秒');
+    this.intervalId = setInterval(() => this.check(), CHECK_INTERVAL_MS);
+  }
+
+  // 原生等待最多一个自然分钟。稍晚于目标边界仍未收到 IPC 回应时切回轮询。
+  private async waitWithTimeout(wait: () => Promise<void>, signal: AbortSignal) {
+    let timer: ReturnType<typeof setTimeout>;
+    let cancel: () => void;
+    const deadline = new Promise<void>((resolve, reject) => {
+      cancel = resolve;
+      timer = setTimeout(
+        () => reject(new Error('minute timer IPC timeout')),
+        60_000 - (Date.now() % 60_000) + 5_000,
+      );
+      signal.addEventListener('abort', cancel, { once: true });
+    });
+    try {
+      await Promise.race([wait(), deadline]);
+    } finally {
+      clearTimeout(timer!);
+      signal.removeEventListener('abort', cancel!);
+    }
+  }
+
+  private async runNativeClock(waitForMinute: () => Promise<void>, signal: AbortSignal) {
+    while (!signal.aborted) {
+      try {
+        await this.waitWithTimeout(waitForMinute, signal);
+      } catch (error) {
+        if (signal.aborted) return;
+        log.warn('[调度器] 原生计时不可用，恢复前端轮询', error);
+        this.nativeClock = null;
+        this.startPolling();
+        void this.check();
+        return;
+      }
+      // 原生等待可能在策略关闭或重新注册后才返回。
+      if (!signal.aborted) void this.check();
+    }
+  }
+
   stop() {
+    this.checkPending = false;
+    this.nativeClock?.abort();
+    this.nativeClock = null;
     if (this.intervalId) {
       clearInterval(this.intervalId);
       this.intervalId = null;
@@ -209,13 +218,13 @@ class ScheduleService {
 
   private handleVisibilityChange = () => {
     if (document.visibilityState === 'visible') {
-      log.info('[调度器] 窗口可见，触发补偿检查');
+      log.info('[调度器] 窗口可见，触发检查');
       this.debouncedCheck();
     }
   };
 
   private handleFocus = () => {
-    log.info('[调度器] 窗口获得焦点，触发补偿检查');
+    log.info('[调度器] 窗口获得焦点，触发检查');
     this.debouncedCheck();
   };
 
@@ -230,121 +239,84 @@ class ScheduleService {
   }
 
   async check() {
-    if (this.checking || !this.triggerFn) return;
+    if (!this.triggerFn) return;
+    if (this.checking) {
+      // 启动前置操作可能跨分钟，结束后只重新检查当下，不追补过去的时间槽。
+      this.checkPending = true;
+      return;
+    }
     this.checking = true;
 
     try {
       const now = new Date();
-      const nowTs = now.getTime();
-      const storedLastCheckAt = this.getLastCheckAt();
-      const hadPreviousCheck = storedLastCheckAt > 0;
-      let lastCheckAt = storedLastCheckAt;
-
-      // 首次运行：以当前整分为起点
-      if (lastCheckAt === 0) {
-        lastCheckAt = minuteStart(now).getTime();
-        this.setLastCheckAt(lastCheckAt);
-      }
-
-      // 限制补偿窗口
-      const minCheckTs = nowTs - MAX_COMPENSATE_MS;
-      if (lastCheckAt < minCheckTs) {
-        log.info(
-          `[调度器] lastCheckAt 过旧(${new Date(lastCheckAt).toLocaleString()})，` +
-            `截断到 ${new Date(minCheckTs).toLocaleString()}`,
-        );
-        lastCheckAt = minCheckTs;
-      }
-
-      // 枚举 lastCheckAt 到当前时间之间的所有整分时间槽
-      const startSlot = minuteStart(new Date(lastCheckAt));
       const currentSlot = minuteStart(now);
-
-      const slotsToCheck: Date[] = [];
-      const cursor = new Date(startSlot);
-      while (cursor <= currentSlot) {
-        slotsToCheck.push(new Date(cursor));
-        cursor.setTime(cursor.getTime() + 60 * 1000);
-      }
-
-      if (slotsToCheck.length > 1) {
-        log.info(
-          `[调度器] 扫描 ${slotsToCheck.length} 个时间槽: ` +
-            `${formatSlotKey(slotsToCheck[0])} → ${formatSlotKey(slotsToCheck[slotsToCheck.length - 1])}`,
-        );
-      }
+      const weekday = currentSlot.getDay();
+      const timeStr = `${String(currentSlot.getHours()).padStart(2, '0')}:${String(
+        currentSlot.getMinutes(),
+      ).padStart(2, '0')}`;
+      const slotStr = formatSlotKey(currentSlot);
 
       this.cleanupOldSlots();
       const triggeredSlots = this.getTriggeredSlots();
       let slotsModified = false;
 
-      for (const slotDate of slotsToCheck) {
-        const weekday = slotDate.getDay();
-        const timeStr = `${String(slotDate.getHours()).padStart(2, '0')}:${String(
-          slotDate.getMinutes(),
-        ).padStart(2, '0')}`;
-        const slotStr = formatSlotKey(slotDate);
-        const isCompensation = shouldMarkSlotAsCompensation(
-          slotDate,
-          currentSlot,
-          nowTs,
-          lastCheckAt,
-          hadPreviousCheck,
-        );
+      const { instances } = useAppStore.getState();
 
-        const { instances } = useAppStore.getState();
+      for (const inst of instances) {
+        // 上一个实例可能在等待前置操作时跨过分钟边界。
+        if (formatSlotKey(new Date()) !== slotStr) {
+          this.checkPending = true;
+          break;
+        }
+        const policies = inst.schedulePolicies || [];
 
-        for (const inst of instances) {
-          const policies = inst.schedulePolicies || [];
+        for (const policy of policies) {
+          if (!policy?.enabled) continue;
+          if (!Array.isArray(policy.weekdays) || !policy.weekdays.includes(weekday)) continue;
+          if (!Array.isArray(policy.times) || !policy.times.includes(timeStr)) continue;
 
-          for (const policy of policies) {
-            if (!policy.enabled) continue;
-            if (!policy.weekdays.includes(weekday)) continue;
-            if (!policy.times?.includes(timeStr)) continue;
+          const slotKey = buildTriggeredSlotKey(inst.id, slotStr);
+          if (triggeredSlots.has(slotKey)) break;
 
-            const slotKey = buildTriggeredSlotKey(inst.id, slotStr);
-            if (triggeredSlots.has(slotKey)) break;
+          const freshInst = useAppStore.getState().instances.find((i) => i.id === inst.id);
+          if (!freshInst) continue;
 
-            // 读取最新实例状态
-            const freshInst = useAppStore.getState().instances.find((i) => i.id === inst.id);
-            if (!freshInst) continue;
-
-            if (freshInst.isRunning) {
-              log.info(
-                `[调度器] 实例 "${inst.name}" 正在运行，跳过时间槽 ${slotStr} 策略 "${policy.name}"`,
-              );
-              triggeredSlots.add(slotKey);
-              slotsModified = true;
-              break;
-            }
-
+          if (freshInst.isRunning || useAppStore.getState().instanceStarting[inst.id]) {
             log.info(
-              `[调度器] ${isCompensation ? '补偿触发' : '准时触发'}: ` +
-                `时间槽 ${slotStr}, 实例 "${inst.name}", 策略 "${policy.name}"`,
+              `[调度器] 实例 "${inst.name}" 正在运行，跳过时间槽 ${slotStr} 策略 "${policy.name}"`,
             );
-
             triggeredSlots.add(slotKey);
             slotsModified = true;
-
-            try {
-              await this.triggerFn(freshInst, policy.name, timeStr, isCompensation);
-            } catch (err) {
-              log.error(`[调度器] 触发失败:`, err);
-            }
-
-            // 每个实例每个时间槽只执行第一个匹配策略
             break;
           }
+
+          log.info(
+            `[调度器] 准时触发: 时间槽 ${slotStr}, 实例 "${inst.name}", 策略 "${policy.name}"`,
+          );
+
+          triggeredSlots.add(slotKey);
+          slotsModified = true;
+
+          try {
+            await this.triggerFn(freshInst, policy.name, timeStr);
+          } catch (err) {
+            log.error(`[调度器] 触发失败:`, err);
+          }
+
+          // 每个实例每个时间槽只执行第一个匹配策略
+          break;
         }
       }
 
       if (slotsModified) {
         this.setTriggeredSlots(triggeredSlots);
       }
-
-      this.setLastCheckAt(nowTs);
     } finally {
       this.checking = false;
+      if (this.checkPending) {
+        this.checkPending = false;
+        if (this.nativeClock || this.intervalId) void this.check();
+      }
     }
   }
 }

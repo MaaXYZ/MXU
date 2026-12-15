@@ -21,7 +21,7 @@ export function PermissionModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm">
-      <div className="bg-bg-primary rounded-xl shadow-xl max-w-md w-full mx-4 overflow-hidden">
+      <div className="mxu-overlay-surface bg-bg-primary rounded-xl shadow-xl max-w-md w-full mx-4 overflow-hidden">
         {/* 标题栏 */}
         <div className="flex items-center gap-3 px-5 py-4 border-b border-border bg-bg-secondary">
           <ShieldAlert className="w-5 h-5 text-warning" />
@@ -48,9 +48,7 @@ export function PermissionModal({
             disabled={isRestarting}
             className={clsx(
               'flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-colors',
-              isRestarting
-                ? 'bg-accent/70 text-white cursor-wait'
-                : 'bg-accent hover:bg-accent-hover text-white',
+              isRestarting ? 'bg-accent text-on-accent cursor-wait' : 'accent-action',
             )}
           >
             {isRestarting ? (

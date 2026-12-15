@@ -2,18 +2,20 @@
 //!
 //! 提供权限检查、系统信息查询、全局选项设置等功能
 
+use super::maa_agent::{spawn_child_output_reader, AgentOutputBatcher, ChildOutputLog};
 use super::types::MaaState;
+#[cfg(windows)]
+use super::types::StartupTasks;
 use super::types::SystemInfo;
 use super::types::WebView2DirInfo;
 use super::utils::get_maafw_dir;
 use clap::Parser;
 use log::info;
-#[cfg(windows)]
 use log::warn;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::State;
 use tokio::time::sleep;
 
@@ -46,6 +48,8 @@ pub struct Cli {
     pub instance: Option<String>,
     #[arg(short = 'q', long = "quit-after-run")]
     pub quit_after_run: bool,
+    #[arg(long, hide = true)]
+    skip_startup_tasks: bool,
 }
 
 pub fn init_cli() -> &'static Cli {
@@ -170,32 +174,65 @@ pub fn is_elevated() -> bool {
     }
 }
 
+/// 检查当前 Windows 工作站是否处于锁屏状态（仅 Windows 生效，其他平台恒为 false）
+///
+/// 原理：锁屏时输入桌面会切换到 Winlogon 安全桌面，普通用户进程无法打开该桌面，
+/// `OpenInputDesktop` 返回 Err；未锁屏时可正常打开 "Default" 输入桌面。
+#[tauri::command]
+pub fn is_workstation_locked() -> bool {
+    #[cfg(windows)]
+    {
+        use winsafe::co::DESKTOP_RIGHTS;
+        use winsafe::HDESK;
+
+        match HDESK::OpenInputDesktop(None, false, DESKTOP_RIGHTS::READOBJECTS) {
+            Ok(_) => false,
+            Err(_) => true,
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 /// 以管理员权限重启应用
 #[tauri::command]
 pub fn restart_as_admin(app_handle: tauri::AppHandle) -> Result<(), String> {
     #[cfg(windows)]
     {
-        use winsafe::co::{SEE_MASK, SW};
-        use winsafe::{ShellExecuteEx, SHELLEXECUTEINFO};
+        use tauri::Manager;
 
+        let maa_state = app_handle.state::<Arc<MaaState>>();
+        let mut startup_tasks = maa_state
+            .startup_tasks
+            .try_lock()
+            .map_err(|_| "TASK_QUEUE_ALREADY_RUNNING".to_string())?;
+        if *startup_tasks == StartupTasks::Restarting {
+            return Err("TASKER_STOPPING".into());
+        }
         let exe_path = std::env::current_exe().map_err(|e| format!("获取程序路径失败: {}", e))?;
-
-        let exe_path_str = exe_path.to_string_lossy().to_string();
+        let skip_startup_tasks =
+            *startup_tasks == StartupTasks::Started && !should_skip_startup_tasks();
 
         info!("restart_as_admin: restarting with admin privileges");
 
-        let result = ShellExecuteEx(&SHELLEXECUTEINFO {
-            file: &exe_path_str,
-            verb: Option::from("runas"),
-            show: SW::SHOWNORMAL,
-            mask: SEE_MASK::NOASYNC | SEE_MASK::FLAG_NO_UI,
-            ..Default::default()
-        });
+        // 先释放单实例锁：当前进程异步退出，若锁仍被占用，新进程会被当成重复启动
+        crate::single_instance::release();
+
+        let result = crate::elevation::relaunch_as_admin(&exe_path, skip_startup_tasks);
 
         // ShellExecuteEx 返回 Result：Ok 表示成功，Err 表示失败
         if let Err(e) = result {
+            // 提权失败，当前进程继续运行，重新获取单实例锁
+            if !crate::single_instance::reacquire() {
+                warn!("restart_as_admin: 重新获取单实例锁失败，当前进程已无单实例保护");
+            }
             Err(format!("以管理员身份启动失败: 错误码 {}", e.raw()))
         } else {
+            *startup_tasks = StartupTasks::Restarting;
+            drop(startup_tasks);
             info!("restart_as_admin: new process started, exiting current");
             // 退出当前进程
             app_handle.exit(0);
@@ -515,15 +552,7 @@ pub fn set_pre_action_stop(
     instance_id: String,
     stop: bool,
 ) -> Result<(), String> {
-    let mut requests = state
-        .pre_action_stop_requests
-        .lock()
-        .map_err(|e| e.to_string())?;
-    if stop {
-        requests.insert(instance_id);
-    } else {
-        requests.remove(&instance_id);
-    }
+    state.pre_action_stop_requests.set(instance_id, stop);
     Ok(())
 }
 
@@ -566,6 +595,10 @@ pub async fn run_action(
     }
 
     if wait_for_exit {
+        let stop = state.pre_action_stop_requests.subscribe(&instance_id);
+        if *stop.borrow() {
+            return Err("MXU_PRE_ACTION_CANCELLED".to_string());
+        }
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("Failed to run action: {} - {}", program, e))?;
@@ -580,15 +613,7 @@ pub async fn run_action(
                 return Ok(exit_code);
             }
 
-            let stop_requested = {
-                let requests = state
-                    .pre_action_stop_requests
-                    .lock()
-                    .map_err(|e| e.to_string())?;
-                requests.contains(&instance_id)
-            };
-
-            if stop_requested {
+            if *stop.borrow() {
                 info!("run_action wait cancelled by stop request: {}", instance_id);
                 // 停止只中断等待，不强制终止前置程序；交给后台线程 wait 以避免子进程泄漏。
                 std::thread::spawn(move || {
@@ -614,20 +639,64 @@ pub async fn run_action(
 /// 与 `run_action` 不同：`args` 直接以数组形式传入，不做 shell 分词，从而完整保留
 /// 由 option 序列化得到的单行紧凑 JSON 参数（含引号、花括号）。始终等待进程退出，
 /// 并复用 `pre_action_stop_requests` 支持前置阶段的取消。
+/// 标准输出与 Agent 一致：写入日志文件并显示在日志面板。
 #[tauri::command]
 pub async fn run_pretask(
+    app: tauri::AppHandle,
     state: State<'_, Arc<MaaState>>,
     instance_id: String,
     program: String,
     args: Vec<String>,
     cwd: Option<String>,
 ) -> Result<i32, String> {
+    run_pretask_impl(app, &state, instance_id, program, args, cwd).await
+}
+
+pub async fn run_pretask_impl(
+    app: tauri::AppHandle,
+    state: &Arc<MaaState>,
+    instance_id: String,
+    program: String,
+    args: Vec<String>,
+    cwd: Option<String>,
+) -> Result<i32, String> {
     info!(
-        "run_pretask: instance_id={}, program={}, args={:?}, cwd={:?}",
-        instance_id, program, args, cwd
+        "run_pretask: instance_id={}, program={}, arg_count={}, cwd={:?}",
+        instance_id,
+        program,
+        args.len(),
+        cwd
     );
 
-    let mut cmd = super::utils::build_launch_command(&program, &args, false);
+    // Windows 下相对可执行路径会相对“父进程当前目录”解析，而非下方设置的 `current_dir`，
+    // 因此必须先基于 cwd 把相对 exec（如 `agent/go-service`）拼成绝对路径，复用 Agent
+    // 启动时相同的解析逻辑，避免出现“系统找不到指定的路径 (os error 3)”。
+    let resolved_program = match cwd {
+        Some(ref dir) => super::maa_agent::resolve_child_exec_path(&program, dir)
+            .to_string_lossy()
+            .into_owned(),
+        None => program.clone(),
+    };
+
+    let mut cmd = super::utils::build_launch_command(&resolved_program, &args, false);
+    cmd.stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .env("PYTHONIOENCODING", "utf-8")
+        .env("PYTHONUTF8", "1")
+        // 与 Agent 使用同一个数据目录，项目侧据此读写缓存与状态。
+        .env(
+            "PI_USER_DATA_DIR",
+            super::utils::resolve_user_data_dir()?
+                .to_string_lossy()
+                .to_string(),
+        );
+
+    // pretask 由项目声明、输出由 MXU 接管，与 Agent 一样隐藏控制台窗口
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
 
     // 设置工作目录
     if let Some(ref dir) = cwd {
@@ -638,10 +707,49 @@ pub async fn run_pretask(
         }
     }
 
+    let stop = state.pre_action_stop_requests.subscribe(&instance_id);
+    if *stop.borrow() {
+        return Err("MXU_PRE_ACTION_CANCELLED".to_string());
+    }
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Failed to run pretask: {} - {}", program, e))?;
 
+    let log_tag = format!(
+        "pretask:{}",
+        std::path::Path::new(&program)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| program.clone())
+    );
+    // 文件名带时间戳，避免 PID 复用时追加到旧日志
+    let log_file = ChildOutputLog::new(&format!(
+        "mxu-pretask-{}-{}.log",
+        chrono::Local::now().format("%Y%m%d-%H%M%S"),
+        child.id()
+    ));
+    let output_batcher = AgentOutputBatcher::new(app, instance_id.clone());
+    let mut readers = Vec::new();
+    if let Some(stdout) = child.stdout.take() {
+        readers.push(spawn_child_output_reader(
+            stdout,
+            "stdout",
+            log_tag.clone(),
+            log_file.clone(),
+            output_batcher.clone(),
+        ));
+    }
+    if let Some(stderr) = child.stderr.take() {
+        readers.push(spawn_child_output_reader(
+            stderr,
+            "stderr",
+            log_tag,
+            log_file,
+            output_batcher.clone(),
+        ));
+    }
+
+    let mut kill_requested = false;
     loop {
         if let Some(status) = child
             .try_wait()
@@ -649,26 +757,37 @@ pub async fn run_pretask(
         {
             let exit_code = status.code().unwrap_or(-1);
             info!("run_pretask finished with exit code: {}", exit_code);
+
+            // 等输出读完再返回，保证失败原因先于退出码显示；
+            // 子孙进程可能继承管道导致迟迟不关闭，因此设置等待上限
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while readers.iter().any(|r| !r.is_finished()) && Instant::now() < deadline {
+                sleep(Duration::from_millis(20)).await;
+            }
+            output_batcher.flush();
+
+            if *stop.borrow() {
+                return Err("MXU_PRE_ACTION_CANCELLED".to_string());
+            }
             return Ok(exit_code);
         }
 
-        let stop_requested = {
-            let requests = state
-                .pre_action_stop_requests
-                .lock()
-                .map_err(|e| e.to_string())?;
-            requests.contains(&instance_id)
-        };
-
-        if stop_requested {
+        if !kill_requested && *stop.borrow() {
             info!(
                 "run_pretask wait cancelled by stop request: {}",
                 instance_id
             );
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-            return Err("MXU_PRE_ACTION_CANCELLED".to_string());
+            // pretask 由项目声明、受 MXU 管理，与前置程序不同，停止时直接终止，避免其在后台继续操作
+            if let Err(e) = child.kill() {
+                // The process can exit between try_wait and kill.
+                if !matches!(child.try_wait(), Ok(Some(_))) {
+                    std::thread::spawn(move || {
+                        let _ = child.wait();
+                    });
+                    return Err(format!("Failed to kill pretask {}: {}", program, e));
+                }
+            }
+            kill_requested = true;
         }
 
         sleep(Duration::from_millis(100)).await;
@@ -714,7 +833,13 @@ pub fn check_vcredist_missing() -> bool {
 /// 检查本次启动是否来自开机自启动（通过 --autostart 参数判断）
 #[tauri::command]
 pub fn is_autostart() -> bool {
-    init_cli().autostart
+    let cli = init_cli();
+    cli.autostart && !cli.skip_startup_tasks
+}
+
+#[tauri::command]
+pub fn should_skip_startup_tasks() -> bool {
+    init_cli().skip_startup_tasks
 }
 
 /// 获取命令行 -i/--instance 参数指定的启动实例名称
@@ -729,47 +854,131 @@ pub fn has_quit_after_run_flag() -> bool {
     init_cli().quit_after_run
 }
 
-/// 自动迁移旧版注册表自启动到任务计划程序
+/// 旧版（未区分项目）的自启动计划任务名
 #[cfg(windows)]
-pub fn migrate_legacy_autostart() {
-    if has_legacy_registry_autostart() && create_schtask_autostart(None).is_ok() {
+const LEGACY_AUTOSTART_TASK_NAME: &str = "MXU";
+
+/// 当前项目的自启动计划任务名（`MXU-{项目名}`），启动时由 migrate_legacy_autostart 设置
+#[cfg(windows)]
+static AUTOSTART_TASK_NAME: OnceLock<String> = OnceLock::new();
+
+#[cfg(windows)]
+fn autostart_task_name() -> &'static str {
+    AUTOSTART_TASK_NAME
+        .get()
+        .map(String::as_str)
+        .unwrap_or(LEGACY_AUTOSTART_TASK_NAME)
+}
+
+/// 确定自启动计划任务名，并自动迁移旧版自启动配置
+#[cfg(windows)]
+pub fn migrate_legacy_autostart(project_name: Option<&str>) {
+    let task_name = match project_name {
+        Some(name) if !name.is_empty() => format!("MXU-{}", name),
+        _ => LEGACY_AUTOSTART_TASK_NAME.to_string(),
+    };
+    let _ = AUTOSTART_TASK_NAME.set(task_name);
+    let task_name = autostart_task_name();
+
+    // 旧版注册表自启动迁移到任务计划程序
+    if has_legacy_registry_autostart() && create_schtask_autostart().is_ok() {
         remove_legacy_registry_autostart();
+    }
+    // 旧版计划任务 "MXU" 迁移到 "MXU-{项目名}"，避免两个任务同时存在
+    if task_name != LEGACY_AUTOSTART_TASK_NAME {
+        if let Some(legacy_xml) = query_schtask_xml(LEGACY_AUTOSTART_TASK_NAME) {
+            // 旧任务启用、而新任务不存在或已禁用时，以旧任务为准重建新任务；
+            // 旧任务被用户手动禁用时不新建，保留"已关闭"的状态
+            let target_enabled = query_schtask_xml(task_name)
+                .map(|xml| schtask_xml_is_enabled(&xml))
+                .unwrap_or(false);
+            let need_create = schtask_xml_is_enabled(&legacy_xml) && !target_enabled;
+            if need_create {
+                if let Err(err) = create_schtask_autostart() {
+                    // 新任务创建失败时保留旧任务，避免丢失自启动
+                    warn!("迁移旧版自启动计划任务失败: {}", err);
+                    return;
+                }
+            }
+            delete_schtask(LEGACY_AUTOSTART_TASK_NAME);
+        }
     }
     // 兼容迁移：老版本已创建的计划任务可能缺少交互式运行或启动延迟，自动重建为新配置
     if schtask_autostart_needs_refresh() {
-        if let Err(err) = create_schtask_autostart(None) {
+        if let Err(err) = create_schtask_autostart() {
             warn!("重建自启动计划任务失败: {}", err);
         }
     }
 }
 
+/// 自启动计划任务的优先级。省略时默认为 7，进程会以低于正常的 CPU、低 I/O、低内存页优先级运行，
+/// 并传给它启动的所有子进程；4 与手动启动的进程一致
 #[cfg(windows)]
-fn create_schtask_autostart(suffix: Option<String>) -> Result<(), String> {
+const AUTOSTART_TASK_PRIORITY: &str = "4";
+
+/// 生成自启动计划任务的 XML。命令行参数无法设置优先级，因此用 XML 创建；
+/// 未写出的设置均取任务计划程序的默认值，与 `schtasks /create` 创建时一致
+#[cfg(windows)]
+fn autostart_task_xml(exe: &str) -> String {
+    let exe = exe
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Triggers>
+    <LogonTrigger>
+      <Delay>PT30S</Delay>
+    </LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>HighestAvailable</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <Priority>{AUTOSTART_TASK_PRIORITY}</Priority>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>"{exe}"</Command>
+      <Arguments>--autostart</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+"#
+    )
+}
+
+#[cfg(windows)]
+fn create_schtask_autostart() -> Result<(), String> {
+    use std::io::Write;
     use std::os::windows::process::CommandExt;
     let exe_path = std::env::current_exe().map_err(|e| format!("获取程序路径失败: {}", e))?;
-    let exe = exe_path.to_string_lossy();
-    let task_name = match suffix {
-        Some(name) => &format!("MXU-{}", name),
-        None => "MXU",
-    };
+    let xml = autostart_task_xml(&exe_path.to_string_lossy());
+
+    // schtasks 要求 XML 文件为带 BOM 的 UTF-16 LE
+    let mut xml_file = tempfile::Builder::new()
+        .suffix(".xml")
+        .tempfile()
+        .map_err(|e| format!("创建计划任务临时文件失败: {}", e))?;
+    let mut bytes = vec![0xFF, 0xFE];
+    bytes.extend(xml.encode_utf16().flat_map(u16::to_le_bytes));
+    xml_file
+        .write_all(&bytes)
+        .and_then(|_| xml_file.flush())
+        .map_err(|e| format!("写入计划任务临时文件失败: {}", e))?;
+    // 关闭文件句柄再交给 schtasks，否则会因共享冲突无法读取；路径在离开作用域时自动删除
+    let xml_path = xml_file.into_temp_path();
+
+    // 触发器：登录后延迟 30 秒再启动，降低桌面会话尚未完全就绪时的白屏/卡死概率
+    // 交互式运行：确保进程绑定到用户桌面会话，避免登录早期会话未就绪导致 WebView 白屏
     let output = std::process::Command::new("schtasks")
-        .args([
-            "/create",
-            "/tn",
-            task_name,
-            "/tr",
-            &format!("\"{}\" --autostart", exe),
-            "/sc",
-            "onlogon",
-            // 登录后延迟 30 秒再启动，降低桌面会话尚未完全就绪时的白屏/卡死概率
-            "/delay",
-            "0000:30",
-            // 强制交互式运行，确保进程绑定到用户桌面会话，避免登录早期会话未就绪导致 WebView 白屏
-            "/it",
-            "/rl",
-            "highest",
-            "/f",
-        ])
+        .args(["/create", "/tn", autostart_task_name(), "/xml"])
+        .arg(&xml_path)
+        .arg("/f")
         .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map_err(|e| format!("执行 schtasks 失败: {}", e))?;
@@ -780,43 +989,90 @@ fn create_schtask_autostart(suffix: Option<String>) -> Result<(), String> {
     Ok(())
 }
 
-/// 判断现有 MXU 自启动计划任务是否需要刷新参数
+/// 删除指定计划任务（不存在时忽略）
 #[cfg(windows)]
-fn schtask_autostart_needs_refresh() -> bool {
-    use regex::Regex;
-
+fn delete_schtask(task_name: &str) {
     use std::os::windows::process::CommandExt;
-    let output = match std::process::Command::new("schtasks")
-        .args(["/query", "/tn", "MXU", "/xml"])
+    let result = std::process::Command::new("schtasks")
+        .args(["/delete", "/tn", task_name, "/f"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    match result {
+        Ok(o) if o.status.success() => {}
+        Ok(o) => warn!(
+            "删除计划任务 {} 失败: {}",
+            task_name,
+            String::from_utf8_lossy(&o.stderr)
+        ),
+        Err(e) => warn!("删除计划任务 {} 失败: {}", task_name, e),
+    }
+}
+
+/// 查询计划任务的 XML 定义，任务不存在或查询失败时返回 None
+#[cfg(windows)]
+fn query_schtask_xml(task_name: &str) -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    match std::process::Command::new("schtasks")
+        .args(["/query", "/tn", task_name, "/xml"])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
     {
-        Ok(o) if o.status.success() => o,
-        _ => return false, // 不存在任务或查询失败，不做迁移
-    };
+        Ok(o) if o.status.success() => Some(String::from_utf8_lossy(&o.stdout).into_owned()),
+        _ => None,
+    }
+}
 
-    let xml = String::from_utf8_lossy(&output.stdout);
-    let tag_equals = |tag: &str, expected: &str| -> bool {
-        let pattern = format!(
-            r"(?is)<\s*{}\s*>\s*{}\s*<\s*/\s*{}\s*>",
-            regex::escape(tag),
-            regex::escape(expected),
-            regex::escape(tag)
-        );
-        Regex::new(&pattern)
-            .map(|re| re.is_match(&xml))
-            .unwrap_or(false)
+#[cfg(windows)]
+fn xml_tag_equals(xml: &str, tag: &str, expected: &str) -> bool {
+    use regex::Regex;
+
+    let pattern = format!(
+        r"(?is)<\s*{}\s*>\s*{}\s*<\s*/\s*{}\s*>",
+        regex::escape(tag),
+        regex::escape(expected),
+        regex::escape(tag)
+    );
+    Regex::new(&pattern)
+        .map(|re| re.is_match(xml))
+        .unwrap_or(false)
+}
+
+/// 判断计划任务是否处于启用状态
+///
+/// 任务级启用状态记录在 `<Settings>` 下的 `<Enabled>`，触发器里也有同名标签，
+/// 因此只在 `<Settings>` 内判断；缺省视为启用
+#[cfg(windows)]
+fn schtask_xml_is_enabled(xml: &str) -> bool {
+    use regex::Regex;
+
+    let settings = Regex::new(r"(?is)<\s*Settings\s*>(.*?)<\s*/\s*Settings\s*>")
+        .ok()
+        .and_then(|re| re.captures(xml))
+        .and_then(|caps| caps.get(1))
+        .map(|m| m.as_str())
+        .unwrap_or("");
+    !xml_tag_equals(settings, "Enabled", "false")
+}
+
+/// 判断现有 MXU 自启动计划任务是否需要刷新参数
+#[cfg(windows)]
+fn schtask_autostart_needs_refresh() -> bool {
+    let xml = match query_schtask_xml(autostart_task_name()) {
+        Some(xml) => xml,
+        None => return false, // 不存在任务或查询失败，不做迁移
     };
+    let tag_equals = |tag: &str, expected: &str| xml_tag_equals(&xml, tag, expected);
 
     // 尊重用户手动禁用：禁用状态下不自动重建
-    let enabled = tag_equals("Enabled", "true");
-    if !enabled {
+    if !schtask_xml_is_enabled(&xml) {
         return false;
     }
 
     let has_interactive = tag_equals("LogonType", "InteractiveToken");
     let has_delay_30s = tag_equals("Delay", "PT30S");
-    !(has_interactive && has_delay_30s)
+    // 旧任务没有 Priority 标签（即默认的 7），需要重建
+    let has_priority = tag_equals("Priority", AUTOSTART_TASK_PRIORITY);
+    !(has_interactive && has_delay_30s && has_priority)
 }
 
 /// 清理旧版注册表自启动条目（tauri-plugin-autostart 遗留）
@@ -860,10 +1116,10 @@ fn has_legacy_registry_autostart() -> bool {
 
 /// 通过 Windows 任务计划程序启用开机自启动（以最高权限运行，避免 UAC 弹窗）
 #[tauri::command]
-pub fn autostart_enable(suffix: Option<String>) -> Result<(), String> {
+pub fn autostart_enable() -> Result<(), String> {
     #[cfg(windows)]
     {
-        create_schtask_autostart(suffix)?;
+        create_schtask_autostart()?;
         remove_legacy_registry_autostart();
         Ok(())
     }
@@ -875,16 +1131,12 @@ pub fn autostart_enable(suffix: Option<String>) -> Result<(), String> {
 
 /// 通过 Windows 任务计划程序禁用开机自启动
 #[tauri::command]
-pub fn autostart_disable(suffix: Option<String>) -> Result<(), String> {
+pub fn autostart_disable() -> Result<(), String> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let task_name = match suffix {
-            Some(suffix) => &format!("MXU-{}", suffix),
-            None => "MXU",
-        };
         let _ = std::process::Command::new("schtasks")
-            .args(["/delete", "/tn", task_name, "/f"])
+            .args(["/delete", "/tn", autostart_task_name(), "/f"])
             .creation_flags(CREATE_NO_WINDOW)
             .output()
             .map_err(|e| format!("执行 schtasks 失败: {}", e))?;
@@ -900,16 +1152,12 @@ pub fn autostart_disable(suffix: Option<String>) -> Result<(), String> {
 
 /// 查询是否存在自启动（任务计划程序或旧版注册表）
 #[tauri::command]
-pub fn autostart_is_enabled(suffix: Option<String>) -> bool {
+pub fn autostart_is_enabled() -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let task_name = match suffix {
-            Some(suffix) => &format!("MXU-{}", suffix),
-            None => "MXU",
-        };
         let schtask = std::process::Command::new("schtasks")
-            .args(["/query", "/tn", task_name])
+            .args(["/query", "/tn", autostart_task_name()])
             .creation_flags(CREATE_NO_WINDOW)
             .output()
             .map(|o| o.status.success())
@@ -1001,4 +1249,32 @@ pub fn get_webview2_dir() -> WebView2DirInfo {
             system: true,
         }
     }
+}
+
+// 隐藏窗口时 WebKit 可能暂停 JS 计时器。只在 Rust 等到下一个分钟边界，
+// 匹配、去重及任务启动仍复用前端同一条路径，不重放已经过去的分钟。
+#[cfg(any(target_os = "macos", test))]
+fn until_next_minute(unix_ms: i64) -> std::time::Duration {
+    std::time::Duration::from_millis(60_000 - unix_ms.rem_euclid(60_000) as u64)
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub async fn wait_for_schedule_minute() {
+    // 系统时间可能被手动调整。短间隔核对墙上时间，跨分钟只通知一次。
+    let mut now = chrono::Utc::now().timestamp_millis();
+    let minute = now.div_euclid(60_000);
+    while now.div_euclid(60_000) == minute {
+        let delay = until_next_minute(now).min(std::time::Duration::from_secs(15));
+        tokio::time::sleep(delay).await;
+        now = chrono::Utc::now().timestamp_millis();
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn schedule_wait_targets_the_next_wall_clock_minute() {
+    assert_eq!(until_next_minute(120_000).as_millis(), 60_000);
+    assert_eq!(until_next_minute(137_800).as_millis(), 42_200);
+    assert_eq!(until_next_minute(179_999).as_millis(), 1);
 }

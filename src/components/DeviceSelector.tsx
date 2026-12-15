@@ -1,3 +1,4 @@
+import { getControllerDisplayOptions } from '@/utils/controllerDisplay';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -19,7 +20,11 @@ import { maaService } from '@/services/maaService';
 import { useAppStore } from '@/stores/appStore';
 import type { AdbDevice, Win32Window, ControllerConfig } from '@/types/maa';
 import type { ControllerItem } from '@/types/interface';
-import { parseWin32ScreencapMethod, parseWin32InputMethod } from '@/types/maa';
+import {
+  buildDesktopWindowControllerConfig,
+  getDesktopWindowFilters,
+  isDesktopWindowControllerType,
+} from '@/utils/controller';
 import { loggers } from '@/utils/logger';
 
 const log = loggers.device;
@@ -46,17 +51,14 @@ export function DeviceSelector({
   const {
     cachedAdbDevices,
     cachedWin32Windows,
-    cachedWlrootsSockets,
     setCachedAdbDevices,
     setCachedWin32Windows,
-    setCachedWlrootsSockets,
     registerCtrlIdName,
   } = useAppStore();
 
   // 选中的设备（本地状态）
   const [selectedAdbDevice, setSelectedAdbDevice] = useState<AdbDevice | null>(null);
   const [selectedWindow, setSelectedWindow] = useState<Win32Window | null>(null);
-  const [selectedWlrootsSocket, setSelectedWlrootsSocket] = useState<string | null>(null);
 
   const [showDropdown, setShowDropdown] = useState(false);
 
@@ -101,6 +103,9 @@ export function DeviceSelector({
   }, [showDropdown]);
 
   const controllerType = controllerDef.type;
+  const isDesktopWindowController = isDesktopWindowControllerType(controllerType);
+  const { classRegex: desktopWindowClassRegex, titleRegex: desktopWindowTitleRegex } =
+    getDesktopWindowFilters(controllerDef);
 
   // PlayCover 地址输入
   const [playcoverAddress, setPlaycoverAddress] = useState('127.0.0.1:1717');
@@ -139,11 +144,7 @@ export function DeviceSelector({
   }, [pendingCtrlId, onConnectionChange]);
 
   // 判断是否需要搜索设备（PlayCover 不需要搜索）
-  const needsDeviceSearch =
-    controllerType === 'Adb' ||
-    controllerType === 'Win32' ||
-    controllerType === 'WlRoots' ||
-    controllerType === 'Gamepad';
+  const needsDeviceSearch = controllerType === 'Adb' || isDesktopWindowController;
 
   // 初始化 MaaFramework（如果还没初始化）
   const ensureMaaInitialized = async () => {
@@ -180,25 +181,16 @@ export function DeviceSelector({
         if (devices.length > 0) {
           setShowDropdown(true);
         }
-      } else if (controllerType === 'Win32' || controllerType === 'Gamepad') {
-        const classRegex = controllerDef.win32?.class_regex || controllerDef.gamepad?.class_regex;
-        const windowRegex =
-          controllerDef.win32?.window_regex || controllerDef.gamepad?.window_regex;
-        const windows = await maaService.findWin32Windows(classRegex, windowRegex);
+      } else if (isDesktopWindowController) {
+        const windows = await maaService.findWin32Windows(
+          desktopWindowClassRegex,
+          desktopWindowTitleRegex,
+        );
         setCachedWin32Windows(windows);
         if (windows.length === 1) {
           setSelectedWindow(windows[0]);
         }
         if (windows.length > 0) {
-          setShowDropdown(true);
-        }
-      } else if (controllerType === 'WlRoots') {
-        const sockets = await maaService.findWlrootsSockets();
-        setCachedWlrootsSockets(sockets);
-        if (sockets.length === 1) {
-          setSelectedWlrootsSocket(sockets[0]);
-        }
-        if (sockets.length > 0) {
           setShowDropdown(true);
         }
       }
@@ -235,34 +227,22 @@ export function DeviceSelector({
           screencap_methods: selectedAdbDevice.screencap_methods,
           input_methods: selectedAdbDevice.input_methods,
           config: selectedAdbDevice.config,
-          display_short_side: controllerDef.display_short_side,
+          ...getControllerDisplayOptions(controllerDef),
         };
-      } else if (controllerType === 'Win32' && selectedWindow) {
-        config = {
-          type: 'Win32',
-          handle: selectedWindow.handle,
-          screencap_method: parseWin32ScreencapMethod(controllerDef.win32?.screencap || ''),
-          mouse_method: parseWin32InputMethod(controllerDef.win32?.mouse || ''),
-          keyboard_method: parseWin32InputMethod(controllerDef.win32?.keyboard || ''),
-          display_short_side: controllerDef.display_short_side,
-        };
-      } else if (controllerType === 'WlRoots' && selectedWlrootsSocket) {
-        config = {
-          type: 'WlRoots',
-          wlr_socket_path: selectedWlrootsSocket,
-          use_win32_vk_code: controllerDef.wlroots?.use_win32_vk_code ?? false,
-        };
+      } else if (isDesktopWindowController && selectedWindow) {
+        const desktopConfig = buildDesktopWindowControllerConfig(
+          controllerDef,
+          selectedWindow.handle,
+        );
+        if (!desktopConfig) {
+          throw new Error(t('controller.selectWindow'));
+        }
+        config = desktopConfig;
       } else if (controllerType === 'PlayCover') {
         config = {
           type: 'PlayCover',
           address: playcoverAddress,
-          display_short_side: controllerDef.display_short_side,
-        };
-      } else if (controllerType === 'Gamepad' && selectedWindow) {
-        config = {
-          type: 'Gamepad',
-          handle: selectedWindow.handle,
-          display_short_side: controllerDef.display_short_side,
+          ...getControllerDisplayOptions(controllerDef),
         };
       } else {
         throw new Error('请先选择设备');
@@ -276,12 +256,9 @@ export function DeviceSelector({
       if (controllerType === 'Adb' && selectedAdbDevice) {
         deviceName = selectedAdbDevice.name || selectedAdbDevice.address;
         targetType = 'device';
-      } else if ((controllerType === 'Win32' || controllerType === 'Gamepad') && selectedWindow) {
+      } else if (isDesktopWindowController && selectedWindow) {
         deviceName = selectedWindow.window_name || selectedWindow.class_name;
         targetType = 'window';
-      } else if (controllerType === 'WlRoots' && selectedWlrootsSocket) {
-        deviceName = selectedWlrootsSocket;
-        targetType = 'device';
       } else if (controllerType === 'PlayCover') {
         deviceName = playcoverAddress;
         targetType = 'device';
@@ -317,12 +294,10 @@ export function DeviceSelector({
     if (controllerType === 'Adb' && selectedAdbDevice) {
       return `${selectedAdbDevice.name} (${selectedAdbDevice.address})`;
     }
-    if ((controllerType === 'Win32' || controllerType === 'Gamepad') && selectedWindow) {
+    if (isDesktopWindowController && selectedWindow) {
       return selectedWindow.window_name || selectedWindow.class_name;
     }
-    if (controllerType === 'WlRoots' && selectedWlrootsSocket) {
-      return selectedWlrootsSocket;
-    }
+
     return t('controller.selectController');
   };
 
@@ -350,7 +325,7 @@ export function DeviceSelector({
         screencap_methods: device.screencap_methods,
         input_methods: device.input_methods,
         config: device.config,
-        display_short_side: controllerDef.display_short_side,
+        ...getControllerDisplayOptions(controllerDef),
       };
 
       const ctrlId = await maaService.connectController(instanceId, config);
@@ -386,67 +361,15 @@ export function DeviceSelector({
 
       await maaService.createInstance(instanceId).catch(() => {});
 
-      let config: ControllerConfig;
-      if (controllerType === 'Win32') {
-        config = {
-          type: 'Win32',
-          handle: win.handle,
-          screencap_method: parseWin32ScreencapMethod(controllerDef.win32?.screencap || ''),
-          mouse_method: parseWin32InputMethod(controllerDef.win32?.mouse || ''),
-          keyboard_method: parseWin32InputMethod(controllerDef.win32?.keyboard || ''),
-          display_short_side: controllerDef.display_short_side,
-        };
-      } else {
-        config = {
-          type: 'Gamepad',
-          handle: win.handle,
-          display_short_side: controllerDef.display_short_side,
-        };
+      const config = buildDesktopWindowControllerConfig(controllerDef, win.handle);
+      if (!config) {
+        throw new Error(t('controller.selectWindow'));
       }
 
       const ctrlId = await maaService.connectController(instanceId, config);
 
       // 注册 ctrl_id 与窗口名/类型的映射
       registerCtrlIdName(instanceId, ctrlId, win.window_name || win.class_name, 'window');
-
-      // 记录等待中的 ctrl_id，后续由回调处理完成状态
-      setPendingCtrlId(ctrlId);
-    } catch (err) {
-      log.error('自动连接失败:', err);
-      setError(err instanceof Error ? err.message : '连接失败');
-      setIsConnected(false);
-      onConnectionChange?.(false);
-      setIsConnecting(false);
-    }
-  };
-
-  // 选择 WlRoots socket 并自动连接
-  const handleSelectWlrootsSocket = async (socketPath: string) => {
-    setSelectedWlrootsSocket(socketPath);
-    setShowDropdown(false);
-
-    // 自动连接
-    setIsConnecting(true);
-    setError(null);
-
-    try {
-      const initialized = await ensureMaaInitialized();
-      if (!initialized) {
-        throw new Error('无法初始化 MaaFramework，请确保 MaaFramework 动态库在正确的位置');
-      }
-
-      await maaService.createInstance(instanceId).catch(() => {});
-
-      const config: ControllerConfig = {
-        type: 'WlRoots',
-        wlr_socket_path: socketPath,
-        use_win32_vk_code: controllerDef.wlroots?.use_win32_vk_code ?? false,
-      };
-
-      const ctrlId = await maaService.connectController(instanceId, config);
-
-      // 注册 ctrl_id 与窗口名/类型的映射
-      registerCtrlIdName(instanceId, ctrlId, socketPath, 'device');
 
       // 记录等待中的 ctrl_id，后续由回调处理完成状态
       setPendingCtrlId(ctrlId);
@@ -470,7 +393,7 @@ export function DeviceSelector({
         onClick: () => handleSelectAdbDevice(device),
       }));
     }
-    if (controllerType === 'Win32' || controllerType === 'Gamepad') {
+    if (isDesktopWindowController) {
       return cachedWin32Windows.map((window) => ({
         id: String(window.handle),
         name: window.window_name || '(无标题)',
@@ -479,23 +402,15 @@ export function DeviceSelector({
         onClick: () => handleSelectWindow(window),
       }));
     }
-    if (controllerType === 'WlRoots') {
-      return cachedWlrootsSockets.map((socket) => ({
-        id: `wlr:${socket}`,
-        name: socket,
-        description: socket,
-        selected: selectedWlrootsSocket === socket,
-        onClick: () => handleSelectWlrootsSocket(socket),
-      }));
-    }
+
     return [];
   };
 
   // 判断是否可以连接
   const canConnect = () => {
     if (controllerType === 'Adb') return !!selectedAdbDevice;
-    if (controllerType === 'Win32' || controllerType === 'Gamepad') return !!selectedWindow;
-    if (controllerType === 'WlRoots') return !!selectedWlrootsSocket;
+    if (isDesktopWindowController) return !!selectedWindow;
+
     if (controllerType === 'PlayCover') return playcoverAddress.trim().length > 0;
     return false;
   };
@@ -508,8 +423,8 @@ export function DeviceSelector({
       case 'Adb':
         return <Smartphone className="w-4 h-4" />;
       case 'Win32':
-      case 'WlRoots':
         return <Monitor className="w-4 h-4" />;
+      case 'MacOS':
       case 'PlayCover':
         return <Apple className="w-4 h-4" />;
       case 'Gamepad':
@@ -526,10 +441,10 @@ export function DeviceSelector({
         return t('controller.adb');
       case 'Win32':
         return t('controller.win32');
-      case 'WlRoots':
-        return t('controller.wlroots');
       case 'PlayCover':
         return t('controller.playcover');
+      case 'MacOS':
+        return t('controller.macos');
       case 'Gamepad':
         return t('controller.gamepad');
       default:
@@ -599,13 +514,7 @@ export function DeviceSelector({
               <span
                 className={clsx(
                   'truncate',
-                  (
-                    controllerType === 'Adb'
-                      ? selectedAdbDevice
-                      : controllerType === 'WlRoots'
-                        ? selectedWlrootsSocket
-                        : selectedWindow
-                  )
+                  (controllerType === 'Adb' ? selectedAdbDevice : selectedWindow)
                     ? 'text-text-primary'
                     : 'text-text-muted',
                 )}
@@ -624,7 +533,7 @@ export function DeviceSelector({
             {showDropdown && dropdownPos && (
               <div
                 ref={menuRef}
-                className="fixed z-[100] bg-bg-secondary border border-border rounded-lg shadow-lg max-h-60 overflow-y-auto"
+                className="mxu-overlay-surface fixed z-[100] bg-bg-secondary border border-border rounded-lg shadow-lg max-h-60 overflow-y-auto"
                 style={{
                   top: dropdownPos.top,
                   left: dropdownPos.left,
@@ -672,7 +581,7 @@ export function DeviceSelector({
                 : 'hover:bg-bg-hover hover:border-accent',
             )}
             title={
-              controllerType === 'Win32' || controllerType === 'Gamepad'
+              isDesktopWindowController
                 ? t('controller.refreshWindows')
                 : t('controller.refreshDevices')
             }
@@ -706,8 +615,8 @@ export function DeviceSelector({
           className={clsx(
             'w-full flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-colors',
             isConnecting || !canConnect()
-              ? 'bg-accent/50 text-white/70 cursor-not-allowed'
-              : 'bg-accent text-white hover:bg-accent-hover',
+              ? 'bg-bg-active text-text-muted cursor-not-allowed'
+              : 'accent-action',
           )}
         >
           {isConnecting ? (

@@ -2,13 +2,13 @@
 //!
 //! 包含 Tauri 命令使用的数据结构和枚举
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
-use std::process::Child;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use super::agent_process::{disconnect_clients, AgentChild, AgentRegistry};
+use super::run_completion::TaskOutcome;
 use serde::{Deserialize, Serialize};
 
 use maa_framework::agent_client::AgentClient;
@@ -61,6 +61,14 @@ pub struct Win32Window {
     pub window_name: String,
 }
 
+/// gamescope 实例（同一 display 上的截图节点 + libei 输入 socket）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GamescopeInstance {
+    pub display_no: u32,
+    pub pipewire_node_id: u32,
+    pub eis_socket_path: String,
+}
+
 /// 控制器类型
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(tag = "type")]
@@ -73,21 +81,92 @@ pub enum ControllerConfig {
         config: String,
         #[serde(default)]
         display_short_side: Option<i32>,
+        #[serde(default)]
+        display_long_side: Option<i32>,
+        #[serde(default)]
+        display_expand: Option<[i32; 2]>,
+        #[serde(default)]
+        display_raw: Option<bool>,
     },
-    Win32 {
-        handle: u64,
+    HarmonyOS {
+        name: String,
+        hdc_path: String,
+        hdc_serial: String,
+        #[serde(default)]
+        display_short_side: Option<i32>,
+        #[serde(default)]
+        display_long_side: Option<i32>,
+        #[serde(default)]
+        display_expand: Option<[i32; 2]>,
+        #[serde(default)]
+        display_raw: Option<bool>,
+    },
+    Browser {
+        name: String,
+        target_id: String,
+        endpoint: Option<String>,
+        executable: Option<String>,
+        user_data_dir: Option<String>,
+        #[serde(default)]
+        display_short_side: Option<i32>,
+        #[serde(default)]
+        display_long_side: Option<i32>,
+        #[serde(default)]
+        display_expand: Option<[i32; 2]>,
+        #[serde(default)]
+        display_raw: Option<bool>,
+    },
+    Win32Deferred {
+        name: String,
         screencap_method: u64,
         mouse_method: u64,
         keyboard_method: u64,
         #[serde(default)]
         display_short_side: Option<i32>,
-    },
-    WlRoots {
-        wlr_socket_path: String,
         #[serde(default)]
-        use_win32_vk_code: bool,
+        display_long_side: Option<i32>,
+        #[serde(default)]
+        display_expand: Option<[i32; 2]>,
+        #[serde(default)]
+        display_raw: Option<bool>,
+    },
+    Win32ChildSession {
+        name: String,
         #[serde(default)]
         display_short_side: Option<i32>,
+        #[serde(default)]
+        display_long_side: Option<i32>,
+        #[serde(default)]
+        display_expand: Option<[i32; 2]>,
+        #[serde(default)]
+        display_raw: Option<bool>,
+    },
+    Win32 {
+        handle: std::num::NonZeroU64,
+        screencap_method: u64,
+        mouse_method: u64,
+        keyboard_method: u64,
+        #[serde(default)]
+        display_short_side: Option<i32>,
+        #[serde(default)]
+        display_long_side: Option<i32>,
+        #[serde(default)]
+        display_expand: Option<[i32; 2]>,
+        #[serde(default)]
+        display_raw: Option<bool>,
+    },
+    MacOS {
+        handle: u64,
+        screencap_method: u64,
+        input_method: u64,
+        #[serde(default)]
+        display_short_side: Option<i32>,
+        #[serde(default)]
+        display_long_side: Option<i32>,
+        #[serde(default)]
+        display_expand: Option<[i32; 2]>,
+        #[serde(default)]
+        display_raw: Option<bool>,
     },
     Gamepad {
         handle: u64,
@@ -97,6 +176,29 @@ pub enum ControllerConfig {
         screencap_method: Option<u64>,
         #[serde(default)]
         display_short_side: Option<i32>,
+        #[serde(default)]
+        display_long_side: Option<i32>,
+        #[serde(default)]
+        display_expand: Option<[i32; 2]>,
+        #[serde(default)]
+        display_raw: Option<bool>,
+    },
+    #[serde(rename = "IOS")]
+    Ios {
+        udid: String,
+        #[serde(default)]
+        connection: super::ios::Transport,
+        screencap: Option<String>,
+        #[serde(default)]
+        config: serde_json::Map<String, serde_json::Value>,
+        #[serde(default)]
+        display_short_side: Option<i32>,
+        #[serde(default)]
+        display_long_side: Option<i32>,
+        #[serde(default)]
+        display_expand: Option<[i32; 2]>,
+        #[serde(default)]
+        display_raw: Option<bool>,
     },
     PlayCover {
         address: String,
@@ -104,13 +206,459 @@ pub enum ControllerConfig {
         uuid: Option<String>,
         #[serde(default)]
         display_short_side: Option<i32>,
+        #[serde(default)]
+        display_long_side: Option<i32>,
+        #[serde(default)]
+        display_expand: Option<[i32; 2]>,
+        #[serde(default)]
+        display_raw: Option<bool>,
     },
-    /// 空 controller：截图返回纯黑图、输入 no-op。
-    /// 用于在游戏未连接/已关闭时执行不依赖游戏画面的 MXU 特殊任务。
-    Dummy {
+    Custom {
+        name: String,
         #[serde(default)]
         display_short_side: Option<i32>,
+        #[serde(default)]
+        display_long_side: Option<i32>,
+        #[serde(default)]
+        display_expand: Option<[i32; 2]>,
+        #[serde(default)]
+        display_raw: Option<bool>,
     },
+    /// Linux 原生控制器（截图：Wlr/PipeWire，输入：Wlr/UInput/Libei）
+    Linux {
+        screencap_method: u64,
+        input_method: u64,
+        #[serde(default)]
+        pipewire_source: Option<String>,
+        #[serde(default)]
+        wlr_socket_path: Option<String>,
+        #[serde(default)]
+        weston_socket_path: Option<String>,
+        #[serde(default)]
+        pw_socket_fd: Option<i32>,
+        #[serde(default)]
+        pw_node_id: Option<u32>,
+        #[serde(default)]
+        uinput_path: Option<String>,
+        #[serde(default)]
+        uinput_screen_width: Option<i32>,
+        #[serde(default)]
+        uinput_screen_height: Option<i32>,
+        #[serde(default)]
+        eis_socket_path: Option<String>,
+        #[serde(default)]
+        use_win32_vk_code: Option<bool>,
+        #[serde(default)]
+        display_short_side: Option<i32>,
+        #[serde(default)]
+        display_long_side: Option<i32>,
+        #[serde(default)]
+        display_expand: Option<[i32; 2]>,
+        #[serde(default)]
+        display_raw: Option<bool>,
+    },
+}
+
+impl ControllerConfig {
+    pub fn display_options(&self) -> super::controller_display::DisplayOptions {
+        match self {
+            Self::Adb {
+                display_short_side,
+                display_long_side,
+                display_expand,
+                display_raw,
+                ..
+            }
+            | Self::HarmonyOS {
+                display_short_side,
+                display_long_side,
+                display_expand,
+                display_raw,
+                ..
+            }
+            | Self::Browser {
+                display_short_side,
+                display_long_side,
+                display_expand,
+                display_raw,
+                ..
+            }
+            | Self::Win32Deferred {
+                display_short_side,
+                display_long_side,
+                display_expand,
+                display_raw,
+                ..
+            }
+            | Self::Win32ChildSession {
+                display_short_side,
+                display_long_side,
+                display_expand,
+                display_raw,
+                ..
+            }
+            | Self::Win32 {
+                display_short_side,
+                display_long_side,
+                display_expand,
+                display_raw,
+                ..
+            }
+            | Self::MacOS {
+                display_short_side,
+                display_long_side,
+                display_expand,
+                display_raw,
+                ..
+            }
+            | Self::Gamepad {
+                display_short_side,
+                display_long_side,
+                display_expand,
+                display_raw,
+                ..
+            }
+            | Self::Ios {
+                display_short_side,
+                display_long_side,
+                display_expand,
+                display_raw,
+                ..
+            }
+            | Self::PlayCover {
+                display_short_side,
+                display_long_side,
+                display_expand,
+                display_raw,
+                ..
+            }
+            | Self::Custom {
+                display_short_side,
+                display_long_side,
+                display_expand,
+                display_raw,
+                ..
+            }
+            | Self::Linux {
+                display_short_side,
+                display_long_side,
+                display_expand,
+                display_raw,
+                ..
+            } => super::controller_display::DisplayOptions {
+                short: *display_short_side,
+                long: *display_long_side,
+                expand: *display_expand,
+                raw: *display_raw,
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        ControllerConfig, ControllerEventSubscribers, InstanceRuntime, MaaCallbackEvent,
+        TaskOutcome,
+    };
+
+    #[test]
+    fn idle_submission_clears_cancelled_queue_even_without_an_idle_state_query() {
+        let mut instance = InstanceRuntime::default();
+        instance.stop_in_progress = true;
+        instance.stop_started_at = Some(std::time::Instant::now());
+        // Task 2 was cancelled before it could emit a terminal callback.
+        instance.task_run_state.pending_task_ids = vec![1, 2];
+        instance.task_results.insert(1, TaskOutcome::Failed);
+        instance
+            .task_run_state
+            .statuses
+            .insert("old".to_string(), "failed".to_string());
+        let coordinator = std::sync::Arc::clone(&instance.run_completion);
+        let _permit = coordinator.acquire_start();
+        assert!(instance.is_running()); // Startup itself counts as running.
+        assert!(instance.prepare_submission(false).unwrap()); // Must inspect true Tasker idle.
+        assert!(!instance.stop_in_progress);
+        assert!(instance.stop_started_at.is_none());
+        assert!(instance.task_run_state.pending_task_ids.is_empty());
+        assert!(instance.task_results.is_empty());
+        assert_eq!(
+            instance.task_run_state.statuses.get("old").unwrap(),
+            "failed"
+        );
+        instance.task_run_state.pending_task_ids.push(3);
+        instance.task_results.insert(3, TaskOutcome::Succeeded);
+        assert_eq!(
+            super::super::run_completion::task_queue_result(
+                &instance.task_run_state.pending_task_ids,
+                &instance.task_results,
+            ),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn resetting_an_active_queue_is_rejected_without_losing_old_tasks() {
+        let mut instance = InstanceRuntime::default();
+        instance.task_ids = vec![1, 2];
+        instance.task_run_state.pending_task_ids = vec![1, 2];
+        instance.task_results.insert(1, TaskOutcome::Succeeded);
+        instance.task_run_state.overall_status = Some("Running".to_string());
+        instance.run_completion.reset();
+        let generation = instance.run_completion.generation();
+
+        assert_eq!(
+            instance.prepare_submission_for(true, true).unwrap_err(),
+            "TASK_QUEUE_ALREADY_RUNNING"
+        );
+        assert_eq!(instance.task_ids, [1, 2]);
+        assert_eq!(instance.task_run_state.pending_task_ids, [1, 2]);
+        assert_eq!(instance.task_results.get(&1), Some(&TaskOutcome::Succeeded));
+        assert_eq!(instance.queue_result(), None);
+        assert_eq!(instance.run_completion.generation(), generation);
+
+        // An explicit append belongs to the same run and retains earlier IDs.
+        assert!(!instance.prepare_submission_for(true, false).unwrap());
+        instance.task_run_state.pending_task_ids.push(3);
+        instance.task_results.insert(3, TaskOutcome::Succeeded);
+        assert_eq!(instance.queue_result(), None);
+        instance.task_results.insert(2, TaskOutcome::Failed);
+        assert_eq!(instance.queue_result(), Some(false));
+        assert_eq!(instance.run_completion.generation(), generation);
+
+        instance.stop_in_progress = true;
+        assert_eq!(
+            instance.prepare_submission_for(true, false).unwrap_err(),
+            "TASKER_STOPPING"
+        );
+        assert_eq!(instance.task_run_state.pending_task_ids, [1, 2, 3]);
+    }
+
+    #[test]
+    fn empty_and_rejected_submissions_complete_without_framework_callbacks() {
+        for rejected in [false, true] {
+            let mut instance = InstanceRuntime::default();
+            let coordinator = std::sync::Arc::clone(&instance.run_completion);
+            let startup = coordinator.acquire_start();
+            instance.prepare_submission(false).unwrap();
+            // No post_task succeeded, so there is no terminal event to wait for.
+            instance.submission_failed = rejected;
+            let result = instance.queue_result().unwrap();
+            assert_eq!(result, !rejected);
+            let (_, completion) = instance.begin_completion(result).unwrap();
+            assert!(instance.is_running());
+            assert!(instance.begin_completion(result).is_none());
+            drop(startup);
+            let events = std::cell::RefCell::new(Vec::new());
+            completion.finish_when_idle(
+                || false,
+                || events.borrow_mut().push("cleanup"),
+                || events.borrow_mut().push("completed"),
+            );
+            assert!(!instance.is_running());
+            assert_eq!(*events.borrow(), ["cleanup", "completed"]);
+            assert_eq!(
+                instance.task_run_state.overall_status.as_deref(),
+                Some(if rejected { "Failed" } else { "Succeeded" })
+            );
+        }
+    }
+
+    #[test]
+    fn rejected_posts_make_a_partially_submitted_queue_fail_after_the_rest_finish() {
+        let mut instance = InstanceRuntime::default();
+        instance.prepare_submission(false).unwrap();
+        instance.task_run_state.pending_task_ids.push(7);
+        instance.submission_failed = true;
+        assert_eq!(instance.queue_result(), None);
+        instance.task_results.insert(7, TaskOutcome::Succeeded);
+        assert_eq!(instance.queue_result(), Some(false));
+        // Failure does not leak into a later run.
+        instance.prepare_submission(false).unwrap();
+        assert!(!instance.submission_failed);
+    }
+
+    #[test]
+    fn cancellation_can_finish_without_any_terminal_task_callback() {
+        let mut instance = InstanceRuntime::default();
+        instance.prepare_submission(false).unwrap();
+        instance.task_run_state.pending_task_ids = vec![1, 2, 3];
+        instance.task_results.insert(1, TaskOutcome::Succeeded);
+        instance.task_run_state.statuses.extend([
+            ("A".into(), "succeeded".into()),
+            ("B".into(), "running".into()),
+            ("C".into(), "pending".into()),
+        ]);
+        let (_, completion) = instance.begin_stop().unwrap();
+        assert_eq!(instance.task_run_state.statuses["A"], "succeeded");
+        assert_eq!(instance.task_run_state.statuses["B"], "cancelled");
+        assert_eq!(instance.task_run_state.statuses["C"], "cancelled");
+        assert!(instance.is_running());
+        assert_eq!(
+            instance.task_run_state.overall_status.as_deref(),
+            Some("Failed")
+        );
+        completion.finish_when_idle(|| false, || {}, || {});
+        assert!(!instance.is_running());
+        assert!(!completion.begin());
+    }
+
+    #[test]
+    fn abandoned_queue_cannot_be_reset_and_stays_idle_after_stop_flag_is_cleared() {
+        let mut instance = InstanceRuntime::default();
+        instance.prepare_submission(false).unwrap();
+        instance.task_run_state.pending_task_ids = vec![1, 2];
+        instance.task_run_state.overall_status = Some("Running".into());
+        instance.task_results.insert(1, TaskOutcome::Succeeded);
+        let generation = instance.run_completion.generation();
+        assert!(
+            instance.is_running(),
+            "native idle does not finish abandoned accepted IDs"
+        );
+        assert_eq!(
+            instance.prepare_submission(false).unwrap_err(),
+            "TASK_QUEUE_ABANDONED"
+        );
+        assert_eq!(instance.run_completion.generation(), generation);
+        assert_eq!(instance.task_run_state.pending_task_ids, [1, 2]);
+
+        let (_, finishing) = instance.begin_stop().unwrap();
+        finishing.finish_when_idle(|| false, || {}, || {});
+        for _ in 0..3 {
+            assert!(!instance.is_running());
+            // The desktop and HTTP snapshot handlers clear this transient flag.
+            instance.stop_in_progress = false;
+            instance.stop_started_at = None;
+        }
+        assert_eq!(
+            instance.task_run_state.overall_status.as_deref(),
+            Some("Failed")
+        );
+        assert!(instance.prepare_submission(false).unwrap());
+        assert_ne!(instance.run_completion.generation(), generation);
+    }
+
+    #[test]
+    fn cancellation_before_tasker_setup_is_not_cleared_by_preparation() {
+        let mut instance = InstanceRuntime::default();
+        let completion = std::sync::Arc::clone(&instance.run_completion);
+        let startup = completion.acquire_start();
+        assert!(completion.cancel_submission());
+        instance.stop_in_progress = true;
+        let (_, finishing) = instance.begin_completion(false).unwrap();
+        assert_eq!(
+            instance.prepare_submission(true).unwrap_err(),
+            "TASKER_STOPPING"
+        );
+        assert!(instance.stop_in_progress);
+        assert!(instance.tasker.is_none());
+        drop(startup);
+        finishing.finish_when_idle(|| false, || {}, || {});
+        let _next = completion.acquire_start();
+        instance.prepare_submission(true).unwrap();
+        assert!(!instance.stop_in_progress);
+        assert!(!completion.submission_cancelled());
+    }
+
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn shared_controller_callbacks_follow_subscription_lifecycle() {
+        let subscribers = ControllerEventSubscribers::default();
+        let received = Arc::new(Mutex::new(Vec::new()));
+        for instance_id in ["adb-a", "adb-b"] {
+            let received = Arc::clone(&received);
+            subscribers.subscribe(
+                instance_id,
+                Arc::new(move |message, details| {
+                    received.lock().unwrap().push((
+                        instance_id,
+                        message.to_string(),
+                        details.to_string(),
+                    ));
+                }),
+            );
+        }
+        subscribers.emit("Controller.Action.Succeeded", r#"{"ctrl_id":1}"#);
+        let mut first = received.lock().unwrap().drain(..).collect::<Vec<_>>();
+        first.sort();
+        assert_eq!(
+            first.iter().map(|event| event.0).collect::<Vec<_>>(),
+            ["adb-a", "adb-b"]
+        );
+        assert!(
+            first
+                .iter()
+                .all(|event| event.1 == "Controller.Action.Succeeded"
+                    && event.2 == r#"{"ctrl_id":1}"#)
+        );
+
+        // A switched controllers (or was destroyed); the shared handle still belongs to B.
+        subscribers.unsubscribe("adb-a");
+        subscribers.emit("Controller.Action.Failed", "{}");
+        assert_eq!(
+            *received.lock().unwrap(),
+            [(
+                "adb-b",
+                "Controller.Action.Failed".to_string(),
+                "{}".to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn controller_subscriber_can_unsubscribe_during_callback() {
+        let subscribers = Arc::new(ControllerEventSubscribers::default());
+        let weak_subscribers = Arc::downgrade(&subscribers);
+        let calls = Arc::new(Mutex::new(0));
+        let callback_calls = Arc::clone(&calls);
+        subscribers.subscribe(
+            "adb-a",
+            Arc::new(move |_, _| {
+                *callback_calls.lock().unwrap() += 1;
+                weak_subscribers.upgrade().unwrap().unsubscribe("adb-a");
+            }),
+        );
+        subscribers.emit("Controller.Action.Succeeded", "{}");
+        subscribers.emit("Controller.Action.Succeeded", "{}");
+        assert_eq!(*calls.lock().unwrap(), 1);
+    }
+
+    #[test]
+    fn tauri_callback_payload_preserves_instance_source() {
+        let event = MaaCallbackEvent {
+            instance_id: "adb-a".to_string(),
+            message: "Tasker.Task.Succeeded".to_string(),
+            details: r#"{"task_id":42}"#.to_string(),
+        };
+        let wire = serde_json::to_value(&event).unwrap();
+        assert_eq!(wire["instance_id"], "adb-a");
+        let decoded: MaaCallbackEvent = serde_json::from_value(wire).unwrap();
+        assert_eq!(decoded.instance_id, event.instance_id);
+        assert_eq!(decoded.message, event.message);
+        assert_eq!(decoded.details, event.details);
+    }
+
+    #[test]
+    fn deserializes_macos_controller_config_with_default_display_short_side() {
+        let config: ControllerConfig = serde_json::from_str(
+            r#"{"type":"MacOS","handle":42,"screencap_method":1,"input_method":2}"#,
+        )
+        .expect("MacOS controller config should deserialize");
+
+        assert_eq!(
+            config,
+            ControllerConfig::MacOS {
+                handle: 42,
+                screencap_method: 1,
+                input_method: 2,
+                display_short_side: None,
+                display_long_side: None,
+                display_expand: None,
+                display_raw: None,
+            }
+        );
+    }
 }
 
 /// 连接状态
@@ -129,12 +677,13 @@ pub enum TaskStatus {
     Running,
     Succeeded,
     Failed,
+    Cancelled,
 }
 
 /// 任务运行状态（后端管理，作为单一真相来源）
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TaskRunState {
-    /// selectedTaskId → status ("idle"/"pending"/"running"/"succeeded"/"failed")
+    /// selectedTaskId → status ("idle"/"pending"/"running"/"succeeded"/"failed"/"cancelled")
     pub statuses: HashMap<String, String>,
     /// maaTaskId → selectedTaskId
     pub mappings: HashMap<i64, String>,
@@ -155,7 +704,7 @@ pub struct InstanceState {
     pub resource_loaded: bool,
     /// Tasker 是否已初始化
     pub tasker_inited: bool,
-    /// 是否有任务正在运行（通过 MaaTaskerRunning API 查询）
+    /// 是否有任务正在运行或仍在等待本轮 Agent 注销完成
     pub is_running: bool,
     /// 任务运行状态（后端管理，包含逐任务状态、映射、队列）
     pub task_run_state: TaskRunState,
@@ -168,45 +717,25 @@ pub struct AllInstanceStates {
     pub cached_adb_devices: Vec<AdbDevice>,
     pub cached_win32_windows: Vec<Win32Window>,
     pub cached_wlroots_sockets: Vec<String>,
-}
-
-pub(crate) const AGENT_DISCONNECT_TIMEOUT_MS: i64 = 1_000;
-
-pub(crate) fn terminate_agent_child(mut child: Child) {
-    if matches!(child.try_wait(), Ok(Some(_))) {
-        return;
-    }
-    if child.kill().is_ok() {
-        let _ = child.wait();
-    }
-}
-
-pub(crate) struct PendingAgentState {
-    pub(crate) instance_id: String,
-    pub(crate) child: Mutex<Option<Child>>,
-    pub(crate) cancelled: AtomicBool,
-}
-
-impl PendingAgentState {
-    pub(crate) fn new(instance_id: String) -> Self {
-        Self {
-            instance_id,
-            child: Mutex::new(None),
-            cancelled: AtomicBool::new(false),
-        }
-    }
+    pub cached_gamescope_instances: Vec<GamescopeInstance>,
 }
 
 /// 实例运行时状态（持有 MaaFramework 对象句柄）
 #[derive(Default)]
 pub struct InstanceRuntime {
+    /// Invalidates late callbacks when an instance ID is destroyed and recreated.
+    pub callback_lifetime: super::callback_lifecycle::CallbackGuard,
+    /// Identifies the latest controller connection request for this instance.
+    pub controller_request: super::callback_lifecycle::CallbackGuard,
     pub resource: Option<Resource>,
     pub controller: Option<Controller>,
+    /// 此实例订阅的控制器事件。独立保存句柄，以便池条目替换后仍能解除旧订阅。
+    pub controller_subscribers: Option<Arc<ControllerEventSubscribers>>,
     /// 当前控制器的配置（用于 ControllerPool 引用管理）
     pub controller_config: Option<ControllerConfig>,
     pub tasker: Option<Tasker>,
     pub agent_clients: Vec<AgentClient>,
-    pub agent_children: Vec<Child>,
+    pub agent_children: Vec<AgentChild>,
     /// 当前运行的任务 ID 列表（用于刷新后恢复状态）
     pub task_ids: Vec<i64>,
     /// 是否正在停止任务（用于防重复 stop）
@@ -215,21 +744,142 @@ pub struct InstanceRuntime {
     pub stop_started_at: Option<Instant>,
     /// 任务运行状态（后端管理，单一真相来源）
     pub task_run_state: TaskRunState,
+    /// 本轮任务真正空闲并完成 Agent 注销后才允许开始下一轮。
+    pub run_completion: Arc<super::run_completion::RunCompletion>,
+    /// MaaTaskId → 终态；不依赖可选的 UI selected_task_id 映射。
+    pub task_results: HashMap<i64, TaskOutcome>,
+    /// A rejected post_task is part of this queue's result even without an ID.
+    pub submission_failed: bool,
+}
+
+impl InstanceRuntime {
+    /// Start a new framework queue after idle, including raw tasks and appends
+    /// admitted only after the previous completion worker finished.
+    pub fn prepare_submission(&mut self, reset_state: bool) -> Result<bool, String> {
+        let running = self.tasker.as_ref().is_some_and(|tasker| tasker.running());
+        self.prepare_submission_for(running, reset_state)
+    }
+
+    fn prepare_submission_for(&mut self, running: bool, reset_state: bool) -> Result<bool, String> {
+        if self.run_completion.submission_cancelled() {
+            return Err("TASKER_STOPPING".to_string());
+        }
+        if !running && self.has_unfinished_queue() {
+            return Err("TASK_QUEUE_ABANDONED".to_string());
+        }
+        if running {
+            if self.stop_in_progress {
+                return Err("TASKER_STOPPING".to_string());
+            }
+            if reset_state {
+                return Err("TASK_QUEUE_ALREADY_RUNNING".to_string());
+            }
+            return Ok(false);
+        }
+        self.stop_in_progress = false;
+        self.stop_started_at = None;
+        self.task_ids.clear();
+        self.task_results.clear();
+        self.submission_failed = false;
+        self.task_run_state.pending_task_ids.clear();
+        self.task_run_state.mappings.clear();
+        self.task_run_state.current_task_index = 0;
+        self.run_completion.reset();
+        // Keep prior selected-task statuses visible; they do not determine when
+        // this new framework queue finishes. Only this fresh queue may reopen focus.
+        Ok(true)
+    }
+
+    pub fn queue_result(&self) -> Option<bool> {
+        super::run_completion::task_queue_result(
+            &self.task_run_state.pending_task_ids,
+            &self.task_results,
+        )
+        .map(|succeeded| succeeded && !self.submission_failed && !self.stop_in_progress)
+    }
+
+    /// A native Stop can discard accepted IDs without delivering a last callback.
+    pub(super) fn has_unfinished_queue(&self) -> bool {
+        self.task_run_state.overall_status.as_deref() == Some("Running")
+            && !self.stop_in_progress
+            && self.queue_result().is_none()
+    }
+
+    pub(super) fn has_abandoned_queue(&self) -> bool {
+        self.has_unfinished_queue() && !self.tasker.as_ref().is_some_and(|tasker| tasker.running())
+    }
+
+    /// A late marker from an older Tasker must not stop the current queue.
+    pub(super) fn begin_framework_stop(
+        &mut self,
+    ) -> Option<(Option<Tasker>, Arc<super::run_completion::RunCompletion>)> {
+        if self.stop_in_progress || !self.tasker.as_ref().is_some_and(|t| t.stopping()) {
+            return None;
+        }
+        self.run_completion.cancel_submission();
+        self.begin_stop()
+    }
+
+    pub(super) fn begin_stop(
+        &mut self,
+    ) -> Option<(Option<Tasker>, Arc<super::run_completion::RunCompletion>)> {
+        self.stop_in_progress = true;
+        self.stop_started_at = Some(Instant::now());
+        for status in self.task_run_state.statuses.values_mut() {
+            if status == "pending" || status == "running" {
+                *status = "cancelled".to_string();
+            }
+        }
+        self.begin_completion(false)
+    }
+
+    /// Record the terminal result even when no Tasker callback can arrive (an
+    /// empty/rejected submission or cancellation before the first task starts).
+    pub fn begin_completion(
+        &mut self,
+        succeeded: bool,
+    ) -> Option<(Option<Tasker>, Arc<super::run_completion::RunCompletion>)> {
+        self.task_run_state.overall_status =
+            Some(if succeeded { "Succeeded" } else { "Failed" }.to_string());
+        self.task_ids.clear();
+        self.run_completion
+            .begin()
+            .then(|| (self.tasker.clone(), Arc::clone(&self.run_completion)))
+    }
+
+    /// Tasker idle alone is insufficient while the last callback is handing off
+    /// Agent cleanup. Keep all query channels consistent until cleanup finishes.
+    pub fn is_running(&self) -> bool {
+        self.tasker.as_ref().is_some_and(|tasker| tasker.running())
+            || self.run_completion.is_pending()
+            || self.has_unfinished_queue()
+    }
 }
 
 impl Drop for InstanceRuntime {
     fn drop(&mut self) {
-        // 断开并销毁所有 agent
-        for client in &mut self.agent_clients {
-            if client.set_timeout(AGENT_DISCONNECT_TIMEOUT_MS).is_ok() {
-                let _ = client.disconnect();
-            }
-        }
-        self.agent_clients.clear();
+        self.run_completion.retire();
+        self.callback_lifetime.cancel();
+        self.controller_request.cancel();
 
-        // 终止并回收所有 agent 子进程
+        let clients = std::mem::take(&mut self.agent_clients);
+        if let Some(tasker) = self.tasker.as_ref().filter(|tasker| {
+            self.agent_children.iter().any(AgentChild::closing) && tasker.running()
+        }) {
+            // 退出时关闭子桌面/浏览器会话可能早于原生回调返回。不能并发析构回调
+            // 正在访问的 client，也不能让退出线程等待无限超时的 RPC。
+            let tasker = tasker.clone();
+            std::thread::spawn(move || {
+                while tasker.running() {
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+                drop(clients);
+            });
+        } else {
+            disconnect_clients(clients, &self.agent_children);
+        }
         for child in self.agent_children.drain(..) {
-            terminate_agent_child(child);
+            child.terminate();
         }
 
         if let Some(tasker) = self.tasker.take() {
@@ -305,218 +955,84 @@ impl LogBuffer {
     }
 }
 
+/// ControllerPool 的回调订阅按实例维护，避免复用控制器后仍只通知最初的实例。
+pub type ControllerEventCallback = Arc<dyn Fn(&str, &str) + Send + Sync + 'static>;
+
+#[derive(Default)]
+pub struct ControllerEventSubscribers {
+    callbacks: Mutex<HashMap<String, ControllerEventCallback>>,
+}
+
+impl ControllerEventSubscribers {
+    pub fn subscribe(&self, instance_id: &str, callback: ControllerEventCallback) {
+        self.callbacks
+            .lock()
+            .unwrap()
+            .insert(instance_id.to_string(), callback);
+    }
+
+    pub fn unsubscribe(&self, instance_id: &str) {
+        self.callbacks.lock().unwrap().remove(instance_id);
+    }
+
+    pub fn emit(&self, message: &str, details: &str) {
+        // 先取快照、再释放锁。订阅者可以在回调中更新订阅，不阻塞池的生命周期操作。
+        let callbacks: Vec<_> = self.callbacks.lock().unwrap().values().cloned().collect();
+        for callback in callbacks {
+            callback(message, details);
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct ControllerPoolEntry {
+    pub controller: Controller,
+    pub subscribers: Arc<ControllerEventSubscribers>,
+    pub connection_id: i64,
+}
+
+#[derive(Default, PartialEq, Eq)]
+pub enum StartupTasks {
+    #[default]
+    Pending,
+    Started,
+    Restarting,
+}
+
 /// MaaFramework 运行时状态
 #[derive(Default)]
 pub struct MaaState {
     pub lib_dir: Mutex<Option<PathBuf>>,
     pub resource_dir: Mutex<Option<PathBuf>>,
     pub instances: Mutex<HashMap<String, InstanceRuntime>>,
-    /// 串行化 Agent 句柄的转移与清理，确保退出流程能等待正在进行的 stop。
-    pub agent_lifecycle_lock: Mutex<()>,
-    /// 应用已进入退出清理阶段，不再接受新的 Agent 句柄写回。
-    pub agent_shutdown_requested: AtomicBool,
-    /// 已生成子进程、但尚未完成连接并写回 InstanceRuntime 的 Agent。
-    pub(crate) pending_agent_children: Mutex<HashMap<String, Arc<PendingAgentState>>>,
+    pub(super) agents: Mutex<AgentRegistry>,
+    pub startup_tasks: tokio::sync::Mutex<StartupTasks>,
     /// 前置程序停止请求（用于中断等待退出）
-    pub pre_action_stop_requests: Mutex<HashSet<String>>,
+    pub pre_action_stop_requests: super::pre_action_stops::PreActionStops,
     /// Controller 连接池：相同配置的 Controller 复用同一个 MaaControllerHandle
-    pub controller_pool: Mutex<HashMap<ControllerConfig, Controller>>,
+    pub controller_pool: Mutex<HashMap<ControllerConfig, ControllerPoolEntry>>,
+    pub controller_connection_gates: super::callback_lifecycle::ConnectionGates<ControllerConfig>,
+    pub win32_child_session_gate: Arc<tokio::sync::Mutex<()>>,
     /// 缓存的 ADB 设备列表（全局共享，避免重复搜索）
     pub cached_adb_devices: Mutex<Vec<AdbDevice>>,
     /// 缓存的 Win32 窗口列表（全局共享）
     pub cached_win32_windows: Mutex<Vec<Win32Window>>,
     /// 缓存的 WlRoots socket 列表（全局共享）
     pub cached_wlroots_sockets: Mutex<Vec<String>>,
+    /// 缓存的 gamescope 实例列表（全局共享）
+    pub cached_gamescope_instances: Mutex<Vec<GamescopeInstance>>,
+    /// Portal ScreenCast 会话的 restore token（仅存内存，不落盘）
+    pub portal_restore_token: Mutex<Option<String>>,
     /// 运行日志缓冲区（前端推送，页面刷新后恢复）
     pub log_buffer: Mutex<LogBuffer>,
     /// 后端统一截图服务（确保每实例只有一份 post_screencap 在运行）
     pub screenshot_service: crate::screenshot_service::ScreenshotService,
 }
 
-impl MaaState {
-    /// 销毁所有 AgentClient，然后终止对应的子进程。
-    ///
-    /// 句柄先从共享状态中取出，避免在可能阻塞的原生调用期间持有 instances 锁。
-    /// 该操作可重复调用；首轮清理后，后续调用不会再取得任何句柄。
-    pub fn cleanup_all_agents(&self) {
-        self.agent_shutdown_requested.store(true, Ordering::Relaxed);
-
-        let _lifecycle_guard = match self.agent_lifecycle_lock.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => {
-                log::warn!("Agent lifecycle lock was poisoned; continuing agent cleanup");
-                poisoned.into_inner()
-            }
-        };
-
-        let agents = {
-            let mut instances = match self.instances.lock() {
-                Ok(instances) => instances,
-                Err(poisoned) => {
-                    log::warn!("MaaState instances lock was poisoned; continuing agent cleanup");
-                    poisoned.into_inner()
-                }
-            };
-
-            instances
-                .iter_mut()
-                .filter_map(|(id, instance)| {
-                    let clients = std::mem::take(&mut instance.agent_clients);
-                    let children = std::mem::take(&mut instance.agent_children);
-
-                    if clients.is_empty() && children.is_empty() {
-                        None
-                    } else {
-                        Some((id.clone(), clients, children))
-                    }
-                })
-                .collect::<Vec<_>>()
-        };
-
-        for (id, clients, children) in agents {
-            log::info!(
-                "Cleaning up {} agent client(s) and {} child process(es) for instance: {}",
-                clients.len(),
-                children.len(),
-                id
-            );
-
-            // 退出流程不能受 Agent 配置中的无限 RPC timeout 阻塞。直接 Drop 会销毁
-            // MaaFramework Transceiver 并删除 IPC socket，随后再强制终止服务端进程。
-            drop(clients);
-
-            for mut child in children {
-                match child.try_wait() {
-                    Ok(Some(_)) => continue,
-                    Ok(None) => {}
-                    Err(e) => {
-                        log::warn!(
-                            "Failed to query agent child process for instance {}: {:?}",
-                            id,
-                            e
-                        );
-                    }
-                }
-
-                match child.kill() {
-                    Ok(()) => {
-                        // kill 成功后回收子进程，避免 *nix 上产生僵尸进程。
-                        let _ = child.wait();
-                    }
-                    Err(e) => {
-                        // kill 失败时不再无界 wait，避免把应用退出永久卡住。
-                        log::warn!(
-                            "Failed to kill agent child process for instance {}: {:?}",
-                            id,
-                            e
-                        );
-                    }
-                }
-            }
-        }
-
-        self.cleanup_pending_agents(None);
-    }
-
-    /// 清理全部 pending Agent，或仅清理指定实例的 pending Agent。
-    /// 调用方必须持有 agent_lifecycle_lock，防止端点创建与筛选交错。
-    pub(crate) fn cleanup_pending_agents(&self, instance_id: Option<&str>) {
-        let pending_agents = {
-            let mut pending = match self.pending_agent_children.lock() {
-                Ok(pending) => pending,
-                Err(poisoned) => {
-                    log::warn!(
-                        "Pending agent children lock was poisoned; continuing agent cleanup"
-                    );
-                    poisoned.into_inner()
-                }
-            };
-
-            if let Some(instance_id) = instance_id {
-                let identifiers = pending
-                    .iter()
-                    .filter(|(_, state)| state.instance_id == instance_id)
-                    .map(|(identifier, _)| identifier.clone())
-                    .collect::<Vec<_>>();
-                identifiers
-                    .into_iter()
-                    .filter_map(|identifier| {
-                        pending
-                            .remove(&identifier)
-                            .map(|state| (identifier, state))
-                    })
-                    .collect::<Vec<_>>()
-            } else {
-                pending.drain().collect::<Vec<_>>()
-            }
-        };
-
-        for (identifier, pending_agent) in pending_agents {
-            pending_agent.cancelled.store(true, Ordering::Relaxed);
-            let child = match pending_agent.child.lock() {
-                Ok(mut slot) => slot.take(),
-                Err(poisoned) => {
-                    log::warn!(
-                        "Pending agent child lock was poisoned for identifier: {}",
-                        identifier
-                    );
-                    poisoned.into_inner().take()
-                }
-            };
-
-            if let Some(child) = child {
-                log::info!(
-                    "Terminating pending agent child process for identifier: {}",
-                    identifier
-                );
-                terminate_agent_child(child);
-            }
-
-            remove_pending_agent_socket(&identifier);
-        }
-    }
-}
-
-fn remove_pending_agent_socket(identifier: &str) {
-    // TCP identifier 是纯数字端口，不存在 socket 文件。
-    if identifier.parse::<u16>().is_ok() {
-        return;
-    }
-    if !identifier
-        .chars()
-        .all(|ch| ch.is_ascii_alphanumeric() || ch == '-')
-    {
-        log::warn!("Skipping invalid pending agent identifier: {}", identifier);
-        return;
-    }
-
-    let mut socket_dirs = vec![std::env::temp_dir()];
-    #[cfg(windows)]
-    {
-        // MaaFramework 在 Windows 上使用该 IPC 兼容目录。
-        let legacy_dir = PathBuf::from("C:/Temp");
-        if !socket_dirs.contains(&legacy_dir) {
-            socket_dirs.push(legacy_dir);
-        }
-    }
-
-    for socket_dir in socket_dirs {
-        let socket_path = socket_dir.join(format!("maafw-agent-{}.sock", identifier));
-        match std::fs::remove_file(&socket_path) {
-            Ok(()) => log::info!("Removed pending agent socket: {:?}", socket_path),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => log::warn!(
-                "Failed to remove pending agent socket {:?}: {}",
-                socket_path,
-                e
-            ),
-        }
-    }
-}
-
 /// Maa回调事件
 #[derive(Clone, Serialize, Deserialize)]
 pub struct MaaCallbackEvent {
+    pub instance_id: String,
     pub message: String,
     pub details: String,
 }
@@ -534,8 +1050,6 @@ pub struct AgentConfig {
     pub child_exec: String,
     pub child_args: Option<Vec<String>>,
     pub identifier: Option<String>,
-    /// 连接超时时间（毫秒），-1 表示无限等待
-    pub timeout: Option<i64>,
 }
 
 /// 任务配置
@@ -546,6 +1060,23 @@ pub struct TaskConfig {
     /// 对应的前端选中任务 ID（用于后端跟踪 per-task 状态）
     #[serde(default)]
     pub selected_task_id: Option<String>,
+    /// interface 任务名（如 `SwitchTeam`），仅用于遥测埋点
+    #[serde(default)]
+    pub task_name: Option<String>,
+    /// 任务选项摘要（已由前端脱敏），仅用于遥测埋点
+    #[serde(default)]
+    pub options: Option<BTreeMap<String, String>>,
+}
+
+/// 当前 controller 描述（前端传入，仅用于遥测埋点）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ControllerInfo {
+    /// interface 中的 controller 名，如 `Win32-Front`
+    #[serde(default)]
+    pub name: Option<String>,
+    /// controller 类型，如 `Win32`/`Adb`
+    #[serde(default, rename = "type")]
+    pub type_name: Option<String>,
 }
 
 /// 版本检查结果

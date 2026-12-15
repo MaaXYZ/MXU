@@ -38,8 +38,8 @@ export function SwitchButton({ value, onChange, disabled, tabIndex }: SwitchButt
     >
       <span
         className={clsx(
-          'absolute top-1 left-1 w-4 h-4 rounded-full bg-white shadow-sm transition-transform duration-200',
-          value ? 'translate-x-5' : 'translate-x-0',
+          'absolute top-1 left-1 w-4 h-4 rounded-full shadow-sm transition-transform duration-200',
+          value ? 'translate-x-5 bg-icon-on-accent' : 'translate-x-0 bg-white',
         )}
       />
     </button>
@@ -74,7 +74,7 @@ interface TextInputProps {
   disabled?: boolean;
   hasError?: boolean;
   className?: string;
-  type?: 'text' | 'number';
+  type?: 'text' | 'number' | 'password';
   inputMode?: React.HTMLAttributes<HTMLInputElement>['inputMode'];
   step?: number;
   integerOnly?: boolean;
@@ -87,6 +87,23 @@ interface HotkeyInputProps {
   disabled?: boolean;
   className?: string;
 }
+
+interface BuildHotkeyComboOptions {
+  /** 保留 Meta（Command/Windows）语义；默认仍归一为 Ctrl，以兼容应用全局快捷键。 */
+  preserveMeta?: boolean;
+  /** 将 KeyboardEvent.key 规范化为流水线热键表使用的键名。 */
+  normalizePipelineKey?: boolean;
+}
+
+const PIPELINE_HOTKEY_KEY_NAMES: Record<string, string> = {
+  ArrowLeft: 'Left',
+  ArrowRight: 'Right',
+  ArrowUp: 'Up',
+  ArrowDown: 'Down',
+  Escape: 'Esc',
+  ' ': 'Space',
+  Spacebar: 'Space',
+};
 
 export function TextInput({
   value,
@@ -103,6 +120,7 @@ export function TextInput({
   return (
     <input
       type={type}
+      autoComplete={type === 'password' ? 'off' : undefined}
       value={value}
       onChange={(e) => {
         if (!integerOnly) {
@@ -260,11 +278,16 @@ interface TimeInputProps {
 /**
  * 从键盘事件生成统一的快捷键组合字符串（如 "Ctrl+Shift+A"）。
  * 纯修饰键（Ctrl/Shift/Alt/Meta）单独按下时返回 null。
- * 供设置页快捷键与选项编辑器的 HotkeyInput 复用，保证捕获行为一致。
+ * 默认将 Meta 归一为 Ctrl，保持应用全局快捷键的 CommandOrControl 兼容语义；
+ * 流水线热键可保留 Command/Windows 键语义，并将浏览器键名规范化为协议映射表键名。
  */
-export function buildHotkeyCombo(e: React.KeyboardEvent): string | null {
+export function buildHotkeyCombo(
+  e: React.KeyboardEvent,
+  { preserveMeta = false, normalizePipelineKey = false }: BuildHotkeyComboOptions = {},
+): string | null {
   const parts: string[] = [];
-  if (e.ctrlKey || e.metaKey) parts.push('Ctrl');
+  if (e.ctrlKey || (e.metaKey && !preserveMeta)) parts.push('Ctrl');
+  if (e.metaKey && preserveMeta) parts.push('Meta');
   if (e.altKey) parts.push('Alt');
   if (e.shiftKey) parts.push('Shift');
 
@@ -272,12 +295,32 @@ export function buildHotkeyCombo(e: React.KeyboardEvent): string | null {
   if (key === 'Control' || key === 'Shift' || key === 'Alt' || key === 'Meta') {
     return null;
   }
+  if (normalizePipelineKey) {
+    key = PIPELINE_HOTKEY_KEY_NAMES[key] ?? key;
+  }
   if (/^f\d+$/i.test(key) || key.length === 1) {
     key = key.toUpperCase();
   }
 
   parts.push(key);
   return parts.join('+');
+}
+
+const SETTINGS_HOTKEY_MODIFIERS = new Set(['Ctrl', 'Alt', 'Shift', 'Meta']);
+
+/** 设置里的开始/结束快捷键：单独按键仅 F1–F24，其余必须带修饰键。 */
+export function isAllowedSettingsHotkey(combo: string): boolean {
+  const parts = combo.split('+').filter(Boolean);
+  if (parts.length === 0) return false;
+
+  const key = parts[parts.length - 1];
+  const modifiers = parts.slice(0, -1);
+  if (modifiers.length === 0) {
+    return /^F([1-9]|1\d|2[0-4])$/i.test(key);
+  }
+
+  const modifiersOk = modifiers.every((modifier) => SETTINGS_HOTKEY_MODIFIERS.has(modifier));
+  return modifiersOk && !SETTINGS_HOTKEY_MODIFIERS.has(key);
 }
 
 export function HotkeyInput({
@@ -306,7 +349,10 @@ export function HotkeyInput({
       onKeyDown={(e) => {
         if (disabled) return;
         e.preventDefault();
-        const combo = buildHotkeyCombo(e);
+        const combo = buildHotkeyCombo(e, {
+          preserveMeta: true,
+          normalizePipelineKey: true,
+        });
         if (!combo) return;
         onChange(combo);
       }}
@@ -346,9 +392,12 @@ interface FileInputProps {
   onChange: (value: string) => void;
   placeholder?: string;
   disabled?: boolean;
+  directory?: boolean;
+  hasError?: boolean;
   filters?: { name: string; extensions: string[] }[];
   browseTitle?: string;
   className?: string;
+  password?: boolean;
 }
 
 const defaultFileFilters = [
@@ -361,9 +410,12 @@ export function FileInput({
   onChange,
   placeholder,
   disabled,
+  directory = false,
+  hasError,
   filters = defaultFileFilters,
   browseTitle,
   className,
+  password = false,
 }: FileInputProps) {
   const { t } = useTranslation();
 
@@ -373,7 +425,8 @@ export function FileInput({
     try {
       const selected = await open({
         multiple: false,
-        filters,
+        directory,
+        ...(directory ? {} : { filters }),
       });
 
       if (selected && typeof selected === 'string') {
@@ -389,8 +442,10 @@ export function FileInput({
       <TextInput
         value={value}
         onChange={onChange}
+        type={password ? 'password' : 'text'}
         placeholder={placeholder}
         disabled={disabled}
+        hasError={hasError}
         className="min-w-0 flex-1"
       />
       {isTauri() && (
@@ -404,6 +459,7 @@ export function FileInput({
             disabled && 'opacity-60 cursor-not-allowed',
           )}
           title={browseTitle || t('action.browse')}
+          aria-label={browseTitle || t('action.browse')}
         >
           <FolderOpen className="w-4 h-4" />
         </button>

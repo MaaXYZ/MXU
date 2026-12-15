@@ -6,41 +6,126 @@ import { listen, UnlistenFn } from '@tauri-apps/api/event';
 import type {
   AdbDevice,
   Win32Window,
+  GamescopeInstance,
   ControllerConfig,
+  ControllerTarget,
   ConnectionStatus,
   TaskStatus,
   AgentConfig,
   TaskConfig,
+  ControllerTelemetryInfo,
   InstanceRuntimeInfo,
 } from '@/types/maa';
+import type { IOSConfig, SavedDeviceInfo } from '@/types/interface';
 import { loggers } from '@/utils/logger';
+import { redactSecretsInText } from '@/utils/passwordOptionValues';
+import { localizeTaskError } from '@/utils/taskErrors';
 import { isTauri } from '@/utils/paths';
+import i18n from '@/i18n';
 import { apiDelete, apiGet, apiPost, apiPut, getApiBase } from '@/utils/backendApi';
 import * as wsService from '@/services/wsService';
+import { dispatchMaaCallback, type MaaCallbackHandler } from '@/utils/maaCallbackRouting';
+import { ControllerConnectionSupersededError } from '@/utils/controllerErrors';
+import { getLogSecrets } from '@/utils/logSecrets';
 
 const log = loggers.maa;
 
+async function taskOperation<T>(call: () => Promise<T>): Promise<T> {
+  try {
+    return await call();
+  } catch (error) {
+    throw localizeTaskError(error, (key) => i18n.t(key));
+  }
+}
+
+export function localizeControllerError(error: unknown): unknown {
+  const message = error instanceof Error ? error.message : String(error);
+  if (message.includes('CONTROLLER_CONNECTION_SUPERSEDED')) {
+    return new ControllerConnectionSupersededError(i18n.t('controller.connectionSuperseded'));
+  }
+  for (const code of ['PI_DISPLAY_OPTIONS_INVALID', 'PI_DISPLAY_OPTIONS_UNSUPPORTED']) {
+    if (message.includes(code)) return new Error(i18n.t(`pi.${code}`));
+  }
+
+  const invalidMethod = message.match(/PI_CONTROLLER_METHOD_INVALID: ([\w.]+)/);
+  if (invalidMethod) {
+    return new Error(i18n.t('controller.methodInvalid', { field: invalidMethod[1] }));
+  }
+
+  const controllerErrors = {
+    BROWSER_ENDPOINT_REQUIRED: 'controller.browserEndpoint',
+    BROWSER_PAGE_NOT_FOUND: 'controller.savedDeviceNotFound',
+    HARMONYOS_DEVICE_NOT_FOUND: 'controller.savedDeviceNotFound',
+    WIN32_CHILD_SESSION_BUSY: 'controller.childBusy',
+    WIN32_CHILD_SESSION_START_FAILED: 'controller.childFailed',
+    WIN32_CHILD_SESSION_CONNECT_TIMEOUT: 'controller.childFailed',
+    WIN32_CHILD_SESSION_UNSUPPORTED_PLATFORM: 'controller.childFailed',
+    PI_CONTROLLER_NOT_DECLARED: 'errors.controllerNotFound',
+    WINDOW_REGEX_INVALID: 'controller.windowRegexInvalid',
+    MAAFW_NOT_INITIALIZED: 'maa.notInitialized',
+    CUSTOM_CONTROLLER_NOT_DECLARED: 'controller.customControllerNotDeclared',
+    CUSTOM_CONTROLLER_CONFIG_INVALID: 'controller.customConfigInvalid',
+    CUSTOM_CONTROLLER_LIBRARY_INVALID: 'controller.customLibraryInvalid',
+    IOS_CAPTURE_METHOD_INVALID: 'controller.iosCaptureMethodInvalid',
+    IOS_TOOLKIT_REQUIRED: 'controller.iosToolkitRequired',
+  } as const;
+  for (const [code, key] of Object.entries(controllerErrors)) {
+    if (message.includes(code)) return new Error(i18n.t(key));
+  }
+
+  const versionRequired = message.match(/CONTROLLER_MAAFW_VERSION_REQUIRED: (v[\w.+-]+)/);
+  if (versionRequired)
+    return new Error(
+      i18n.t('controller.frameworkVersionRequired', { version: versionRequired[1] }),
+    );
+  if (message.includes('MACOS_PERMISSIONS_REQUIRED')) {
+    return new Error(i18n.t('controller.macosPermissionsRequired'));
+  }
+  if (message.includes('MACOS_UNSUPPORTED_PLATFORM')) {
+    return new Error(i18n.t('controller.macosUnsupportedPlatform'));
+  }
+  if (message.includes('MACOS_MAAFW_VERSION_REQUIRED')) {
+    return new Error(i18n.t('controller.macosVersionRequired'));
+  }
+  if (message.includes('MACOS_VERSION_DETECTION_FAILED')) {
+    return new Error(i18n.t('controller.macosSystemVersionDetectionFailed'));
+  }
+  if (message.includes('MACOS_VERSION_REQUIRED')) {
+    return new Error(i18n.t('controller.macosSystemVersionRequired'));
+  }
+  if (message.includes('LINUX_MAAFW_VERSION_REQUIRED')) {
+    return new Error(i18n.t('controller.linuxVersionRequired'));
+  }
+  return error;
+}
+
+export function controllerErrorMessage(error: unknown): string {
+  const localized = localizeControllerError(error);
+  return localized instanceof Error ? localized.message : String(localized);
+}
+
+function pngDataUrlToBlob(dataUrl: string): Blob {
+  const binary = atob(dataUrl.slice(dataUrl.indexOf(',') + 1));
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: 'image/png' });
+}
+
 /**
- * 从后端获取最新缓存截图，转换为 base64 data URL（浏览器专用）
+ * 从后端获取最新缓存截图（浏览器专用）
  *
  * 后端截图循环（ScreenshotService）负责驱动 post_screencap，此处仅读取缓存。
  */
-async function fetchScreenshotDataUrl(instanceId: string): Promise<string> {
+async function fetchScreenshot(instanceId: string): Promise<Blob | null> {
   const resp = await fetch(`${getApiBase()}/maa/instances/${instanceId}/screenshot`);
-  if (!resp.ok) return '';
+  if (!resp.ok) return null;
   const ct = resp.headers.get('content-type') ?? '';
-  if (ct.includes('image/')) {
-    const blob = await resp.blob();
-    return new Promise<string>((resolve) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(reader.result as string);
-      reader.onerror = () => resolve('');
-      reader.readAsDataURL(blob);
-    });
-  }
+  if (ct.includes('image/')) return resp.blob();
   // fallback: JSON { dataUrl: string }
   const json = (await resp.json()) as { dataUrl?: string };
-  return json.dataUrl ?? '';
+  return json.dataUrl ? pngDataUrlToBlob(json.dataUrl) : null;
 }
 
 async function syncMaaVersionToStore(version: string): Promise<void> {
@@ -54,6 +139,8 @@ async function syncMaaVersionToStore(version: string): Promise<void> {
 
 /** MaaFramework 回调事件载荷 */
 export interface MaaCallbackEvent {
+  /** 来源实例；旧服务端或全局事件可能没有来源，调用方不得回退到活动标签页 */
+  instance_id?: string | null;
   /** 消息类型，如 "Resource.Loading.Succeeded", "Controller.Action.Succeeded", "Tasker.Task.Succeeded" */
   message: string;
   /** 详细数据 JSON 字符串 */
@@ -62,6 +149,9 @@ export interface MaaCallbackEvent {
 
 /** 回调消息详情（通用字段） */
 export interface MaaCallbackDetails {
+  status?: number;
+  errors?: unknown;
+  reason?: string;
   res_id?: number;
   ctrl_id?: number;
   task_id?: number;
@@ -81,6 +171,36 @@ export interface SelfStopRequestedEvent {
 
 /** MaaFramework 服务 */
 export const maaService = {
+  async pendingFocus(): Promise<
+    {
+      request_id: string;
+      instance_id: string;
+      message: string;
+      details: MaaCallbackDetails & Record<string, unknown>;
+    }[]
+  > {
+    return isTauri() ? invoke('pending_focus') : apiGet('/focus/pending');
+  },
+  async acknowledgeFocus(requestId: string): Promise<void> {
+    if (isTauri()) await invoke('acknowledge_focus', { requestId });
+    else await apiPost(`/focus/${encodeURIComponent(requestId)}/ack`, {});
+  },
+  async onFocusClosed(callback: (id: string) => void): Promise<UnlistenFn> {
+    const handle = (_instanceId: string, kind: string) => {
+      if (kind.startsWith('focus-closed:')) callback(kind.slice('focus-closed:'.length));
+    };
+    return isTauri()
+      ? listen<{ instance_id: string; kind: string }>('state-changed', (event) =>
+          handle(event.payload.instance_id, event.payload.kind),
+        )
+      : wsService.onStateChanged(handle);
+  },
+  async registerLogSecrets(extra: string[] = []): Promise<void> {
+    const secrets = getLogSecrets(extra);
+    if (!secrets.length) return;
+    if (isTauri()) await invoke('register_log_secrets', { secrets });
+    else await apiPost('/log-secrets', { secrets });
+  },
   /**
    * 初始化 MaaFramework
    * @param libDir MaaFramework 库目录（可选，默认从 exe 目录/maafw 加载）
@@ -163,6 +283,31 @@ export const maaService = {
     return result;
   },
 
+  async findControllerTargets(
+    name: string,
+    kind: string,
+    browser?: SavedDeviceInfo['browser'],
+  ): Promise<ControllerTarget[]> {
+    const args = { name, kind, endpoint: browser?.endpoint };
+    if (isTauri())
+      return invoke('maa_find_controller_targets', {
+        ...args,
+        userDataDir: browser?.user_data_dir || undefined,
+      });
+    return apiPost('/maa/controller-targets', args);
+  },
+
+  async findIosDevices(ios?: IOSConfig): Promise<{ udid: string; name: string }[]> {
+    const options = {
+      connection: ios?.connection ?? 'Auto',
+      server_port: ios?.config?.server_port,
+    };
+    if (isTauri()) return invoke('maa_find_ios_devices', { options });
+    const params = new URLSearchParams({ connection: options.connection });
+    if (options.server_port !== undefined) params.set('server_port', String(options.server_port));
+    return apiGet('/maa/ios-devices?' + params);
+  },
+
   /**
    * 查找 ADB 设备
    */
@@ -181,43 +326,49 @@ export const maaService = {
   },
 
   /**
-   * 查找 Win32 窗口
-   * @param classRegex 窗口类名正则表达式（可选）
+   * 查找桌面窗口（Win32/macOS）
+   * @param classRegex 窗口类名正则表达式（仅 Win32/Gamepad，可选）
    * @param windowRegex 窗口标题正则表达式（可选）
    */
   async findWin32Windows(classRegex?: string, windowRegex?: string): Promise<Win32Window[]> {
-    log.info(
-      '搜索 Win32 窗口, classRegex:',
-      classRegex || '(无)',
-      ', windowRegex:',
-      windowRegex || '(无)',
-    );
-    let windows: Win32Window[];
-    if (isTauri()) {
-      windows = await invoke<Win32Window[]>('maa_find_win32_windows', {
-        classRegex: classRegex || null,
-        windowRegex: windowRegex || null,
-      });
-    } else {
-      const params = new URLSearchParams();
-      if (classRegex) params.set('class_regex', classRegex);
-      if (windowRegex) params.set('window_regex', windowRegex);
-      const query = params.toString();
-      windows = await apiGet<Win32Window[]>(`/maa/windows${query ? `?${query}` : ''}`);
-    }
-    log.info('找到 Win32 窗口:', windows.length, '个');
-    windows.forEach((win, i) => {
-      log.debug(
-        `  窗口[${i}]: handle=${win.handle}, class=${win.class_name}, name=${win.window_name}`,
+    try {
+      log.info(
+        '搜索桌面窗口, classRegex:',
+        classRegex || '(无)',
+        ', windowRegex:',
+        windowRegex || '(无)',
       );
-    });
-    return windows;
+      let windows: Win32Window[];
+      if (isTauri()) {
+        windows = await invoke<Win32Window[]>('maa_find_win32_windows', {
+          classRegex: classRegex || null,
+          windowRegex: windowRegex || null,
+        });
+      } else {
+        const params = new URLSearchParams();
+        if (classRegex) params.set('class_regex', classRegex);
+        if (windowRegex) params.set('window_regex', windowRegex);
+        const query = params.toString();
+        windows = await apiGet<Win32Window[]>(`/maa/windows${query ? `?${query}` : ''}`);
+      }
+      log.info('找到桌面窗口:', windows.length, '个');
+      windows.forEach((win, i) => {
+        log.debug(
+          `  窗口[${i}]: handle=${win.handle}, class=${win.class_name}, name=${win.window_name}`,
+        );
+      });
+      return windows;
+    } catch (err) {
+      log.error('搜索桌面窗口失败:', err);
+      throw localizeControllerError(err);
+    }
   },
 
   /**
    * 查找 WlRoots 可用的 Wayland socket
    */
-  async findWlrootsSockets(): Promise<string[]> {
+  async findWlrootsSockets(weston = false): Promise<string[]> {
+    if (weston) return (await this.findWin32Windows()).map((w) => w.class_name).filter(Boolean);
     log.info('搜索 WlRoots socket...');
     const sockets = isTauri()
       ? await invoke<string[]>('maa_find_wlroots_sockets')
@@ -227,6 +378,23 @@ export const maaService = {
       log.debug(`  socket[${i}]: ${socket}`);
     });
     return sockets;
+  },
+
+  /**
+   * 查找 gamescope 实例（同一 display 上的截图节点 + libei 输入 socket）
+   */
+  async findGamescopeInstances(): Promise<GamescopeInstance[]> {
+    log.info('搜索 gamescope 实例...');
+    const instances = isTauri()
+      ? await invoke<GamescopeInstance[]>('maa_find_gamescope_instances')
+      : await apiGet<GamescopeInstance[]>('/maa/gamescope-instances');
+    log.info('找到 gamescope 实例:', instances.length, '个');
+    instances.forEach((inst, i) => {
+      log.debug(
+        `  实例[${i}]: display_no=${inst.display_no}, pipewire_node_id=${inst.pipewire_node_id}, eis_socket_path=${inst.eis_socket_path}`,
+      );
+    });
+    return instances;
   },
 
   /**
@@ -267,18 +435,20 @@ export const maaService = {
    */
   async connectController(instanceId: string, config: ControllerConfig): Promise<number> {
     log.info('连接控制器, 实例:', instanceId, '类型:', config.type);
-    log.debug('控制器配置:', config);
-
-    if (!isTauri()) {
-      log.info('浏览器环境，调用 HTTP API 连接控制器');
-      const result = await apiPost<{ connId: number }>(
-        `/maa/instances/${instanceId}/connect`,
-        config,
-      );
-      return result.connId;
-    }
+    if (config.type !== 'Browser') log.debug('控制器配置:', config);
 
     try {
+      if (!isTauri()) {
+        log.info('浏览器环境，调用 HTTP API 连接控制器');
+        const result = await apiPost<{ connId: number }>(
+          `/maa/instances/${instanceId}/connect`,
+          config.type === 'Browser'
+            ? { ...config, executable: undefined, user_data_dir: undefined }
+            : config,
+        );
+        return result.connId;
+      }
+
       const ctrlId = await invoke<number>('maa_connect_controller', {
         instanceId,
         config,
@@ -287,7 +457,7 @@ export const maaService = {
       return ctrlId;
     } catch (err) {
       log.error('控制器连接请求失败:', err);
-      throw err;
+      throw localizeControllerError(err);
     }
   },
 
@@ -384,6 +554,7 @@ export const maaService = {
     pipelineOverride: string = '{}',
     selectedTaskId?: string,
   ): Promise<number> {
+    await this.registerLogSecrets();
     log.info(
       '运行任务, 实例:',
       instanceId,
@@ -393,20 +564,23 @@ export const maaService = {
       pipelineOverride,
     );
     if (!isTauri()) {
-      const result = await apiPost<{ taskIds: number[] }>(
-        `/maa/instances/${instanceId}/tasks/run`,
-        [{ entry, pipeline_override: pipelineOverride, selected_task_id: selectedTaskId }],
+      const result = await taskOperation(() =>
+        apiPost<{ taskIds: number[] }>(`/maa/instances/${instanceId}/tasks/run`, [
+          { entry, pipeline_override: pipelineOverride, selected_task_id: selectedTaskId },
+        ]),
       );
       const taskId = result.taskIds[0] ?? 0;
       log.info('任务已提交 (HTTP), taskId:', taskId);
       return taskId;
     }
-    const taskId = await invoke<number>('maa_run_task', {
-      instanceId,
-      entry,
-      pipelineOverride,
-      selectedTaskId: selectedTaskId ?? null,
-    });
+    const taskId = await taskOperation(() =>
+      invoke<number>('maa_run_task', {
+        instanceId,
+        entry,
+        pipelineOverride,
+        selectedTaskId: selectedTaskId ?? null,
+      }),
+    );
     log.info('任务已提交, taskId:', taskId);
     return taskId;
   },
@@ -481,10 +655,10 @@ export const maaService = {
    * 检查是否正在运行
    * @param instanceId 实例 ID
    */
-  async isRunning(instanceId: string): Promise<boolean> {
+  async isRunning(instanceId: string): Promise<boolean | null> {
     if (!isTauri()) {
-      const state = await this.getInstanceState(instanceId);
-      return state?.isRunning ?? false;
+      const states = await this.getAllStates();
+      return states ? (states.instances[instanceId]?.isRunning ?? false) : null;
     }
     const running = await invoke<boolean>('maa_is_running', { instanceId });
     return running;
@@ -525,14 +699,14 @@ export const maaService = {
   /**
    * 获取缓存的截图
    * @param instanceId 实例 ID
-   * @returns base64 编码的图像 data URL
+   * @returns PNG 图像，显示时用 useObjectUrl 转成 URL
    */
-  async getCachedImage(instanceId: string): Promise<string> {
+  async getCachedImage(instanceId: string): Promise<Blob | null> {
     if (!isTauri()) {
       // 浏览器模式：后端截图循环已在运行，直接读取最新缓存
-      return fetchScreenshotDataUrl(instanceId).catch(() => '');
+      return fetchScreenshot(instanceId).catch(() => null);
     }
-    return await invoke<string>('maa_get_cached_image', { instanceId });
+    return pngDataUrlToBlob(await invoke<string>('maa_get_cached_image', { instanceId }));
   },
 
   /**
@@ -584,8 +758,7 @@ export const maaService = {
    * @param cwd 工作目录（Agent 子进程的 CWD）
    * @param tcpCompatMode 通信兼容模式（强制使用 TCP）
    * @param piEnvs PI v2.5.0 环境变量（Agent 子进程注入）
-   * @param resetState 是否重置后端任务运行状态（默认 true）。分段运行时，仅首段为 true，
-   *                   后续段传 false 以追加任务、保留已完成段的状态。
+   * @param controllerInfo 当前 controller 的名称与类型（仅用于遥测埋点）
    * @returns 任务 ID 列表
    */
   async startTasks(
@@ -595,11 +768,18 @@ export const maaService = {
     cwd?: string,
     tcpCompatMode?: boolean,
     piEnvs?: Record<string, string>,
-    resetState: boolean = true,
+    controllerInfo?: ControllerTelemetryInfo,
+    logRedactSecrets?: string[],
+    startupRun = false,
   ): Promise<number[]> {
+    await this.registerLogSecrets(logRedactSecrets);
     log.info('启动任务, 实例:', instanceId, ', 任务数:', tasks.length, ', cwd:', cwd || '.');
     tasks.forEach((task, i) => {
-      log.debug(`  任务[${i}]: entry=${task.entry}, pipelineOverride=${task.pipeline_override}`);
+      const override =
+        logRedactSecrets && logRedactSecrets.length > 0
+          ? redactSecretsInText(task.pipeline_override, logRedactSecrets)
+          : task.pipeline_override;
+      log.debug(`  任务[${i}]: entry=${task.entry}, pipelineOverride=${override}`);
     });
     if (agentConfigs && agentConfigs.length > 0) {
       log.info(
@@ -612,30 +792,32 @@ export const maaService = {
       );
     }
     if (!isTauri()) {
-      const result = await apiPost<{ taskIds: number[] }>(
-        `/maa/instances/${instanceId}/tasks/start`,
-        {
+      const result = await taskOperation(() =>
+        apiPost<{ taskIds: number[] }>(`/maa/instances/${instanceId}/tasks/start`, {
           tasks,
           agent_configs: agentConfigs && agentConfigs.length > 0 ? agentConfigs : null,
           cwd: cwd || null,
           tcp_compat_mode: tcpCompatMode || false,
           pi_envs: agentConfigs && agentConfigs.length > 0 && piEnvs ? piEnvs : null,
-          reset_state: resetState,
-        },
+          controller_info: controllerInfo ?? null,
+        }),
       );
       log.info('任务已提交 (HTTP), taskIds:', result.taskIds);
       return result.taskIds;
     }
     const hasAgent = (agentConfigs?.length ?? 0) > 0;
-    const taskIds = await invoke<number[]>('maa_start_tasks', {
-      instanceId,
-      tasks,
-      agentConfigs: hasAgent ? agentConfigs : null,
-      cwd: cwd || '.',
-      tcpCompatMode: tcpCompatMode || false,
-      piEnvs: hasAgent && piEnvs ? piEnvs : null,
-      resetState,
-    });
+    const taskIds = await taskOperation(() =>
+      invoke<number[]>('maa_start_tasks', {
+        instanceId,
+        tasks,
+        agentConfigs: hasAgent ? agentConfigs : null,
+        cwd: cwd || '.',
+        tcpCompatMode: tcpCompatMode || false,
+        piEnvs: hasAgent && piEnvs ? piEnvs : null,
+        controllerInfo: controllerInfo ?? null,
+        startupRun,
+      }),
+    );
     log.info('任务已提交, taskIds:', taskIds);
     return taskIds;
   },
@@ -647,52 +829,40 @@ export const maaService = {
   async stopAgent(instanceId: string): Promise<void> {
     log.info('停止 Agent, 实例:', instanceId);
     if (!isTauri()) {
-      await apiPost(`/maa/instances/${instanceId}/agent/stop`, {});
+      await taskOperation(() => apiPost(`/maa/instances/${instanceId}/agent/stop`, {}));
       log.info('停止 Agent 成功 (HTTP)');
       return;
     }
-    await invoke('maa_stop_agent', { instanceId });
+    await taskOperation(() => invoke('maa_stop_agent', { instanceId }));
     log.info('停止 Agent 成功');
   },
 
   /**
    * 监听 MaaFramework 回调事件
-   * @param callback 回调函数，接收消息类型和详情
+   * @param callback 回调函数，接收消息类型、详情和来源实例 ID
    * @returns 取消监听的函数
    *
    * 常见消息类型：
    * - Resource.Loading.Starting/Succeeded/Failed - 资源加载状态，details 包含 res_id
    * - Controller.Action.Starting/Succeeded/Failed - 控制器动作状态，details 包含 ctrl_id
-   * - Tasker.Task.Starting/Succeeded/Failed - 任务执行状态，details 包含 task_id
+   * - Tasker.Task.Starting/Succeeded/Failed/Cancelled - 任务执行状态，details 包含 task_id
    * - Node.Recognition.Starting/Succeeded/Failed - 节点识别状态
    * - Node.Action.Starting/Succeeded/Failed - 节点动作状态
    */
-  async onCallback(
-    callback: (message: string, details: MaaCallbackDetails) => void,
-  ): Promise<UnlistenFn> {
+  async onCallback(callback: MaaCallbackHandler): Promise<UnlistenFn> {
     if (!isTauri()) {
       // 浏览器环境：通过 WebSocket 接收 maa-callback 事件
-      return wsService.onMaaCallback((message, details) => {
-        try {
-          const parsedDetails = JSON.parse(details) as MaaCallbackDetails;
-          callback(message, parsedDetails);
-        } catch {
-          log.warn('Failed to parse WS callback details:', details);
-          callback(message, {});
-        }
+      return wsService.onMaaCallback((message, details, instanceId) => {
+        dispatchMaaCallback({ message, details, instance_id: instanceId }, callback, (invalid) => {
+          log.warn('Failed to parse WS callback details:', invalid);
+        });
       });
     }
 
     return await listen<MaaCallbackEvent>('maa-callback', (event) => {
-      const { message, details } = event.payload;
-
-      try {
-        const parsedDetails = JSON.parse(details) as MaaCallbackDetails;
-        callback(message, parsedDetails);
-      } catch {
-        log.warn('Failed to parse callback details:', details);
-        callback(message, {});
-      }
+      dispatchMaaCallback(event.payload, callback, (invalid) => {
+        log.warn('Failed to parse callback details:', invalid);
+      });
     });
   },
 
@@ -759,106 +929,6 @@ export const maaService = {
   },
 
   /**
-   * 等待一批 task_id 全部到达终态（成功/失败）。用于分段运行时串接各段。
-   *
-   * 双重判定：
-   * - 监听 `Tasker.Task.Succeeded` / `Tasker.Task.Failed` 匹配本批 task_id；
-   * - 轮询后端 `isRunning`，当该批提交后任务跑完（isRunning 变 false）时兜底完成，
-   *   避免漏掉早于监听器附加的回调。
-   *
-   * @param instanceId 实例 ID
-   * @param taskIds 本批任务 ID 列表
-   * @param options.shouldStop 返回 true 时中止等待（用于响应用户停止）
-   * @param options.timeoutMs 超时毫秒；<=0 表示不超时（默认不超时）
-   * @param options.pollIntervalMs 轮询间隔毫秒（默认 500）
-   * @returns allDone=是否全部完成；failed=失败的 task_id；stopped=是否因停止而中止
-   */
-  async waitForTasks(
-    instanceId: string,
-    taskIds: number[],
-    options?: {
-      shouldStop?: () => boolean | Promise<boolean>;
-      timeoutMs?: number;
-      pollIntervalMs?: number;
-    },
-  ): Promise<{ allDone: boolean; failed: number[]; stopped: boolean }> {
-    const failed: number[] = [];
-    if (taskIds.length === 0) {
-      return { allDone: true, failed, stopped: false };
-    }
-
-    const pending = new Set<number>(taskIds);
-    let resolved = false;
-    let settle!: (value: { allDone: boolean; failed: number[]; stopped: boolean }) => void;
-    const promise = new Promise<{ allDone: boolean; failed: number[]; stopped: boolean }>(
-      (resolve) => {
-        settle = resolve;
-      },
-    );
-    const finish = (result: { allDone: boolean; failed: number[]; stopped: boolean }) => {
-      if (!resolved) {
-        resolved = true;
-        settle(result);
-      }
-    };
-
-    const unlisten = await this.onCallback((message, details) => {
-      const tid = details.task_id;
-      if (typeof tid !== 'number' || !pending.has(tid)) return;
-      if (message === 'Tasker.Task.Succeeded') {
-        pending.delete(tid);
-      } else if (message === 'Tasker.Task.Failed') {
-        failed.push(tid);
-        pending.delete(tid);
-      } else {
-        return;
-      }
-      if (pending.size === 0) {
-        finish({ allDone: true, failed, stopped: false });
-      }
-    });
-
-    const pollMs = options?.pollIntervalMs ?? 500;
-    let tick = 0;
-    const poll = setInterval(() => {
-      void (async () => {
-        if (resolved) return;
-        tick += 1;
-        try {
-          if (options?.shouldStop && (await options.shouldStop())) {
-            finish({ allDone: false, failed, stopped: true });
-            return;
-          }
-          // 首个 tick 给后端一点时间把 isRunning 翻到 true，避免误判完成
-          if (tick >= 2) {
-            const state = await this.getInstanceState(instanceId);
-            if (state && !state.isRunning) {
-              finish({ allDone: pending.size === 0, failed, stopped: false });
-            }
-          }
-        } catch {
-          /* 忽略轮询错误，继续等待回调 */
-        }
-      })();
-    }, pollMs);
-
-    const timeoutMs = options?.timeoutMs ?? 0;
-    let timeoutId: ReturnType<typeof setTimeout> | undefined;
-    if (timeoutMs > 0) {
-      timeoutId = setTimeout(() => {
-        log.warn(`等待任务批次超时, 剩余 ${pending.size} 个未完成`);
-        finish({ allDone: false, failed, stopped: false });
-      }, timeoutMs);
-    }
-
-    return promise.finally(() => {
-      clearInterval(poll);
-      if (timeoutId) clearTimeout(timeoutId);
-      unlisten();
-    });
-  },
-
-  /**
    * 获取单个实例的运行时状态（通过 Maa API 实时查询）
    * @param instanceId 实例 ID
    */
@@ -920,6 +990,7 @@ export const maaService = {
     cachedAdbDevices: AdbDevice[];
     cachedWin32Windows: Win32Window[];
     cachedWlrootsSockets: string[];
+    cachedGamescopeInstances: GamescopeInstance[];
   } | null> {
     try {
       type RawTaskRunState = {
@@ -941,6 +1012,7 @@ export const maaService = {
         cached_adb_devices: AdbDevice[];
         cached_win32_windows: Win32Window[];
         cached_wlroots_sockets: string[];
+        cached_gamescope_instances: GamescopeInstance[];
       };
 
       // Tauri 环境：直接 invoke；浏览器环境：通过后端 HTTP API
@@ -988,6 +1060,7 @@ export const maaService = {
         cachedAdbDevices: states.cached_adb_devices,
         cachedWin32Windows: states.cached_win32_windows,
         cachedWlrootsSockets: states.cached_wlroots_sockets,
+        cachedGamescopeInstances: states.cached_gamescope_instances,
       };
     } catch (err) {
       log.error('获取所有状态失败:', err);
@@ -1042,6 +1115,22 @@ export const maaService = {
       const resp = await apiGet<{ elevated: boolean }>('/system/is-elevated');
       return resp.elevated;
     } catch {
+      return false;
+    }
+  },
+
+  /**
+   * 检查当前电脑是否处于锁屏状态（仅 Tauri + Windows 生效）
+   * 检测异常或非 Tauri 环境按未锁屏处理，避免误拦截任务启动
+   */
+  async isWorkstationLocked(): Promise<boolean> {
+    try {
+      if (isTauri()) {
+        return await invoke<boolean>('is_workstation_locked');
+      }
+      return false;
+    } catch (err) {
+      log.warn('检测锁屏状态失败，按未锁屏处理:', err);
       return false;
     }
   },
@@ -1114,7 +1203,10 @@ export const maaService = {
   },
 
   async setPreActionStop(instanceId: string, stop: boolean): Promise<void> {
-    if (!isTauri()) return;
+    if (!isTauri()) {
+      await apiPost(`/maa/instances/${instanceId}/pretask/stop`, { stop });
+      return;
+    }
     await invoke('set_pre_action_stop', { instanceId, stop });
   },
 
@@ -1128,10 +1220,16 @@ export const maaService = {
     args: string[],
     cwd?: string,
   ): Promise<number> {
+    await this.registerLogSecrets();
+    log.info('执行预任务:', program);
     if (!isTauri()) {
-      throw new Error('此功能仅在 Tauri 环境中可用');
+      const result = await apiPost<{ exitCode: number }>(`/maa/instances/${instanceId}/pretask`, {
+        program,
+        args,
+        cwd,
+      });
+      return result.exitCode;
     }
-    log.info('执行预任务:', program, args);
     const exitCode = await invoke<number>('run_pretask', {
       instanceId,
       program,

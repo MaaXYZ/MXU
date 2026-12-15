@@ -1,4 +1,5 @@
-import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { getControllerDisplayOptions } from '@/utils/controllerDisplay';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   CheckSquare,
@@ -11,39 +12,148 @@ import {
   Loader2,
 } from 'lucide-react';
 import { useAppStore } from '@/stores/appStore';
-import { isTaskCompatible } from '@/stores/helpers';
-import { maaService } from '@/services/maaService';
+import { maaService, controllerErrorMessage } from '@/services/maaService';
+import { preservesTaskRun } from '@/utils/taskErrors';
+import { ControllerConnectionSupersededError } from '@/utils/controllerErrors';
+
+import { buildTaskOptionSummary } from '@/services/telemetryService';
+import { collectPasswordPlaintextsFromRunnableTasks } from '@/utils/passwordOptionValues';
 import clsx from 'clsx';
-import { loggers, generateTaskPipelineOverride, computeResourcePaths } from '@/utils';
+import {
+  loggers,
+  generateTaskPipelineOverride,
+  computeResourcePaths,
+  requiresUnlockedWorkstation,
+} from '@/utils';
 import { getMxuSpecialTask } from '@/types/specialTasks';
 import {
   isPretaskName,
   getPretaskItem,
+  getPretaskItems,
+  pretaskName,
   buildPretaskArgs,
+  isQueueTaskCompatible,
   resolveCompatTaskDef,
+  isQueueTaskVisible,
 } from '@/types/pretasks';
-import { splitTasksIntoThreeSegments, shouldSkipScreenshot } from '@/utils/taskSegmentation';
-import type { TaskConfig, ControllerConfig } from '@/types/maa';
+import type { TaskConfig, ControllerConfig, GamescopeInstance } from '@/types/maa';
 import { normalizeAgentConfigs } from '@/types/interface';
-import { parseWin32ScreencapMethod, parseWin32InputMethod } from '@/types/maa';
+import {
+  buildDesktopWindowControllerConfig,
+  buildLinuxControllerConfig,
+  buildCustomControllerConfig,
+  buildProjectConnection,
+  connectsWithoutTarget,
+  needsControllerTarget,
+  matchControllerTarget,
+  targetName,
+  getDesktopWindowFilters,
+  findMatchingAdbDevice,
+  getLinuxDeviceName,
+  getLinuxDiscoveryNeeds,
+  isDesktopWindowControllerType,
+} from '@/utils/controller';
+import { buildIosControllerConfig } from '@/utils/iosController';
+import { buildPlayCoverControllerConfig } from '@/utils/playCoverController';
 import { SchedulePanel } from './SchedulePanel';
-import type { Instance, TaskItem, PretaskItem } from '@/types/interface';
+import type {
+  Instance,
+  TaskItem,
+  PretaskItem,
+  ControllerItem,
+  SavedDeviceInfo,
+} from '@/types/interface';
 import { resolveI18nText } from '@/services/contentResolver';
 import { getInterfaceLangKey } from '@/i18n';
 import { PermissionModal } from './toolbar/PermissionModal';
 import { ScheduleButton } from './toolbar/ScheduleButton';
+import { BuiltinSkinCompanion } from './skins/BuiltinSkinCompanion';
 import {
   startGlobalCallbackListener,
+  waitForCtrlResult,
   waitForResResult,
 } from '@/components/connection/callbackCache';
 import { scheduleService } from '@/services/scheduleService';
 import { stopInstanceTasks } from '@/services/taskStopService';
+import { SHOW_RUN_LOGS_EVENT } from '@/services/runHistoryService';
+import { taskStartService, type TaskStartOptions } from '@/services/taskStartService';
+import { isTaskSelectedForRun, filterTasksForRun } from '@/utils/taskRunFilter';
 import { isTauri } from '@/utils/paths';
-import { onStateChanged } from '@/services/wsService';
 import { buildPiEnvVars } from '@/utils/piEnv';
+import {
+  formatCheckboxCountViolation,
+  validateInstanceCheckboxCounts,
+} from '@/utils/checkboxOptionValidation';
 
 const log = loggers.task;
 const PRE_ACTION_CANCELLED_ERROR = 'MXU_PRE_ACTION_CANCELLED';
+
+/**
+ * 发现 Linux 控制器所需的全部设备并构建运行时配置。
+ * savedDevice 存在时按保存值精确匹配，否则自动选择第一个。
+ */
+async function discoverLinuxControllerConfig(
+  controller: ControllerItem,
+  savedDevice: SavedDeviceInfo | undefined,
+  labels: { portal: string; linux: string },
+): Promise<{ config: ControllerConfig; deviceName: string } | null> {
+  const needs = getLinuxDiscoveryNeeds(controller);
+
+  let wlrPath: string | undefined;
+  let gamescopeInstance: GamescopeInstance | undefined;
+
+  if (needs.needWlrSocket) {
+    const sockets = await maaService.findWlrootsSockets(controller.linux?.screencap === 'Weston');
+    const matched = savedDevice?.wlrSocketPath
+      ? sockets.find((s) => s === savedDevice.wlrSocketPath)
+      : sockets[0];
+    if (!matched) {
+      log.warn(
+        `未找到 WlRoots socket${savedDevice?.wlrSocketPath ? ` (${savedDevice.wlrSocketPath})` : ''}`,
+      );
+      return null;
+    }
+    wlrPath = matched;
+  }
+  if (needs.needGamescopeNode || needs.needEisSocket) {
+    const instances = await maaService.findGamescopeInstances();
+    const eligible = instances.filter((inst) => {
+      if (needs.needGamescopeNode && inst.pipewire_node_id === 0) return false;
+      if (needs.needEisSocket && !inst.eis_socket_path) return false;
+      return true;
+    });
+    const matched =
+      savedDevice?.gamescopeDisplayNo !== undefined
+        ? eligible.find((i) => i.display_no === savedDevice.gamescopeDisplayNo)
+        : eligible[0];
+    if (!matched) {
+      log.warn(
+        `未找到 gamescope 实例${savedDevice?.gamescopeDisplayNo !== undefined ? ` (gamescope-${savedDevice.gamescopeDisplayNo})` : ''}`,
+      );
+      return null;
+    }
+    gamescopeInstance = matched;
+  }
+
+  const config = buildLinuxControllerConfig(controller, {
+    wlrSocketPath: wlrPath,
+    pwNodeId: gamescopeInstance?.pipewire_node_id,
+    eisSocketPath: gamescopeInstance?.eis_socket_path || undefined,
+    uinputScreenWidth: savedDevice?.uinputScreenWidth,
+    uinputScreenHeight: savedDevice?.uinputScreenHeight,
+  });
+
+  const deviceName = getLinuxDeviceName(
+    controller,
+    {
+      wlrSocketPath: wlrPath,
+      gamescopeDisplayNo: gamescopeInstance?.display_no,
+    },
+    labels,
+  );
+
+  return { config, deviceName };
+}
 
 interface ToolbarProps {
   showAddPanel: boolean;
@@ -58,6 +168,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
   const { t } = useTranslation();
   const {
     getActiveInstance,
+    currentPage,
     selectAllTasks,
     collapseAllTasks,
     updateInstance,
@@ -111,10 +222,10 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
   const preActionControlledInstanceIdRef = useRef<string | null>(null);
   const preActionStopRequestedRef = useRef(false);
   const lastStartCancelledRef = useRef(false);
+  const startingRef = useRef(false);
 
   const instance = getActiveInstance();
   const tasks = instance?.selectedTasks || [];
-  const anyExpanded = tasks.some((t) => t.expanded);
 
   // 获取当前语言的翻译
   const langKey = getInterfaceLangKey(language);
@@ -137,17 +248,20 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
   );
 
   // 全选状态仅考虑兼容当前控制器/资源的任务
-  const allEnabled = useMemo(() => {
-    if (tasks.length === 0) return false;
-    const compatibleTasks = tasks.filter((t) => {
-      const taskDef = projectInterface?.task.find((td) => td.name === t.taskName);
-      return isTaskCompatible(taskDef, currentControllerName, currentResourceName);
-    });
-    return compatibleTasks.length > 0 && compatibleTasks.every((t) => t.enabled);
-  }, [tasks, projectInterface, currentControllerName, currentResourceName]);
-
-  // 只要有启用的任务就可以运行（连接和资源加载会在 startTasksForInstance 中自动处理）
-  const canRun = tasks.some((t) => t.enabled);
+  const visibleTasks = tasks.filter((task) =>
+    isQueueTaskVisible(projectInterface, task.taskName, currentControllerName, currentResourceName),
+  );
+  const anyExpanded = visibleTasks.some((task) => task.expanded);
+  const compatibleTasks = visibleTasks.filter((task) =>
+    isQueueTaskCompatible(
+      projectInterface,
+      task.taskName,
+      currentControllerName,
+      currentResourceName,
+    ),
+  );
+  const allEnabled = compatibleTasks.length > 0 && compatibleTasks.every((task) => task.enabled);
+  const canRun = compatibleTasks.some(isTaskSelectedForRun);
 
   const handleSelectAll = () => {
     if (!instance) return;
@@ -224,47 +338,57 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
    * @param options 启动选项
    * @returns 是否成功启动
    */
-  const startTasksForInstance = useCallback(
-    async (
-      targetInstance: Instance,
-      options?: {
-        /** 定时策略名称（定时执行时传入） */
-        schedulePolicyName?: string;
-        /** 自动连接阶段变化回调（用于 UI 状态更新） */
-        onPhaseChange?: (phase: AutoConnectPhase) => void;
-      },
-    ): Promise<boolean> => {
-      const { schedulePolicyName, onPhaseChange } = options || {};
+  const runStartTasksForInstance = useCallback(
+    async (targetInstance: Instance, options?: TaskStartOptions): Promise<boolean> => {
+      const { schedulePolicyName, onPhaseChange, startFromTaskId, singleTaskId, startupRun } =
+        options || {};
       const targetId = targetInstance.id;
       const targetTasks = targetInstance.selectedTasks || [];
       lastStartCancelledRef.current = false;
+      // 启动过程（连接、失败原因等）都输出在运行日志里，先切回运行日志
+      window.dispatchEvent(
+        new CustomEvent(SHOW_RUN_LOGS_EVENT, { detail: { instanceId: targetId } }),
+      );
 
-      // 检查是否有启用的任务
-      const enabledTasks = targetTasks.filter((t) => t.enabled);
-      if (enabledTasks.length === 0) {
-        log.warn(`实例 ${targetInstance.name} 没有启用的任务`);
+      const failStart = (reason: string): false => {
+        const message = `${t('taskList.autoConnect.startFailed')}: ${reason}`;
+        log.warn(`实例 ${targetInstance.name}: ${message}`);
+        addLog(targetId, { type: 'error', message });
+        onPhaseChange?.('idle');
         return false;
+      };
+
+      const tasksToRun = filterTasksForRun(targetTasks, { startFromTaskId, singleTaskId });
+      if (tasksToRun.length === 0) {
+        if (singleTaskId || startFromTaskId) {
+          return failStart(t('taskList.autoConnect.taskNotFound'));
+        }
+        return failStart(t('dashboard.noEnabledTasks'));
       }
 
       // 检查是否正在运行
       if (targetInstance.isRunning || preActionControlledInstanceIdRef.current === targetId) {
-        log.warn(`实例 ${targetInstance.name} 正在运行中`);
-        return false;
+        return failStart(t('taskList.autoConnect.alreadyRunning'));
       }
 
-      // 获取控制器和资源配置
-      const controllerName = selectedController[targetId] || projectInterface?.controller[0]?.name;
-      const resourceName = selectedResource[targetId] || projectInterface?.resource[0]?.name;
+      // 获取控制器和资源配置：必须按 targetInstance 解析，定时任务启动的实例可能不是当前标签页
+      const controllerName =
+        selectedController[targetId] ||
+        targetInstance.controllerName ||
+        projectInterface?.controller[0]?.name;
+      const resourceName =
+        selectedResource[targetId] ||
+        targetInstance.resourceName ||
+        projectInterface?.resource[0]?.name;
 
       // 过滤掉不兼容当前控制器/资源的任务
-      const compatibleTasks = enabledTasks.filter((t) => {
-        const taskDef = resolveCompatTaskDef(projectInterface, t.taskName);
-        return isTaskCompatible(taskDef, controllerName, resourceName);
+      const compatibleTasks = tasksToRun.filter((t) => {
+        return isQueueTaskCompatible(projectInterface, t.taskName, controllerName, resourceName);
       });
 
       // 如果有任务因不兼容被跳过，记录警告
       const compatibleTaskIds = new Set(compatibleTasks.map((t) => t.id));
-      const skippedTasks = enabledTasks.filter((t) => !compatibleTaskIds.has(t.id));
+      const skippedTasks = tasksToRun.filter((t) => !compatibleTaskIds.has(t.id));
       if (skippedTasks.length > 0) {
         log.warn(
           `实例 ${targetInstance.name}: ${t('taskList.tasksSkippedDueToIncompatibility', { count: skippedTasks.length })}`,
@@ -304,14 +428,31 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
 
       // 如果所有启用的任务都被过滤掉了，则无法启动
       if (compatibleTasks.length === 0) {
-        log.warn(`实例 ${targetInstance.name}: ${t('taskList.noCompatibleTasks')}`);
-        // 向用户显示明确的错误信息
-        addLog(targetId, {
-          type: 'error',
-          message: t('taskList.noCompatibleTasks'),
-        });
+        return failStart(t('taskList.noCompatibleTasks'));
+      }
+
+      const checkboxViolations = validateInstanceCheckboxCounts(
+        compatibleTasks,
+        projectInterface,
+        controllerName,
+        resourceName,
+        useAppStore.getState().globalOptionValues,
+      );
+      if (checkboxViolations.length > 0) {
+        for (const violation of checkboxViolations) {
+          const message = formatCheckboxCountViolation(
+            violation,
+            compatibleTasks,
+            projectInterface,
+            translations,
+            t,
+          );
+          log.warn(`实例 ${targetInstance.name}: ${message}`);
+          addLog(targetId, { type: 'error', message });
+        }
         return false;
       }
+
       const controller = projectInterface?.controller.find((c) => c.name === controllerName);
       const resource = projectInterface?.resource.find((r) => r.name === resourceName);
       const savedDevice = targetInstance.savedDevice;
@@ -322,16 +463,30 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
         (savedDevice.adbDeviceName ||
           savedDevice.windowName ||
           savedDevice.wlrSocketPath ||
+          savedDevice.iosUdid ||
           savedDevice.playcoverAddress),
       );
-      const hasVisualTasks = compatibleTasks.some((task) => !shouldSkipScreenshot(task.taskName));
-      const shouldUseDummyController = !hasVisualTasks;
-
-      if (shouldUseDummyController) {
-        log.info(`实例 ${targetInstance.name}: 仅包含非视觉特殊任务，跳过截图/识别流程`);
+      if (!controller) {
+        return failStart(t('errors.controllerNotFound'));
+      }
+      if (
+        controller.type === 'Browser' &&
+        needsControllerTarget(controller) &&
+        !savedDevice?.browser?.target_id
+      ) {
+        return failStart(t('controller.selectDevice'));
       }
 
-      const canUseSavedDevice = hasSavedDevice && savedDevice && !shouldUseDummyController;
+      // 只有依赖 Windows 交互式桌面的实际控制器才受锁屏限制。
+      // ADB、Linux 和 PlayCover 均可在锁屏时运行。
+      if (
+        requiresUnlockedWorkstation(controller.type) &&
+        (await maaService.isWorkstationLocked())
+      ) {
+        return failStart(t('taskList.autoConnect.workstationLocked'));
+      }
+
+      const canUseSavedDevice = hasSavedDevice && savedDevice;
 
       let isTargetConnected = instanceConnectionStatus[targetId] === 'Connected';
       const isTargetResourceLoaded = instanceResourceLoaded[targetId] || false;
@@ -340,12 +495,10 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       const canStartTask =
         (isTargetConnected && isTargetResourceLoaded) ||
         (hasSavedDevice && resource) ||
-        (controller && resource) ||
-        (shouldUseDummyController && resource);
+        (controller && resource);
 
       if (!canStartTask) {
-        log.warn(`实例 ${targetInstance.name} 无法启动：未连接且没有可用的控制器或资源配置`);
-        return false;
+        return failStart(t('taskList.autoConnect.needConfig'));
       }
 
       try {
@@ -354,11 +507,16 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
 
         // v2.7.0: 连接 Controller 前执行 pretask（如游戏设置），先于前置程序运行，
         // 确保诸如注册表写入等操作在应用被前置程序启动之前完成。
-        // pretask 以伪任务形式存在于任务列表中，此处从已启用的兼容任务中筛出。
+        // pretask 以伪任务形式存在于任务列表中，此处从已启用的兼容任务中筛出，
+        // 并按协议以顶层 pretask 的声明顺序执行，与任务列表中的排列无关。
+        const pretaskOrder = getPretaskItems(projectInterface).map((item) => pretaskName(item));
         const enabledPretasks = compatibleTasks
           .filter((task) => isPretaskName(task.taskName))
           .map((task) => ({ task, item: getPretaskItem(projectInterface, task.taskName) }))
-          .filter((p): p is { task: (typeof compatibleTasks)[0]; item: PretaskItem } => !!p.item);
+          .filter((p): p is { task: (typeof compatibleTasks)[0]; item: PretaskItem } => !!p.item)
+          .sort(
+            (a, b) => pretaskOrder.indexOf(a.task.taskName) - pretaskOrder.indexOf(b.task.taskName),
+          );
 
         if (enabledPretasks.length > 0) {
           await beginPreActionControl(targetId);
@@ -374,7 +532,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
               const displayName =
                 resolveI18nText(item.label, translations) || item.name || item.exec;
 
-              log.info(`实例 ${targetInstance.name}: 执行预任务:`, item.exec, args);
+              log.info(`实例 ${targetInstance.name}: 执行预任务:`, item.exec);
               addLog(targetId, {
                 type: 'info',
                 message: t('action.pretaskStarting', { name: displayName }),
@@ -385,11 +543,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
               throwIfPreActionStopped(targetId);
 
               if (exitCode !== 0) {
-                log.warn(`实例 ${targetInstance.name}: 预任务退出码非零:`, exitCode);
-                addLog(targetId, {
-                  type: 'warning',
-                  message: t('action.pretaskExitCode', { code: exitCode }),
-                });
+                throw new Error(t('action.pretaskExitCode', { code: exitCode }));
               } else {
                 addLog(targetId, {
                   type: 'success',
@@ -398,7 +552,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
               }
             }
           } catch (err) {
-            if ((err instanceof Error ? err.message : String(err)) === PRE_ACTION_CANCELLED_ERROR) {
+            if (controllerErrorMessage(err) === PRE_ACTION_CANCELLED_ERROR) {
               // 取消由外层统一处理，finally 会清理前置控制状态
               throw err;
             }
@@ -407,6 +561,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
               type: 'error',
               message: t('action.pretaskFailed', { error: String(err) }),
             });
+            throw err;
           } finally {
             await endPreActionControl(targetId);
           }
@@ -455,6 +610,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
                 preAction.useCmd ?? false,
               );
               throwIfPreActionStopped(targetId);
+              needsReconnect = true;
 
               if (exitCode !== 0) {
                 log.warn(`实例 ${targetInstance.name}: 前置动作退出码非零:`, exitCode);
@@ -471,10 +627,10 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
             }
 
             // 所有前置程序执行完毕后，等待设备/窗口就绪再连接
-            const shouldWaitAfterPreActions = !!controller;
-            if (shouldWaitAfterPreActions && controller) {
+            if (needsReconnect) {
               const controllerType = controller.type;
-              const isWindowType = controllerType === 'Win32' || controllerType === 'Gamepad';
+              const isWindowType =
+                !connectsWithoutTarget(controller) && isDesktopWindowControllerType(controllerType);
               log.info(`实例 ${targetInstance.name}: 等待${isWindowType ? '窗口' : '设备'}就绪...`);
               if (isWindowType) {
                 addLog(targetId, {
@@ -501,32 +657,36 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
                   if (controllerType === 'Adb') {
                     const devices = await maaService.findAdbDevices();
                     if (savedDevice?.adbDeviceName) {
-                      deviceFound = devices.some((d) => d.name === savedDevice.adbDeviceName);
+                      deviceFound = !!findMatchingAdbDevice(devices, savedDevice);
                     } else {
                       deviceFound = devices.length > 0;
                     }
-                  } else if (controllerType === 'Win32' || controllerType === 'Gamepad') {
-                    const classRegex =
-                      controller.win32?.class_regex || controller.gamepad?.class_regex;
-                    const windowRegex =
-                      controller.win32?.window_regex || controller.gamepad?.window_regex;
-                    const windows = await maaService.findWin32Windows(classRegex, windowRegex);
+                  } else if (needsControllerTarget(controller)) {
+                    const targets = await maaService.findControllerTargets(
+                      controller.name,
+                      controller.type,
+                      savedDevice?.browser,
+                    );
+                    deviceFound = !!matchControllerTarget(targets, savedDevice);
+                  } else if (isWindowType) {
+                    const { classRegex, titleRegex } = getDesktopWindowFilters(controller);
+                    const windows = await maaService.findWin32Windows(classRegex, titleRegex);
                     if (savedDevice?.windowName) {
                       deviceFound = windows.some((w) => w.window_name === savedDevice.windowName);
                     } else {
                       deviceFound = windows.length > 0;
                     }
-                  } else if (controllerType === 'WlRoots') {
-                    const sockets = await maaService.findWlrootsSockets();
-                    if (savedDevice?.wlrSocketPath) {
-                      deviceFound = sockets.includes(savedDevice.wlrSocketPath);
-                    } else {
-                      deviceFound = sockets.length > 0;
-                    }
                   } else {
                     deviceFound = true;
                   }
                 } catch (searchErr) {
+                  if (
+                    /BROWSER_ENDPOINT_REQUIRED|PI_CONTROLLER_METHOD_INVALID|PI_CONTROLLER_NOT_DECLARED|CONTROLLER_MAAFW_VERSION_REQUIRED/.test(
+                      String(searchErr),
+                    )
+                  ) {
+                    return failStart(controllerErrorMessage(searchErr));
+                  }
                   log.warn(
                     `实例 ${targetInstance.name}: ${isWindowType ? '窗口' : '设备'}搜索出错:`,
                     searchErr,
@@ -562,27 +722,14 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
                           }),
                         });
                       }
-                    } else if (controllerType === 'Win32' || controllerType === 'Gamepad') {
-                      const classRegex =
-                        controller.win32?.class_regex || controller.gamepad?.class_regex;
-                      const windowRegex =
-                        controller.win32?.window_regex || controller.gamepad?.window_regex;
-                      const windows = await maaService.findWin32Windows(classRegex, windowRegex);
+                    } else if (isWindowType) {
+                      const { classRegex, titleRegex } = getDesktopWindowFilters(controller);
+                      const windows = await maaService.findWin32Windows(classRegex, titleRegex);
                       if (windows.length > 0) {
                         addLog(targetId, {
                           type: 'info',
                           message: t('taskList.autoConnect.autoSelectedWindow', {
                             name: windows[0].window_name || windows[0].class_name,
-                          }),
-                        });
-                      }
-                    } else if (controllerType === 'WlRoots') {
-                      const sockets = await maaService.findWlrootsSockets();
-                      if (sockets.length > 0) {
-                        addLog(targetId, {
-                          type: 'info',
-                          message: t('taskList.autoConnect.autoSelectedDevice', {
-                            name: sockets[0],
                           }),
                         });
                       }
@@ -592,7 +739,6 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
                   }
                 }
 
-                needsReconnect = true;
                 // 设备/窗口已就绪，先等待稳定再连接
                 const settleSec = useAppStore.getState().preActionConnectDelaySec ?? 5;
                 if (settleSec > 0) {
@@ -614,7 +760,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
               }
             }
           } catch (err) {
-            if ((err instanceof Error ? err.message : String(err)) === PRE_ACTION_CANCELLED_ERROR) {
+            if (controllerErrorMessage(err) === PRE_ACTION_CANCELLED_ERROR) {
               throw err;
             }
             log.error(`实例 ${targetInstance.name}: 前置动作执行失败:`, err);
@@ -636,7 +782,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
         }
 
         // 查询后端真实连接状态，纠正前端可能过时的缓存
-        if (isTargetConnected && !needsReconnect && !shouldUseDummyController) {
+        if (isTargetConnected && !needsReconnect) {
           const backendState = await maaService.getInstanceState(targetId);
           if (!backendState || backendState.connectionStatus !== 'Connected') {
             log.warn(
@@ -648,7 +794,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
         }
 
         // 如果未连接（或需要重连），尝试自动连接
-        if (!isTargetConnected || needsReconnect || shouldUseDummyController) {
+        if (!isTargetConnected || needsReconnect) {
           const controllerType = controller?.type;
 
           await ensureMaaInitialized();
@@ -657,20 +803,46 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
           });
 
           let config: ControllerConfig | null = null;
+          let connectedDevice: SavedDeviceInfo | undefined;
           let deviceName = '';
           let targetType: 'device' | 'window' = 'device';
 
-          if (canUseSavedDevice && savedDevice && controllerType) {
-            // 有保存的设备配置，按名称精确匹配
+          if (needsControllerTarget(controller) || connectsWithoutTarget(controller)) {
+            const local = savedDevice?.browser;
+            const target = needsControllerTarget(controller)
+              ? matchControllerTarget(
+                  await maaService.findControllerTargets(controller.name, controller.type, local),
+                  savedDevice,
+                )
+              : undefined;
+            const connection = buildProjectConnection(controller, target, local);
+            if (!connection) return failStart(t('taskList.autoConnect.noDeviceFound'));
+            config = connection.config;
+            deviceName = target ? targetName(target) : controller.name;
+            connectedDevice = connection.saved;
+          } else if (controller?.type === 'IOS') {
+            const udid =
+              controller.ios?.udid ||
+              savedDevice?.iosUdid ||
+              (await maaService.findIosDevices(controller.ios))[0]?.udid;
+            if (!udid) return failStart(t('taskList.autoConnect.noDeviceFound'));
+            config = buildIosControllerConfig(controller, udid);
+            deviceName = udid;
+          } else if (controller?.type === 'Custom') {
+            config = buildCustomControllerConfig(controller);
+            deviceName = controller.name;
+          } else if (canUseSavedDevice && savedDevice && controllerType) {
+            // 有保存的设备配置，地址优先匹配，兼容旧配置按名称匹配
             log.info(`实例 ${targetInstance.name}: 自动连接已保存的设备...`);
             onPhaseChange?.('searching');
 
             if (controllerType === 'Adb' && savedDevice.adbDeviceName) {
               const devices = await maaService.findAdbDevices();
-              const matchedDevice = devices.find((d) => d.name === savedDevice.adbDeviceName);
+              const matchedDevice = findMatchingAdbDevice(devices, savedDevice);
               if (!matchedDevice) {
-                log.warn(`实例 ${targetInstance.name}: 未找到设备 ${savedDevice.adbDeviceName}`);
-                return false;
+                return failStart(
+                  t('taskList.autoConnect.deviceNotFound', { name: savedDevice.adbDeviceName }),
+                );
               }
               config = {
                 type: 'Adb',
@@ -679,66 +851,43 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
                 screencap_methods: matchedDevice.screencap_methods,
                 input_methods: matchedDevice.input_methods,
                 config: matchedDevice.config,
-                display_short_side: controller.display_short_side,
+                ...getControllerDisplayOptions(controller),
               };
               deviceName = matchedDevice.name || matchedDevice.address;
               targetType = 'device';
-            } else if (
-              (controllerType === 'Win32' || controllerType === 'Gamepad') &&
-              savedDevice.windowName
-            ) {
-              const classRegex = controller.win32?.class_regex || controller.gamepad?.class_regex;
-              const windowRegex =
-                controller.win32?.window_regex || controller.gamepad?.window_regex;
-              const windows = await maaService.findWin32Windows(classRegex, windowRegex);
+            } else if (isDesktopWindowControllerType(controllerType) && savedDevice.windowName) {
+              const { classRegex, titleRegex } = getDesktopWindowFilters(controller);
+              const windows = await maaService.findWin32Windows(classRegex, titleRegex);
               const matchedWindow = windows.find((w) => w.window_name === savedDevice.windowName);
               if (!matchedWindow) {
-                log.warn(`实例 ${targetInstance.name}: 未找到窗口 ${savedDevice.windowName}`);
-                return false;
+                return failStart(
+                  t('taskList.autoConnect.windowNotFound', { name: savedDevice.windowName }),
+                );
               }
-              if (controllerType === 'Win32') {
-                config = {
-                  type: 'Win32',
-                  handle: matchedWindow.handle,
-                  screencap_method: parseWin32ScreencapMethod(controller.win32?.screencap || ''),
-                  mouse_method: parseWin32InputMethod(controller.win32?.mouse || ''),
-                  keyboard_method: parseWin32InputMethod(controller.win32?.keyboard || ''),
-                  display_short_side: controller.display_short_side,
-                };
-              } else {
-                config = {
-                  type: 'Gamepad',
-                  handle: matchedWindow.handle,
-                  display_short_side: controller.display_short_side,
-                };
-              }
+              config = buildDesktopWindowControllerConfig(controller, matchedWindow.handle);
               deviceName = matchedWindow.window_name || matchedWindow.class_name;
               targetType = 'window';
-            } else if (controllerType === 'WlRoots' && savedDevice.wlrSocketPath) {
-              const sockets = await maaService.findWlrootsSockets();
-              if (!sockets.includes(savedDevice.wlrSocketPath)) {
-                log.warn(
-                  `实例 ${targetInstance.name}: 未找到 WlRoots socket ${savedDevice.wlrSocketPath}`,
-                );
-                return false;
-              }
-              config = {
-                type: 'WlRoots',
-                wlr_socket_path: savedDevice.wlrSocketPath,
-                use_win32_vk_code: controller.wlroots?.use_win32_vk_code ?? false,
-              };
-              deviceName = savedDevice.wlrSocketPath;
-              targetType = 'device';
             } else if (controllerType === 'PlayCover' && savedDevice.playcoverAddress) {
-              config = {
-                type: 'PlayCover',
-                address: savedDevice.playcoverAddress,
-                display_short_side: controller.display_short_side,
-              };
+              config = buildPlayCoverControllerConfig(
+                savedDevice.playcoverAddress,
+                controller.playcover?.uuid,
+                controller,
+              );
               deviceName = savedDevice.playcoverAddress;
               targetType = 'device';
+            } else if (controllerType === 'Linux') {
+              const found = await discoverLinuxControllerConfig(controller, savedDevice, {
+                portal: t('controller.portal'),
+                linux: t('controller.linux'),
+              });
+              if (!found) {
+                return failStart(t('taskList.autoConnect.noDeviceFound'));
+              }
+              config = found.config;
+              deviceName = found.deviceName;
+              targetType = 'device';
             }
-          } else if (!shouldUseDummyController && controllerType) {
+          } else if (controllerType) {
             // 没有保存的设备配置，自动搜索并连接第一个结果
             log.info(`实例 ${targetInstance.name}: 自动搜索设备并连接...`);
             onPhaseChange?.('searching');
@@ -746,12 +895,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
             if (controllerType === 'Adb') {
               const devices = await maaService.findAdbDevices();
               if (devices.length === 0) {
-                log.warn(`实例 ${targetInstance.name}: 未搜索到任何 ADB 设备`);
-                addLog(targetId, {
-                  type: 'error',
-                  message: t('taskList.autoConnect.noDeviceFound'),
-                });
-                return false;
+                return failStart(t('taskList.autoConnect.noDeviceFound'));
               }
               const firstDevice = devices[0];
               log.info(`实例 ${targetInstance.name}: 自动选择设备: ${firstDevice.name}`);
@@ -769,22 +913,15 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
                 screencap_methods: firstDevice.screencap_methods,
                 input_methods: firstDevice.input_methods,
                 config: firstDevice.config,
-                display_short_side: controller.display_short_side,
+                ...getControllerDisplayOptions(controller),
               };
               deviceName = firstDevice.name || firstDevice.address;
               targetType = 'device';
-            } else if (controllerType === 'Win32' || controllerType === 'Gamepad') {
-              const classRegex = controller.win32?.class_regex || controller.gamepad?.class_regex;
-              const windowRegex =
-                controller.win32?.window_regex || controller.gamepad?.window_regex;
-              const windows = await maaService.findWin32Windows(classRegex, windowRegex);
+            } else if (isDesktopWindowControllerType(controllerType)) {
+              const { classRegex, titleRegex } = getDesktopWindowFilters(controller);
+              const windows = await maaService.findWin32Windows(classRegex, titleRegex);
               if (windows.length === 0) {
-                log.warn(`实例 ${targetInstance.name}: 未搜索到任何窗口`);
-                addLog(targetId, {
-                  type: 'error',
-                  message: t('taskList.autoConnect.noWindowFound'),
-                });
-                return false;
+                return failStart(t('taskList.autoConnect.noWindowFound'));
               }
               const firstWindow = windows[0];
               log.info(`实例 ${targetInstance.name}: 自动选择窗口: ${firstWindow.window_name}`);
@@ -795,83 +932,40 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
                   name: firstWindow.window_name || firstWindow.class_name,
                 }),
               });
-              if (controllerType === 'Win32') {
-                config = {
-                  type: 'Win32',
-                  handle: firstWindow.handle,
-                  screencap_method: parseWin32ScreencapMethod(controller.win32?.screencap || ''),
-                  mouse_method: parseWin32InputMethod(controller.win32?.mouse || ''),
-                  keyboard_method: parseWin32InputMethod(controller.win32?.keyboard || ''),
-                  display_short_side: controller.display_short_side,
-                };
-              } else {
-                config = {
-                  type: 'Gamepad',
-                  handle: firstWindow.handle,
-                  display_short_side: controller.display_short_side,
-                };
-              }
+              config = buildDesktopWindowControllerConfig(controller, firstWindow.handle);
               deviceName = firstWindow.window_name || firstWindow.class_name;
               targetType = 'window';
-            } else if (controllerType === 'WlRoots') {
-              const sockets = await maaService.findWlrootsSockets();
-              if (sockets.length === 0) {
-                log.warn(`实例 ${targetInstance.name}: 未搜索到任何 WlRoots socket`);
-                addLog(targetId, {
-                  type: 'error',
-                  message: t('taskList.autoConnect.noDeviceFound'),
-                });
-                return false;
+            } else if (controllerType === 'PlayCover') {
+              // PlayCover 没有搜索功能，无法自动连接
+              return failStart(t('taskList.autoConnect.needConfig'));
+            } else if (controllerType === 'Linux') {
+              const found = await discoverLinuxControllerConfig(controller, undefined, {
+                portal: t('controller.portal'),
+                linux: t('controller.linux'),
+              });
+              if (!found) {
+                return failStart(t('taskList.autoConnect.noDeviceFound'));
               }
-              const firstSocket = sockets[0];
-              log.info(`实例 ${targetInstance.name}: 自动选择 WlRoots socket: ${firstSocket}`);
+              config = found.config;
+              deviceName = found.deviceName;
+              targetType = 'device';
+              log.info(`实例 ${targetInstance.name}: 自动选择 Linux 设备: ${found.deviceName}`);
               addLog(targetId, {
                 type: 'info',
                 message: t('taskList.autoConnect.autoSelectedDevice', {
-                  name: firstSocket,
+                  name: found.deviceName,
                 }),
               });
-              config = {
-                type: 'WlRoots',
-                wlr_socket_path: firstSocket,
-                use_win32_vk_code: controller.wlroots?.use_win32_vk_code ?? false,
-              };
-              deviceName = firstSocket;
-              targetType = 'device';
-            } else if (controllerType === 'PlayCover') {
-              // PlayCover 没有搜索功能，无法自动连接
-              log.warn(`实例 ${targetInstance.name}: PlayCover 控制器需要手动配置地址`);
-              addLog(targetId, {
-                type: 'error',
-                message: t('taskList.autoConnect.needConfig'),
-              });
-              return false;
             }
           }
 
-          if (!shouldUseDummyController && !config) {
-            log.warn(`实例 ${targetInstance.name}: 无法构建控制器配置`);
-            return false;
-          }
-
-          if (shouldUseDummyController) {
-            config = {
-              type: 'Dummy',
-              display_short_side: controller?.display_short_side,
-            };
-            deviceName = 'MXU Dummy Controller';
-            targetType = 'device';
-            log.info(`实例 ${targetInstance.name}: 使用 Dummy Controller 执行非视觉任务`);
-          }
-
           if (!config) {
-            log.warn(`实例 ${targetInstance.name}: 无法构建控制器配置`);
-            return false;
+            return failStart(t('taskList.autoConnect.needConfig'));
           }
 
           onPhaseChange?.('connecting');
 
-          const maxRetries = 3;
+          const maxRetries = config.type === 'Win32ChildSession' ? 1 : 3;
           let connectResult = false;
 
           for (let retry = 0; retry < maxRetries && !connectResult; retry++) {
@@ -885,130 +979,24 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
               await waitWithStopCheck(2000, targetId);
             }
 
-            // 提前注册回调收集器，await 完成后再发起连接，避免竞态
-            const collectedCallbacks: Array<{ message: string; details: { ctrl_id?: number } }> =
-              [];
-            const unsubscribe = await maaService.onCallback((message, details) => {
-              if (
-                message === 'Controller.Action.Succeeded' ||
-                message === 'Controller.Action.Failed'
-              ) {
-                collectedCallbacks.push({ message, details });
-              }
-            });
-
-            let ctrlId: number;
-            try {
-              ctrlId = await maaService.connectController(targetId, config);
-            } catch (err) {
-              unsubscribe();
-              throw err;
-            }
-
-            // 注册 ctrl_id 与设备名/类型的映射
+            // Start the cache before posting, including native/synthetic callbacks
+            // which can arrive before connectController returns its operation ID.
+            await startGlobalCallbackListener();
+            const ctrlId = await maaService.connectController(targetId, config);
             registerCtrlIdName(targetId, ctrlId, deviceName, targetType);
-
-            // 等待连接完成（同时监听 maa-callback 和 state-changed 两条路径）
-            connectResult = await new Promise<boolean>((resolve) => {
-              let resolved = false;
-
-              const handleSuccess = () => {
-                if (resolved) return;
-                resolved = true;
-                clearTimeout(timeout);
-                unsubscribe();
-                unlistenCb?.();
-                unlistenState?.();
-                setInstanceConnectionStatus(targetId, 'Connected');
-                resolve(true);
-              };
-
-              const handleFailure = () => {
-                if (resolved) return;
-                resolved = true;
-                clearTimeout(timeout);
-                unsubscribe();
-                unlistenCb?.();
-                unlistenState?.();
-                resolve(false);
-              };
-
-              const timeout = setTimeout(() => {
-                if (!resolved) {
-                  log.warn(`实例 ${targetInstance.name}: 连接超时`);
-                  handleFailure();
-                }
-              }, 30000);
-
-              // 路径 1：继续监听新的 maa-callback（Controller.Action.Succeeded/Failed）
-              let unlistenCb: (() => void) | undefined;
-              // 路径 2：监听 state-changed（兜底：后端已广播 connected 但 Action.Succeeded 可能因竞态丢失）
-              // Tauri 桌面端走 app.emit() → listen()，WebSocket 端走 wsService
-              let unlistenState: (() => void) | undefined;
-
-              // 检查已收集的回调（注册监听器在 connectController 之前已完成）
-              const match = collectedCallbacks.find((cb) => cb.details.ctrl_id === ctrlId);
-              if (match) {
-                if (match.message === 'Controller.Action.Succeeded') {
-                  handleSuccess();
-                } else {
-                  handleFailure();
-                }
-                return;
-              }
-
-              maaService
-                .onCallback((message, details) => {
-                  if (resolved) return;
-                  if (details.ctrl_id !== ctrlId) return;
-                  if (message === 'Controller.Action.Succeeded') {
-                    handleSuccess();
-                  } else if (message === 'Controller.Action.Failed') {
-                    handleFailure();
-                  }
-                })
-                .then((cb) => {
-                  if (!resolved) {
-                    unlistenCb = cb;
-                  } else {
-                    cb();
-                  }
-                })
-                .catch((err) => {
-                  log.error(`实例 ${targetInstance.name}: 注册 maa-callback 监听失败:`, err);
-                  handleFailure();
-                });
-              const handleStateChanged = (instanceId: string, kind: string) => {
-                if (resolved) return;
-                if (instanceId === targetId && kind === 'connected') {
-                  log.info(`实例 ${targetInstance.name}: 通过 state-changed 兜底判定连接成功`);
-                  handleSuccess();
-                }
-              };
-
-              if (isTauri()) {
-                import('@tauri-apps/api/event')
-                  .then(({ listen }) =>
-                    listen<{ instance_id: string; kind: string }>('state-changed', (event) =>
-                      handleStateChanged(event.payload.instance_id, event.payload.kind),
-                    ),
-                  )
-                  .then((dispose) => {
-                    if (resolved) dispose();
-                    else unlistenState = dispose;
-                  })
-                  .catch((err) => {
-                    log.warn('注册 state-changed 监听失败:', err);
-                  });
-              } else {
-                unlistenState = onStateChanged(handleStateChanged);
-              }
-            });
+            // A state-changed notification belongs to the instance, not this request.
+            // Only this globally unique action ID can complete this connection.
+            connectResult = (await waitForCtrlResult(ctrlId)) === 'succeeded';
+            if (connectResult) {
+              setInstanceConnectionStatus(targetId, 'Connected');
+              if (config.type === 'IOS') connectedDevice = { iosUdid: config.udid };
+              if (connectedDevice)
+                useAppStore.getState().setInstanceSavedDevice(targetId, connectedDevice);
+            }
           }
 
           if (!connectResult) {
-            log.warn(`实例 ${targetInstance.name}: 连接设备失败（已重试 ${maxRetries - 1} 次）`);
-            return false;
+            return failStart(t('taskList.autoConnect.connectFailed'));
           }
 
           if (shouldDelayAfterAdbConnected) {
@@ -1061,8 +1049,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
           }
 
           if (!loadResult) {
-            log.warn(`实例 ${targetInstance.name}: 资源加载失败`);
-            return false;
+            return failStart(t('taskList.autoConnect.resourceFailed'));
           }
         }
 
@@ -1099,23 +1086,13 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
         }
 
         if (runnableTasks.length === 0) {
-          log.warn(`实例 ${targetInstance.name}: 没有可执行的任务`);
-          return false;
+          return failStart(t('taskList.autoConnect.noRunnableTasks'));
         }
 
-        const { leading, middle, trailing } = splitTasksIntoThreeSegments(runnableTasks);
-        const primaryBatch = [...leading, ...middle];
-        const hasTrailingBatch = trailing.length > 0;
+        log.info(`实例 ${targetInstance.name}: 开始执行任务, 数量: ${runnableTasks.length}`);
 
-        log.info(
-          `实例 ${targetInstance.name}: 开始执行任务, 数量: ${runnableTasks.length}, 分段: ${[
-            `primary:${primaryBatch.length}`,
-            `trailing:${trailing.length}`,
-          ].join(', ')}`,
-        );
-
-        const buildTaskConfigs = (batchTasks: RunnableTask[]): TaskConfig[] =>
-          batchTasks.map(({ selectedTask, taskDef, specialTask }) => {
+        const taskConfigs: TaskConfig[] = runnableTasks.map(
+          ({ selectedTask, taskDef, specialTask }) => {
             const taskDisplayName =
               selectedTask.customName ||
               (specialTask && taskDef.label
@@ -1129,61 +1106,20 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
               pipeline_override: generateTaskPipelineOverride(
                 selectedTask,
                 projectInterface,
-                currentControllerName,
-                currentResourceName,
+                controllerName,
+                resourceName,
                 useAppStore.getState().globalOptionValues,
               ),
               selected_task_id: selectedTask.id,
+              task_name: taskDef.name,
+              options: buildTaskOptionSummary(
+                selectedTask,
+                taskDef.option,
+                specialTask?.optionDefs ?? projectInterface?.option,
+              ),
             };
-          });
-
-        const runTaskBatch = async (
-          batchTasks: RunnableTask[],
-          resetState: boolean,
-          batchName: string,
-          connectDummyController: boolean = false,
-        ) => {
-          if (batchTasks.length === 0) {
-            return [] as number[];
-          }
-
-          if (connectDummyController) {
-            log.info(`实例 ${targetInstance.name}: ${batchName}段切换为 Dummy Controller`);
-            const dummyCtrlId = await maaService.connectController(targetId, {
-              type: 'Dummy',
-              display_short_side: undefined,
-            });
-            registerCtrlIdName(targetId, dummyCtrlId, 'MXU Dummy Controller', 'device');
-          }
-
-          const batchTaskIds = await maaService.startTasks(
-            targetId,
-            buildTaskConfigs(batchTasks),
-            agentConfigs,
-            basePath,
-            tcpCompatMode,
-            piEnvs,
-            resetState,
-          );
-
-          log.info(`实例 ${targetInstance.name}: ${batchName}任务已提交, task_ids:`, batchTaskIds);
-
-          batchTaskIds.forEach((maaTaskId, index) => {
-            const runnable = batchTasks[index];
-            if (runnable) {
-              const { selectedTask, taskDef, specialTask } = runnable;
-              const taskDisplayName =
-                selectedTask.customName ||
-                (specialTask && taskDef.label
-                  ? t(taskDef.label)
-                  : resolveI18nText(taskDef.label, translations)) ||
-                selectedTask.taskName;
-              registerTaskIdName(maaTaskId, taskDisplayName);
-            }
-          });
-
-          return batchTaskIds;
-        };
+          },
+        );
 
         // 准备 Agent 配置（支持单个或多个 Agent）
         const agentConfigs = normalizeAgentConfigs(projectInterface?.agent);
@@ -1215,24 +1151,39 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
         // 任务可能在 startTasks 返回前就瞬时结束，先启动全局回调缓存再提交。
         await startGlobalCallbackListener();
 
-        const startedTaskIds: number[] = [];
-
-        const primaryTaskIds = await runTaskBatch(
-          primaryBatch,
-          true,
-          hasTrailingBatch ? '前段' : '任务',
+        const startedTaskIds = await maaService.startTasks(
+          targetId,
+          taskConfigs,
+          agentConfigs,
+          basePath,
+          tcpCompatMode,
+          piEnvs,
+          {
+            name: controllerName,
+            type: controller.type,
+          },
+          collectPasswordPlaintextsFromRunnableTasks(
+            runnableTasks,
+            useAppStore.getState().globalOptionValues,
+            projectInterface?.option ?? {},
+          ),
+          startupRun,
         );
-        startedTaskIds.push(...primaryTaskIds);
 
-        if (hasTrailingBatch && primaryTaskIds.length > 0) {
-          const primaryResult = await maaService.waitForTasks(targetId, primaryTaskIds);
-          if (!primaryResult.allDone || primaryResult.stopped) {
-            log.warn(`实例 ${targetInstance.name}: 前段任务未正常结束，跳过收尾特殊任务`);
-            return false;
+        startedTaskIds.forEach((maaTaskId, index) => {
+          const runnable = runnableTasks[index];
+          if (!runnable) {
+            return;
           }
-          const trailingTaskIds = await runTaskBatch(trailing, false, '收尾', true);
-          startedTaskIds.push(...trailingTaskIds);
-        }
+          const { selectedTask, taskDef, specialTask } = runnable;
+          const taskDisplayName =
+            selectedTask.customName ||
+            (specialTask && taskDef.label
+              ? t(taskDef.label)
+              : resolveI18nText(taskDef.label, translations)) ||
+            selectedTask.taskName;
+          registerTaskIdName(maaTaskId, taskDisplayName);
+        });
 
         log.info(`实例 ${targetInstance.name}: 任务已提交, task_ids:`, startedTaskIds);
 
@@ -1243,10 +1194,25 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       } catch (err) {
         log.error(`实例 ${targetInstance.name}: 任务启动异常:`, err);
 
-        const errMsg = err instanceof Error ? err.message : String(err);
+        if (err instanceof ControllerConnectionSupersededError) {
+          // A later connection or recreated instance owns this ID. Do not stop its
+          // Agent or overwrite its task state while handling the old request.
+          try {
+            const states = await maaService.getAllStates();
+            if (states) {
+              useAppStore.getState().restoreBackendStates(states, { skipRunningState: true });
+            }
+          } catch (syncError) {
+            log.warn('Failed to refresh state after a superseded connection:', syncError);
+          }
+          return false;
+        }
+
+        const errMsg = controllerErrorMessage(err);
         const cancelled = errMsg === PRE_ACTION_CANCELLED_ERROR;
         if (!cancelled) {
           const localizedErrMsg = errMsg
+            .replace('UINPUT_SCREEN_SIZE_REQUIRED', t('controller.uinputDimensionsRequired'))
             .replace(
               ' [[hint:spawn_file_not_found]]',
               ` ${t('taskList.autoConnect.agentSpawnHintFileNotFound')}`,
@@ -1259,6 +1225,12 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
             type: 'error',
             message: `${t('taskList.autoConnect.startFailed')}: ${localizedErrMsg}`,
           });
+        }
+
+        if (preservesTaskRun(err)) {
+          const backendStates = await maaService.getAllStates();
+          if (backendStates) useAppStore.getState().restoreBackendStates(backendStates);
+          return false;
         }
 
         const failedAgentConfigs = normalizeAgentConfigs(projectInterface?.agent);
@@ -1276,11 +1248,8 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
               }),
             });
           }
-          try {
-            await maaService.stopAgent(targetId);
-          } catch {
-            // 忽略停止 agent 的错误
-          }
+          // Startup rolls back its own Agents in the backend. A later cleanup
+          // RPC cannot safely identify which run this failed request owned.
         }
 
         updateInstance(targetId, { isRunning: false });
@@ -1319,9 +1288,28 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
     ],
   );
 
+  // 启动流程中 isRunning 尚未置位，从第一个异步检查起就标记启动中，阻止自动安装更新替换文件
+  const startTasksForInstance = useCallback(
+    async (targetInstance: Instance, options?: TaskStartOptions): Promise<boolean> => {
+      const { beginInstanceStarting, endInstanceStarting } = useAppStore.getState();
+      beginInstanceStarting(targetInstance.id);
+      try {
+        return await runStartTasksForInstance(targetInstance, options);
+      } finally {
+        endInstanceStarting(targetInstance.id);
+      }
+    },
+    [runStartTasksForInstance],
+  );
+
   // 调度服务：使用 ref 保持回调始终指向最新闭包
   const scheduleTriggerRef = useRef<typeof startTasksForInstance>(startTasksForInstance);
   scheduleTriggerRef.current = startTasksForInstance;
+
+  useEffect(() => {
+    taskStartService.setHandler((instance, options) => startTasksForInstance(instance, options));
+    return () => taskStartService.setHandler(null);
+  }, [startTasksForInstance]);
 
   const addLogRef = useRef(addLog);
   addLogRef.current = addLog;
@@ -1332,17 +1320,16 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
   useEffect(() => {
     if (!isTauri()) return;
 
-    scheduleService.setTriggerCallback(async (inst, policyName, slotLabel, isCompensation) => {
+    scheduleService.setTriggerCallback(async (inst, policyName, slotLabel) => {
       const currentT = tRef.current;
       const currentAddLog = addLogRef.current;
 
-      const msgKey = isCompensation
-        ? 'logs.messages.scheduleCompensating'
-        : 'logs.messages.scheduleStarting';
-
       currentAddLog(inst.id, {
         type: 'info',
-        message: currentT(msgKey, { policy: policyName, time: slotLabel }),
+        message: currentT('logs.messages.scheduleStarting', {
+          policy: policyName,
+          time: slotLabel,
+        }),
       });
 
       const started = await scheduleTriggerRef.current(inst, {
@@ -1358,10 +1345,12 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       return started;
     });
 
-    scheduleService.start();
+    // macOS 的时钟由 App 持有，页面切换只替换任务启动回调。
+    const ownsClock = useAppStore.getState().backendOS !== 'macos';
+    if (ownsClock) scheduleService.start();
 
     return () => {
-      scheduleService.stop();
+      if (ownsClock) scheduleService.stop();
       scheduleService.setTriggerCallback(null);
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1405,8 +1394,8 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
    * 停止任务的统一流程：复用公共 stop helper，保持各入口行为一致
    * handleStartStop 和 handleStopTasks 共用此逻辑以保持行为一致。
    */
-  const performStop = async (targetInstanceId: string) => {
-    if (isStopping) return;
+  const performStop = async (targetInstanceId: string): Promise<boolean> => {
+    if (isStopping) return false;
     setIsStopping(true);
     let keepStoppingForPreAction = false;
     try {
@@ -1420,12 +1409,14 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
           log.error('发送前置程序停止请求失败:', err);
           throw err;
         }
-        return;
+        // 前置程序仅收到停止请求，尚未完成整个任务的停止。
+        return false;
       }
       const stopped = await stopInstanceTasks(targetInstanceId);
       if (!stopped) {
         log.warn('等待任务停止超时，保留运行状态以避免 UI 与实际不一致');
       }
+      return stopped;
     } finally {
       if (!keepStoppingForPreAction) {
         setIsStopping(false);
@@ -1450,31 +1441,44 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
         return;
       }
 
-      // 检查是否需要管理员权限
-      const needsElevation = await checkPermissionRequired();
-      if (needsElevation) {
-        setShowPermissionModal(true);
-        return;
-      }
-
-      setIsStarting(true);
-      setAutoConnectError(null);
+      // isStarting 是 state，disabled 要等重新渲染才生效，挡不住同一 tick 内的连点
+      if (startingRef.current) return;
+      startingRef.current = true;
+      // 权限检查也是异步的，提前标记启动中，避免检查期间下载完成触发自动安装
+      useAppStore.getState().beginInstanceStarting(instance.id);
 
       try {
-        // 调用统一入口启动任务，传入进度回调以更新 UI 状态
-        const success = await startTasksForInstance(instance, {
-          onPhaseChange: setAutoConnectPhase,
-        });
+        // 检查是否需要管理员权限
+        const needsElevation = await checkPermissionRequired();
+        if (needsElevation) {
+          setShowPermissionModal(true);
+          return;
+        }
 
-        if (!success && !lastStartCancelledRef.current) {
-          throw new Error(t('taskList.autoConnect.startFailed'));
+        setIsStarting(true);
+        setAutoConnectError(null);
+
+        try {
+          // 调用统一入口启动任务，传入进度回调以更新 UI 状态
+          const success = await startTasksForInstance(instance, {
+            onPhaseChange: setAutoConnectPhase,
+          });
+
+          if (!success && !lastStartCancelledRef.current) {
+            throw new Error(t('taskList.autoConnect.startFailed'));
+          }
+        } catch (err) {
+          log.error('任务启动异常:', err);
+          setAutoConnectError(controllerErrorMessage(err));
+          setAutoConnectPhase('idle');
+        } finally {
+          setIsStarting(false);
         }
       } catch (err) {
-        log.error('任务启动异常:', err);
-        setAutoConnectError(err instanceof Error ? err.message : String(err));
-        setAutoConnectPhase('idle');
+        log.error('启动前检查异常:', err);
       } finally {
-        setIsStarting(false);
+        startingRef.current = false;
+        useAppStore.getState().endInstanceStarting(instance.id);
       }
     }
   };
@@ -1484,31 +1488,36 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
   // 监听来自 App 的全局快捷键事件：F10 开始任务，F11 结束任务
   useEffect(() => {
     const handleStartTasks = async (evt: Event) => {
-      if (hotkeyStartingRef.current) return;
-      const currentInstance = useAppStore.getState().getActiveInstance();
-      if (!currentInstance) return;
-
       const detail = (evt as CustomEvent | undefined)?.detail as
-        | { source?: string; combo?: string }
+        | { source?: string; combo?: string; onSettled?: (started: boolean) => void }
         | undefined;
-      const combo = detail?.combo || '';
-      addLog(currentInstance.id, {
-        type: 'info',
-        message: t('logs.messages.hotkeyDetected', {
-          combo,
-          action: t('logs.messages.hotkeyActionStart'),
-        }),
-      });
+      const isHotkey = detail?.source === 'hotkey' || detail?.source === 'global-hotkey';
+      let settled = false;
+      const notifySettled = (started: boolean) => {
+        if (settled) return;
+        settled = true;
+        detail?.onSettled?.(started);
+      };
 
-      if (
-        currentInstance.isRunning ||
-        preActionControlledInstanceIdRef.current === currentInstance.id
-      ) {
-        addLog(currentInstance.id, {
-          type: 'error',
-          message: t('logs.messages.hotkeyStartFailed'),
-        });
+      if (hotkeyStartingRef.current) {
+        notifySettled(false);
         return;
+      }
+      const currentInstance = useAppStore.getState().getActiveInstance();
+      if (!currentInstance) {
+        notifySettled(false);
+        return;
+      }
+
+      const combo = detail?.combo || '';
+      if (isHotkey) {
+        addLog(currentInstance.id, {
+          type: 'info',
+          message: t('logs.messages.hotkeyDetected', {
+            combo,
+            action: t('logs.messages.hotkeyActionStart'),
+          }),
+        });
       }
 
       // 直接使用从 store 获取的最新 instance，避免闭包捕获旧的 selectedTasks
@@ -1516,15 +1525,18 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       try {
         const success = await startTasksForInstance(currentInstance, {
           onPhaseChange: setAutoConnectPhase,
+          startupRun: detail?.source === 'autostart',
         });
-        addLog(currentInstance.id, {
-          type: success ? 'success' : 'error',
-          message: success
-            ? t('logs.messages.hotkeyStartSuccess')
-            : t('logs.messages.hotkeyStartFailed'),
-        });
+        if (isHotkey && success) {
+          addLog(currentInstance.id, {
+            type: 'success',
+            message: t('logs.messages.hotkeyStartSuccess'),
+          });
+        }
+        notifySettled(success);
       } finally {
         hotkeyStartingRef.current = false;
+        notifySettled(false);
       }
     };
 
@@ -1551,12 +1563,19 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       });
 
       try {
-        await performStop(runningInstance.id);
+        const stopped = await performStop(runningInstance.id);
 
-        addLog(runningInstance.id, {
-          type: 'success',
-          message: t('logs.messages.hotkeyStopSuccess'),
-        });
+        if (stopped) {
+          addLog(runningInstance.id, {
+            type: 'success',
+            message: t('logs.messages.hotkeyStopSuccess'),
+          });
+        } else {
+          addLog(runningInstance.id, {
+            type: 'warning',
+            message: t('logs.messages.hotkeyStopPending'),
+          });
+        }
       } catch (err) {
         log.error('停止任务失败:', err);
         addLog(runningInstance.id, {
@@ -1606,6 +1625,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
 
   return (
     <div
+      data-skin-slot="toolbar"
       className={clsx(
         'flex items-center justify-between px-3 py-2 bg-bg-secondary border-t border-border',
         className,
@@ -1616,17 +1636,17 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
         {/* 全选/取消全选 */}
         <button
           onClick={handleSelectAll}
-          disabled={tasks.length === 0}
+          disabled={compatibleTasks.length === 0}
           className={clsx(
             'flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-sm transition-colors',
-            tasks.length === 0
+            compatibleTasks.length === 0
               ? 'text-text-muted cursor-not-allowed'
               : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary',
           )}
           title={allEnabled ? t('taskList.deselectAll') : t('taskList.selectAll')}
         >
           {allEnabled ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4" />}
-          <span className="hidden sm:inline">
+          <span data-skin-slot="toolbar-label" className="hidden sm:inline">
             {allEnabled ? t('taskList.deselectAll') : t('taskList.selectAll')}
           </span>
         </button>
@@ -1634,10 +1654,10 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
         {/* 展开/折叠 */}
         <button
           onClick={handleCollapseAll}
-          disabled={tasks.length === 0}
+          disabled={visibleTasks.length === 0}
           className={clsx(
             'flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-sm transition-colors',
-            tasks.length === 0
+            visibleTasks.length === 0
               ? 'text-text-muted cursor-not-allowed'
               : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary',
           )}
@@ -1648,7 +1668,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
           ) : (
             <ChevronsUpDown className="w-4 h-4" />
           )}
-          <span className="hidden sm:inline">
+          <span data-skin-slot="toolbar-label" className="hidden sm:inline">
             {anyExpanded ? t('taskList.collapseAll') : t('taskList.expandAll')}
           </span>
         </button>
@@ -1656,6 +1676,9 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
         {/* 添加任务 */}
         <button
           id="add-task-button"
+          aria-controls="add-task-panel"
+          aria-expanded={showAddPanel}
+          data-skin-tone={showAddPanel ? 'accent' : undefined}
           onClick={onToggleAddPanel}
           className={clsx(
             'flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-sm transition-colors',
@@ -1666,12 +1689,15 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
           title={t('taskList.addTask')}
         >
           <Plus className="w-4 h-4" />
-          <span className="hidden sm:inline">{t('taskList.addTask')}</span>
+          <span data-skin-slot="toolbar-label" className="hidden sm:inline">
+            {t('taskList.addTask')}
+          </span>
         </button>
       </div>
 
       {/* 右侧执行按钮组 */}
       <div className="flex items-center gap-2 relative">
+        {currentPage === 'main' && <BuiltinSkinCompanion />}
         {/* 定时执行按钮和状态气泡 */}
         <ScheduleButton
           enabledCount={instance?.schedulePolicies?.filter((p) => p.enabled).length || 0}
@@ -1696,6 +1722,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
         {/* 开始/停止按钮 */}
         <button
           data-role="start-stop-button"
+          data-skin-slot="start-button"
           onClick={handleStartStop}
           disabled={isDisabled || isStopping || (isStarting && !isStartStopRunning)}
           className={clsx(
@@ -1705,10 +1732,10 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
               : isStartStopRunning
                 ? 'bg-error hover:bg-error/90 text-white'
                 : isStarting
-                  ? 'bg-success text-white'
+                  ? 'bg-success text-on-accent'
                   : isDisabled
                     ? 'bg-bg-active text-text-tertiary cursor-not-allowed'
-                    : 'bg-accent hover:bg-accent-hover text-white',
+                    : 'accent-action',
           )}
           title={getButtonTitle()}
         >

@@ -11,6 +11,7 @@ import type {
   OptionDefinition,
 } from '@/types/interface';
 import { isMxuSpecialTask, getMxuSpecialTask } from '@/types/specialTasks';
+import i18n from '@/i18n';
 import { loggers } from './logger';
 import { findSwitchCase } from './optionHelpers';
 import { createDefaultOptionValue, sanitizeOptionValue } from '@/stores/helpers';
@@ -50,6 +51,9 @@ const HOTKEY_KEY_MAP: Record<string, Record<string, number>> = {
     SHIFT: 0x10,
     CTRL: 0x11,
     ALT: 0x12,
+    META: 0x5b,
+    COMMAND: 0x5b,
+    CMD: 0x5b,
     PAUSE: 0x13,
     CAPSLOCK: 0x14,
     ESC: 0x1b,
@@ -113,6 +117,79 @@ const HOTKEY_KEY_MAP: Record<string, Record<string, number>> = {
     F11: 0x7a,
     F12: 0x7b,
   },
+  // macOS 使用 CoreGraphics 的 CGKeyCode（对应 HIToolbox Events.h 中的 kVK_*）。
+  // 字母/数字键按 ANSI 键盘物理位置映射；修饰键使用左侧 Shift / Control / Option / Command。
+  MacOS: {
+    BACKSPACE: 0x33,
+    TAB: 0x30,
+    ENTER: 0x24,
+    SHIFT: 0x38,
+    CTRL: 0x3b,
+    ALT: 0x3a,
+    META: 0x37,
+    COMMAND: 0x37,
+    CMD: 0x37,
+    CAPSLOCK: 0x39,
+    ESC: 0x35,
+    SPACE: 0x31,
+    PAGEUP: 0x74,
+    PAGEDOWN: 0x79,
+    END: 0x77,
+    HOME: 0x73,
+    LEFT: 0x7b,
+    UP: 0x7e,
+    RIGHT: 0x7c,
+    DOWN: 0x7d,
+    DELETE: 0x75,
+    '0': 0x1d,
+    '1': 0x12,
+    '2': 0x13,
+    '3': 0x14,
+    '4': 0x15,
+    '5': 0x17,
+    '6': 0x16,
+    '7': 0x1a,
+    '8': 0x1c,
+    '9': 0x19,
+    A: 0x00,
+    B: 0x0b,
+    C: 0x08,
+    D: 0x02,
+    E: 0x0e,
+    F: 0x03,
+    G: 0x05,
+    H: 0x04,
+    I: 0x22,
+    J: 0x26,
+    K: 0x28,
+    L: 0x25,
+    M: 0x2e,
+    N: 0x2d,
+    O: 0x1f,
+    P: 0x23,
+    Q: 0x0c,
+    R: 0x0f,
+    S: 0x01,
+    T: 0x11,
+    U: 0x20,
+    V: 0x09,
+    W: 0x0d,
+    X: 0x07,
+    Y: 0x10,
+    Z: 0x06,
+    F1: 0x7a,
+    F2: 0x78,
+    F3: 0x63,
+    F4: 0x76,
+    F5: 0x60,
+    F6: 0x61,
+    F7: 0x62,
+    F8: 0x64,
+    F9: 0x65,
+    F10: 0x6d,
+    F11: 0x67,
+    F12: 0x6f,
+  },
   Adb: {
     BACKSPACE: 67,
     TAB: 61,
@@ -120,6 +197,9 @@ const HOTKEY_KEY_MAP: Record<string, Record<string, number>> = {
     SHIFT: 59,
     CTRL: 113,
     ALT: 57,
+    META: 117,
+    COMMAND: 117,
+    CMD: 117,
     SPACE: 62,
     ESC: 111,
     DELETE: 112,
@@ -180,13 +260,16 @@ const HOTKEY_KEY_MAP: Record<string, Record<string, number>> = {
     F11: 141,
     F12: 142,
   },
-  WlRoots: {
+  Linux: {
     BACKSPACE: 14,
     TAB: 15,
     ENTER: 28,
     SHIFT: 42,
     CTRL: 29,
     ALT: 56,
+    META: 125,
+    COMMAND: 125,
+    CMD: 125,
     SPACE: 57,
     ESC: 1,
     DELETE: 111,
@@ -251,13 +334,16 @@ const HOTKEY_KEY_MAP: Record<string, Record<string, number>> = {
 
 /**
  * 将单个按键名（如 "A"、"F1"、"Ctrl"）转换为指定控制器类型的虚拟键码。
- * 注意：这里按控制器 **类型**（Win32 / Adb / WlRoots）查表，而非控制器 name。
+ * 注意：这里按控制器 **类型**（Win32 / MacOS / Adb / Linux）查表，而非控制器 name。
  * 未知按键返回 null。
  */
 const convertHotkeyKeyName = (keyName: string, controllerType?: string): number | null => {
-  const controllerMap = HOTKEY_KEY_MAP[controllerType || ''] || HOTKEY_KEY_MAP.Win32;
+  // MacOS 必须使用 CGKeyCode；即使映射表意外缺失，也不能退回 Win32 VK。
+  const controllerMap =
+    HOTKEY_KEY_MAP[controllerType === 'HarmonyOS' ? 'Adb' : controllerType || ''] ??
+    (controllerType === 'MacOS' ? undefined : HOTKEY_KEY_MAP.Win32);
   const normalized = keyName.trim().toUpperCase();
-  const keyCode = controllerMap[normalized];
+  const keyCode = controllerMap?.[normalized];
   if (keyCode === undefined) {
     loggers.task.warn('未知热键按键，无法映射到虚拟键码', {
       keyName,
@@ -270,7 +356,7 @@ const convertHotkeyKeyName = (keyName: string, controllerType?: string): number 
 
 /**
  * 将组合键字符串（如 "Ctrl+Shift+A"）拆分为主键与修饰键。
- * 约定末位为主键，其余为修饰键（捕获时按 Ctrl/Alt/Shift 顺序排列）。
+ * 约定末位为主键，其余为修饰键（捕获时按 Ctrl/Meta/Alt/Shift 顺序排列）。
  */
 const splitHotkeyCombo = (value: string): { primary: string; modifiers: string[] } => {
   const parts = value
@@ -310,8 +396,20 @@ const collectOptionOverrides = (
     // v2.3.0: checkbox 多选类型，按 cases 定义顺序合并所有选中的 case
     const selectedNames = new Set(optionValue.caseNames);
     for (const caseDef of optionDef.cases) {
-      if (selectedNames.has(caseDef.name) && caseDef.pipeline_override) {
+      if (!selectedNames.has(caseDef.name)) continue;
+      if (caseDef.pipeline_override) {
         overrides.push(caseDef.pipeline_override as Record<string, unknown>);
+      }
+      for (const nestedKey of caseDef.option ?? []) {
+        collectOptionOverrides(
+          nestedKey,
+          optionValues,
+          overrides,
+          allOptions,
+          controllerName,
+          resourceName,
+          controllerType,
+        );
       }
     }
   } else if (
@@ -363,17 +461,27 @@ const collectOptionOverrides = (
       // 对应 ClickKey / KeyDown 等动作的 `key` 字段（要求 int，见流水线协议）
       if (optionDef.type === 'hotkey') {
         const { primary, modifiers } = splitHotkeyCombo(inputVal);
+        if (controllerType === 'HarmonyOS' && modifiers.length)
+          throw new Error(i18n.t('pi.harmonyModifiers'));
         const resolveKeyCode = (name: string): string => {
           const code = name ? convertHotkeyKeyName(name, controllerType) : null;
           return code !== null ? String(code) : '';
         };
-        const placeholderValues: Record<string, string> = {
-          [`{${inputName}}`]: resolveKeyCode(primary),
-          [`{${inputName}.primary}`]: resolveKeyCode(primary),
-          [`{${inputName}.modifier1}`]: resolveKeyCode(modifiers[0] ?? ''),
-          [`{${inputName}.modifier2}`]: resolveKeyCode(modifiers[1] ?? ''),
-        };
-        for (const [placeholder, keyCode] of Object.entries(placeholderValues)) {
+        const placeholders = new Map<string, string>();
+        for (const [suffix, key] of [
+          ['primary', primary],
+          ['modifier1', modifiers[0]],
+          ['modifier2', modifiers[1]],
+        ]) {
+          for (const placeholder of [`{${inputName}}.${suffix}`, `{${inputName}.${suffix}}`]) {
+            if (!overrideStr.includes(placeholder)) continue;
+            if (!key)
+              throw new Error(i18n.t('pi.missingHotkeyKey', { placeholder, combo: inputVal }));
+            placeholders.set(placeholder, resolveKeyCode(key));
+          }
+        }
+        placeholders.set(`{${inputName}}`, resolveKeyCode(primary));
+        for (const [placeholder, keyCode] of placeholders) {
           const escapedPlaceholder = placeholder.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
           const intVal = keyCode || '0';
           // 优先替换带引号的占位符（去掉引号，产出裸整数），再兜底替换未加引号写法
@@ -383,7 +491,7 @@ const collectOptionOverrides = (
         continue;
       }
 
-      const pipelineType = inputDef.pipeline_type || 'string';
+      const pipelineType = ('pipeline_type' in inputDef && inputDef.pipeline_type) || 'string';
       const placeholder = `{${inputName}}`;
       const escapedPlaceholder = placeholder.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const placeholderRegex = new RegExp(escapedPlaceholder, 'g');
@@ -446,10 +554,15 @@ export const generateTaskPipelineOverride = (
 
   if (!projectInterface) return '[]';
 
-  // 热键键码按控制器 **类型**（Win32 / Adb / WlRoots）查表，这里先由 name 解析出 type
-  const controllerType = controllerName
-    ? projectInterface.controller.find((c) => c.name === controllerName)?.type
+  // 热键键码按控制器 **类型**（Win32 / MacOS / Adb / Linux）查表，这里先由 name 解析出 type。
+  // Linux 可配置接受 Win32 VK 或原始 evdev 键码，热键 override 必须与控制器配置一致。
+  const controllerDef = controllerName
+    ? projectInterface.controller.find((c) => c.name === controllerName)
     : undefined;
+  const controllerType =
+    controllerDef?.type === 'Linux' && controllerDef.linux?.use_win32_vk_code
+      ? 'Win32'
+      : controllerDef?.type;
 
   const overrides: Record<string, unknown>[] = [];
   const taskDef = projectInterface.task.find((t) => t.name === selectedTask.taskName);

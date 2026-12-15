@@ -10,6 +10,32 @@ import type {
   OptionDefinition,
 } from './interface';
 
+/** 内置任务的界面配置，独立于 interface.json 的 PI 字段。 */
+export interface MxuInputUi {
+  timePicker?: boolean;
+  placeholderKey?: string;
+}
+
+const MXU_INPUT_UI: Record<string, Record<string, MxuInputUi>> = {
+  __MXU_WAITUNTIL_OPTION__: { target_time: { timePicker: true } },
+  __MXU_LAUNCH_OPTION__: {
+    program: { placeholderKey: 'specialTask.launch.programPlaceholder' },
+    args: { placeholderKey: 'specialTask.launch.argsPlaceholder' },
+  },
+  __MXU_WEBHOOK_OPTION__: { url: { placeholderKey: 'specialTask.webhook.urlPlaceholder' } },
+  __MXU_NOTIFY_OPTION__: {
+    title: { placeholderKey: 'specialTask.notify.titlePlaceholder' },
+    body: { placeholderKey: 'specialTask.notify.bodyPlaceholder' },
+  },
+  __MXU_KILLPROC_NAME_OPTION__: {
+    process_name: { placeholderKey: 'specialTask.killProc.namePlaceholder' },
+  },
+};
+
+export function getMxuInputUi(optionKey: string, inputName: string): MxuInputUi | undefined {
+  return MXU_INPUT_UI[optionKey]?.[inputName];
+}
+
 /**
  * MXU 特殊任务定义接口
  * 用于注册 MXU 内置的特殊任务（通过 custom_action 实现）
@@ -36,8 +62,6 @@ export interface MxuSpecialTaskDefinition {
     | 'Power';
   /** 图标颜色 CSS 类 */
   iconColorClass: string;
-  /** 是否绕过截图/识别流程的非视觉任务 */
-  skipScreenshot: boolean;
 }
 
 // MXU_SLEEP 特殊任务常量（保留向后兼容）
@@ -142,7 +166,6 @@ const MXU_WAITUNTIL_OPTION_DEF_INTERNAL: InputOption = {
       label: 'specialTask.waitUntil.inputLabel',
       default: '08:00',
       pipeline_type: 'string',
-      input_type: 'time',
     },
   ],
   pipeline_override: {
@@ -185,14 +208,12 @@ const MXU_LAUNCH_INPUT_OPTION_DEF_INTERNAL: InputOption = {
       default: '',
       pipeline_type: 'string',
       input_type: 'file',
-      placeholder: 'specialTask.launch.programPlaceholder',
     },
     {
       name: 'args',
       label: 'specialTask.launch.argsLabel',
       default: '',
       pipeline_type: 'string',
-      placeholder: 'specialTask.launch.argsPlaceholder',
     },
   ],
   pipeline_override: {
@@ -326,7 +347,6 @@ const MXU_WEBHOOK_OPTION_DEF_INTERNAL: InputOption = {
       label: 'specialTask.webhook.urlLabel',
       default: '',
       pipeline_type: 'string',
-      placeholder: 'specialTask.webhook.urlPlaceholder',
     },
   ],
   pipeline_override: {
@@ -363,14 +383,12 @@ const MXU_NOTIFY_OPTION_DEF_INTERNAL: InputOption = {
       label: 'specialTask.notify.titleLabel',
       default: 'MXU',
       pipeline_type: 'string',
-      placeholder: 'specialTask.notify.titlePlaceholder',
     },
     {
       name: 'body',
       label: 'specialTask.notify.bodyLabel',
       default: '',
       pipeline_type: 'string',
-      placeholder: 'specialTask.notify.bodyPlaceholder',
     },
   ],
   pipeline_override: {
@@ -441,7 +459,6 @@ const MXU_KILLPROC_NAME_OPTION_DEF_INTERNAL: InputOption = {
       label: 'specialTask.killProc.nameLabel',
       default: '',
       pipeline_type: 'string',
-      placeholder: 'specialTask.killProc.namePlaceholder',
     },
   ],
   pipeline_override: {
@@ -468,7 +485,7 @@ const MXU_POWER_TASK_DEF_INTERNAL: TaskItem = {
   },
 };
 
-// MXU_POWER 下拉选项定义（关机/重启/息屏/睡眠）
+// MXU_POWER 下拉选项定义（关机/重启/息屏/睡眠/休眠/静音/解除静音）
 const MXU_POWER_OPTION_DEF_INTERNAL: SelectOption = {
   type: 'select',
   label: 'specialTask.power.optionLabel',
@@ -517,6 +534,39 @@ const MXU_POWER_OPTION_DEF_INTERNAL: SelectOption = {
         },
       },
     },
+    {
+      name: 'hibernate',
+      label: 'specialTask.power.hibernate',
+      pipeline_override: {
+        [MXU_POWER_ENTRY]: {
+          custom_action_param: {
+            power_action: 'hibernate',
+          },
+        },
+      },
+    },
+    {
+      name: 'mute',
+      label: 'specialTask.power.mute',
+      pipeline_override: {
+        [MXU_POWER_ENTRY]: {
+          custom_action_param: {
+            power_action: 'mute',
+          },
+        },
+      },
+    },
+    {
+      name: 'unmute',
+      label: 'specialTask.power.unmute',
+      pipeline_override: {
+        [MXU_POWER_ENTRY]: {
+          custom_action_param: {
+            power_action: 'unmute',
+          },
+        },
+      },
+    },
   ],
   default_case: 'shutdown',
 };
@@ -543,7 +593,6 @@ export const MXU_SPECIAL_TASKS: Record<string, MxuSpecialTaskDefinition> = {
     },
     iconName: 'Timer',
     iconColorClass: 'text-warning/80',
-    skipScreenshot: true,
   },
   [MXU_WAITUNTIL_TASK_NAME]: {
     taskName: MXU_WAITUNTIL_TASK_NAME,
@@ -554,7 +603,6 @@ export const MXU_SPECIAL_TASKS: Record<string, MxuSpecialTaskDefinition> = {
     },
     iconName: 'Clock',
     iconColorClass: 'text-accent/80',
-    skipScreenshot: true,
   },
   [MXU_NOTIFY_TASK_NAME]: {
     taskName: MXU_NOTIFY_TASK_NAME,
@@ -565,7 +613,6 @@ export const MXU_SPECIAL_TASKS: Record<string, MxuSpecialTaskDefinition> = {
     },
     iconName: 'MessageSquare',
     iconColorClass: 'text-info/80',
-    skipScreenshot: true,
   },
   [MXU_LAUNCH_TASK_NAME]: {
     taskName: MXU_LAUNCH_TASK_NAME,
@@ -579,7 +626,6 @@ export const MXU_SPECIAL_TASKS: Record<string, MxuSpecialTaskDefinition> = {
     },
     iconName: 'Play',
     iconColorClass: 'text-success/80',
-    skipScreenshot: true,
   },
   [MXU_KILLPROC_TASK_NAME]: {
     taskName: MXU_KILLPROC_TASK_NAME,
@@ -591,7 +637,6 @@ export const MXU_SPECIAL_TASKS: Record<string, MxuSpecialTaskDefinition> = {
     },
     iconName: 'XCircle',
     iconColorClass: 'text-error/80',
-    skipScreenshot: true,
   },
   [MXU_POWER_TASK_NAME]: {
     taskName: MXU_POWER_TASK_NAME,
@@ -602,7 +647,6 @@ export const MXU_SPECIAL_TASKS: Record<string, MxuSpecialTaskDefinition> = {
     },
     iconName: 'Power',
     iconColorClass: 'text-warning/80',
-    skipScreenshot: true,
   },
   [MXU_WEBHOOK_TASK_NAME]: {
     taskName: MXU_WEBHOOK_TASK_NAME,
@@ -613,7 +657,6 @@ export const MXU_SPECIAL_TASKS: Record<string, MxuSpecialTaskDefinition> = {
     },
     iconName: 'Bell',
     iconColorClass: 'text-accent/80',
-    skipScreenshot: true,
   },
 };
 
@@ -678,9 +721,15 @@ export function getAllMxuSpecialTasks(): MxuSpecialTaskDefinition[] {
 }
 
 /**
- * 判断是否应跳过截图/识别流程
- * @param taskName 任务名称
+ * 获取所有 MXU 特殊任务参数列表
+ * @returns 特殊任务参数记录
  */
-export function shouldSkipMxuScreenshot(taskName: string): boolean {
-  return MXU_SPECIAL_TASKS[taskName]?.skipScreenshot ?? false;
+export function getAllMxuSpecialTasksOptions(): Record<string, OptionDefinition> {
+  let rec: Record<string, OptionDefinition> = {};
+  getAllMxuSpecialTasks().forEach((specialTask) => {
+    Object.entries(specialTask.optionDefs).forEach((t) => {
+      rec[t[0]] = t[1];
+    });
+  });
+  return rec;
 }

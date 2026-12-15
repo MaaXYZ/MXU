@@ -1,4 +1,12 @@
 export default {
+  pi: {
+    harmonyModifiers: '鸿蒙设备不支持组合快捷键。',
+    missingHotkeyKey: '快捷键“{{combo}}”缺少 {{placeholder}} 引用的按键。',
+    PI_DISPLAY_OPTIONS_INVALID: '请只配置一种截图缩放模式，并使用正整数尺寸。',
+    PI_DISPLAY_OPTIONS_UNSUPPORTED: '当前 MaaFramework 不支持此截图模式，请更新资源包。',
+  },
+  focus: { title: '项目信息', confirmFailed: '确认失败，请重试。' },
+
   // 通用
   common: {
     confirm: '确定',
@@ -22,6 +30,14 @@ export default {
   },
 
   // 标题栏
+  workspace: {
+    instances: '实例',
+    navigation: '工作区导航',
+    device: '设备',
+    inspector: '设备与运行状态',
+    selection: '已选 {{selected}} / {{total}}',
+    back: '返回工作区',
+  },
   titleBar: {
     newTab: '新标签页',
     closeTab: '关闭标签页',
@@ -44,12 +60,29 @@ export default {
     close: '关闭',
   },
 
+  skin: {
+    gugugagaScene: '咕咕嘎嘎雪原',
+    regionLabel: '皮肤伙伴',
+    state: {
+      idle: '待机中',
+      running: '执行中',
+      success: '已完成',
+      error: '执行失败',
+    },
+    feed: '投喂白饭',
+    poke: '播放大笑',
+    cheer: '举手打气',
+    reducedMotion: '已减少动态效果',
+  },
+
   // 设置
   settings: {
     title: '设置',
     appearance: '外观',
     hotkeys: '快捷键',
     general: '通用',
+    scheduledUpdateCheck: '定时检查更新',
+    scheduledUpdateCheckTime: '每日检查时间（本地时间）',
     taskSettings: '任务设置',
     taskSettingsEmpty: '当前没有可显示的设置项',
     language: '语言',
@@ -62,6 +95,16 @@ export default {
     themeLight: '浅色',
     themeDark: '深色',
     themeSystem: '系统',
+    skin: '内置皮肤',
+    skinHint: '选择工作区的配色和角色贴纸。可以在这里试试角色的动作。',
+    skinAssetLicense: '素材来源与许可',
+    skinDefault: '默认',
+    skinDeepseek: '蓝色大肥鱼',
+    skinNaiwa: '奶蛙',
+    skinGugugaga: '咕咕嘎嘎',
+    skinReducedMotion: '减少皮肤动效',
+    skinReducedMotionHint: '减少连续动作，同时遵循系统的减少动态效果设置。',
+    skinPreview: '皮肤预览',
     accentColor: '强调色',
     showOptionPreview: '显示选项预览',
     showOptionPreviewHint: '在任务列表中显示选项的快捷预览信息',
@@ -94,11 +137,17 @@ export default {
     hotkeysHint:
       '仅在主界面中生效，用于开始 / 结束当前实例的任务。支持组合键（如 Ctrl+F10、Ctrl+Shift+F11），纯 F5/F12 仍保留为系统/浏览器快捷键。',
     hotkeysConflict: '开始和结束快捷键不应相同，请选择不同的按键',
+    hotkeysModifierRequired: '单独按键仅支持 F1–F24，请再加一个修饰键（如 Ctrl、Alt、Shift）',
     hotkeysGlobal: '全局快捷键',
     hotkeysGlobalHint: '开启后窗口失焦时也能使用快捷键',
     hotkeysGlobalOnlyStart: '全局模式下仅开始生效',
+    hotkeysGlobalConflict:
+      '快捷键 {{combo}} 已被占用，全局快捷键当前未生效。请更换按键，或检查是否有其他程序 / 重复运行的实例占用该组合键。',
+    hotkeysGlobalRegisterFailed: '全局快捷键 {{combo}} 注册失败：{{error}}',
     minimizeToTray: '关闭时最小化到托盘',
     minimizeToTrayHint: '点击关闭按钮时隐藏到系统托盘而非退出程序',
+    singleInstance: '多开检测',
+    singleInstanceHint: '同一目录已在运行时不再启动新实例，改为唤起已有窗口（重启后生效）',
     autoStart: '开机自启动',
     autoStartHint: '系统启动时自动运行本程序',
     autoStartInstance: '启动后自动执行',
@@ -111,12 +160,16 @@ export default {
       '每次手动打开程序时，也自动执行上方选定的配置（关闭则仅在开机自启动时触发）',
     confirmBeforeDelete: '删除操作需要二次确认',
     confirmBeforeDeleteHint: '删除任务、清空列表等危险操作会先弹出确认对话框',
+    helpImproveSoftware: '帮助改进软件',
+    helpImproveSoftwareHint:
+      '匿名发送崩溃、任务统计及失败任务的相关日志与错误截图，帮助发现常见问题',
+    helpImproveSoftwareDisabledHint: '当前为调试 / 开发版本，已禁用匿名数据上报',
     maxLogsPerInstance: '每个实例保留的日志上限',
     maxLogsPerInstanceHint: '超过上限会自动丢弃最旧的日志（建议 500～2000）',
     resetWindowLayout: '重置窗口布局',
     resetWindowLayoutHint: '将窗口大小恢复为默认值，并居中显示',
     autoClearLogsOnLaunch: '自动清理运行日志',
-    autoClearLogsOnLaunchHint: '每次启动项目时，自动清理运行日志并删除旧的日志文件',
+    autoClearLogsOnLaunchHint: '每次启动项目时，自动清理运行日志与调试文件',
   },
 
   // 特殊任务
@@ -186,6 +239,9 @@ export default {
       restart: '重启',
       screenoff: '息屏',
       sleep: '睡眠',
+      hibernate: '休眠',
+      mute: '静音',
+      unmute: '解除静音',
     },
   },
 
@@ -207,6 +263,12 @@ export default {
     taskSkippedController: '任务 "{{taskName}}" 不支持当前控制器',
     taskSkippedResource: '任务 "{{taskName}}" 不支持当前资源',
     noCompatibleTasks: '没有兼容当前控制器和资源的任务',
+    checkboxTaskScope: '任务「{{task}}」',
+    checkboxGlobalScope: '全局设置',
+    checkboxMinimumNotMet:
+      '{{scope}}的选项「{{option}}」至少需要选择 {{min}} 项，当前选择了 {{count}} 项',
+    checkboxMaximumExceeded:
+      '{{scope}}的选项「{{option}}」最多只能选择 {{max}} 项，当前选择了 {{count}} 项',
     // 自动连接相关
     autoConnect: {
       searching: '搜索设备...',
@@ -227,6 +289,13 @@ export default {
         '尚未手动选择过窗口，已自动匹配到「{{name}}」。如需更换，请在连接设置中手动选择，下次将记住您的选择。',
       resourceFailed: '资源加载失败',
       startFailed: '任务启动失败',
+      alreadyRunning: '任务已在运行或正在执行前置动作',
+      taskerStopping: '任务正在停止，请等待收尾完成后再启动。',
+      queueAlreadyRunning: '任务已在运行，请先停止当前队列再开始新一轮。',
+      instanceReplaced: '处理请求时实例已被替换，请重新选择实例后重试。',
+      taskNotFound: '指定的任务不存在或已被删除',
+      noRunnableTasks: '没有可执行的任务，请检查任务定义和入口配置',
+      workstationLocked: '检测到电脑处于锁屏状态，请先解锁后再运行任务',
       agentStartParams: 'Agent #{{index}} 启动参数: {{cmd}}  (工作目录: {{cwd}})',
       agentSpawnHintFileNotFound: '请先检查 Agent 是否被杀软拦截，确认无误后重新覆盖安装。',
       agentSpawnHintAppControl:
@@ -237,6 +306,7 @@ export default {
 
   // 任务项
   taskItem: {
+    jumpToGroup: '返回“{{name}}”分组开头',
     options: '配置选项',
     noOptions: '无可配置选项',
     enabled: '已启用',
@@ -248,6 +318,7 @@ export default {
     removeConfirmMessage: '确定要删除这个任务吗？',
     rename: '重命名',
     clickToToggle: '单击选中/取消',
+    runOnceHint: '单次运行：下次启动时执行一次',
     renameTask: '重命名任务',
     customName: '自定义名称',
     originalName: '原始名称',
@@ -263,6 +334,7 @@ export default {
       pending: '等待中',
       running: '执行中',
       succeeded: '已完成',
+      cancelled: '已取消',
       failed: '执行失败',
     },
     // 任务兼容性
@@ -319,8 +391,6 @@ export default {
     pretaskExitCode: '预任务退出码: {{code}}',
     pretaskFailed: '预任务执行失败: {{error}}',
     preActionConnectDelay: '等待 {{seconds}} 秒后连接...',
-    autoPreActionName: '▶️ 启动 {{name}}',
-    autoPreActionAdded: '已自动添加前置程序: {{name}}（默认未启用）',
     removeConfirmTitle: '删除前置程序',
     removeConfirmMessage: '确定要删除这个前置程序吗？',
   },
@@ -337,6 +407,14 @@ export default {
     incompatibleResource: '不支持当前资源包',
     hotkeyPlaceholder: '点击录入快捷键',
     hotkeyCapturing: '按下快捷键...',
+    expandOptions: '展开子选项',
+    collapseOptions: '收起子选项',
+    checkboxCountRange: '至少 {{min}} 项，最多 {{max}} 项',
+    checkboxCountMinimum: '至少 {{min}} 项',
+    checkboxCountMaximum: '最多 {{max}} 项',
+    checkboxSelectedCount: '已选择 {{count}} 项（{{constraint}}）',
+    checkboxMinimumRequired: '至少选择 {{min}} 项（当前 {{count}} 项）',
+    checkboxMaximumReached: '最多只能选择 {{max}} 项',
   },
 
   // 预设配置
@@ -366,19 +444,48 @@ export default {
     selectController: '选择控制器',
     adb: 'Android 设备',
     win32: 'Windows 窗口',
-    wlroots: 'WlRoots (Linux)',
+    linux: 'Linux',
+    portal: 'Portal',
+    uinputWidth: '宽 (px)',
+    uinputHeight: '高 (px)',
+    uinputDimensionsRequired: '请先填写有效的 UInput 屏幕宽度和高度（正整数）',
     playcover: 'PlayCover (macOS)',
+    macos: 'macOS 窗口',
+    macosPermissionsRequired:
+      '需要授予屏幕录制和辅助功能权限。请在 macOS“系统设置”的“隐私与安全性”中授权后重试。',
+    macosUnsupportedPlatform: 'macOS 原生窗口控制器仅可在 macOS 上使用。',
+    macosVersionRequired: 'macOS 原生窗口控制器需要 MaaFramework v5.10.0-beta.1 或更高版本。',
+    macosSystemVersionRequired: 'macOS 原生窗口控制器需要 macOS 14.0 或更高版本。',
+    macosSystemVersionDetectionFailed: '无法识别当前 macOS 系统版本，请查看日志了解详情。',
+    linuxVersionRequired: 'Linux 控制器需要 MaaFramework v5.13.0-beta.3 或更高版本。',
     gamepad: '游戏手柄',
     connecting: '连接中...',
     connected: '已连接',
     disconnected: '未连接',
     connectionFailed: '连接失败',
+    connectionSuperseded: '实例已移除或已发起新的连接，原连接请求已取消。',
     refreshDevices: '刷新设备',
     refreshWindows: '刷新窗口',
     refresh: '刷新设备',
     connect: '连接',
     disconnect: '断开连接',
     selectDevice: '请选择设备',
+    frameworkVersionRequired: '此连接需要 MaaFramework {{version}} 或更高版本',
+    methodInvalid: 'interface.json 中的 {{field}} 取值无效，请按 PI 协议指定一种支持的方式。',
+    windowRegexInvalid: '请检查 interface.json 中的窗口匹配正则表达式。',
+    browserEndpoint: '请输入 CDP 地址',
+    browserExecutable: '浏览器可执行文件路径（可选）',
+    browserProfile: '浏览器用户数据目录（可选）',
+    childBusy: '正在连接 Windows 子桌面，请稍候。',
+    childFailed: '无法连接 Windows 子桌面，请检查系统授权。',
+    childSessionHint: '连接后，可在全屏预览中点击操作或退出应用。停止任务或断开连接不会关闭应用。',
+    childLaunchHint: '此程序在主桌面运行。要在子桌面启动应用，请使用项目提供的启动任务。',
+    childTerminateHint: '按名称结束进程也可能关闭主桌面的同名程序。建议使用项目提供的关闭任务。',
+    customControllerNotDeclared: '当前项目未声明所选的自定义控制器。',
+    customConfigInvalid: '请检查 interface.json 中自定义控制器的 library 和 config 字段。',
+    customLibraryInvalid: '自定义控制器动态库必须是项目目录中可读取的文件。',
+    iosCaptureMethodInvalid: 'iOS 截图方式支持 Stream 和 ScreenshotService，可用 | 或逗号组合。',
+    iosToolkitRequired: '请在 MaaFramework 运行库目录安装 MaaToolkit，以发现 iOS 设备。',
     selectWindow: '请选择窗口',
     noDevices: '未找到设备',
     noWindows: '未找到窗口',
@@ -414,6 +521,7 @@ export default {
 
   // 截图预览
   screenshot: {
+    streamFailed: '截图连续失败，已停止',
     title: '实时截图',
     autoRefresh: '自动刷新',
     noScreenshot: '暂无截图',
@@ -437,6 +545,8 @@ export default {
 
   // 日志/信息流
   logs: {
+    compactTitle: '日志',
+    compactHistory: '历史',
     title: '运行日志',
     clear: '清空',
     autoscroll: '自动滚动',
@@ -446,6 +556,27 @@ export default {
     expand: '展开上方面板',
     collapse: '折叠上方面板',
     scrollToLogs: '查看日志',
+    // 运行历史记录
+    history: {
+      title: '历史记录',
+      empty: '暂无历史记录',
+      loadFailed: '读取历史记录失败',
+      back: '返回',
+      today: '今天',
+      yesterday: '昨天',
+      stopped: '已停止',
+      notRun: '未执行',
+      prelude: '准备',
+      other: '其他',
+      logCount: '{{count}} 条',
+      expandAll: '全部展开',
+      collapseAll: '全部折叠',
+      durationHours: '{{h}}小时{{m}}分',
+      durationMinutes: '{{m}}分{{s}}秒',
+      durationSeconds: '{{s}}秒',
+      clear: '清空历史记录',
+      clearConfirm: '确定清空当前实例的全部历史记录吗？此操作无法撤销。',
+    },
     // 日志消息
     messages: {
       // 连接消息
@@ -462,16 +593,18 @@ export default {
       // 任务消息
       taskStarting: '任务开始: {{name}}',
       taskSucceeded: '任务完成: {{name}}',
+      taskCancelled: '任务已取消: {{name}}',
       taskFailed: '任务失败: {{name}}',
       stopTask: '停止任务',
       // 定时任务消息
       scheduleStarting: '定时执行开始 [{{policy}}] {{time}}',
-      scheduleCompensating: '定时补偿执行 [{{policy}}] {{time}}（睡眠/恢复后补触发）',
       // Agent 消息
       agentStarting: 'Agent 正在启动...',
       agentStarted: 'Agent 已启动',
       agentConnected: 'Agent 已连接',
       agentDisconnected: 'Agent 已断开',
+      agentExited:
+        'Agent 进程意外退出（{{status}}），已停止任务。请检查系统内存是否已满，释放内存后重试',
       agentFailed: 'Agent 启动失败',
       agentLogFloodWarning:
         'Agent 处于日志风暴状态，为避免性能问题已暂停显示日志，完整日志可在本地日志文件中查看',
@@ -481,8 +614,8 @@ export default {
       hotkeyActionStart: '开始任务',
       hotkeyActionStop: '停止任务',
       hotkeyStartSuccess: '已通过快捷键开始任务：',
-      hotkeyStartFailed: '未能通过快捷键开始任务',
       hotkeyStopSuccess: '已通过快捷键停止任务',
+      hotkeyStopPending: '停止请求已发送，但任务仍在等待当前操作退出。',
       hotkeyStopFailed: '未能通过快捷键停止任务',
     },
   },
@@ -534,8 +667,7 @@ export default {
     openConfigDir: '打开配置目录',
     openLogDir: '打开日志目录',
     exportLogs: '导出日志',
-    exportLogsHint:
-      '打包日志和 config，并按压缩包 24.5 MB 上限自动保留最近调试图片；开启「保存调试图像」时同时打包 vision 图片',
+    exportLogsHint: '将日志、配置、调试图片和已有的 MaaTrace 会话一起导出，按约 24.5 MB 分卷打包。',
     exportingLogs: '正在导出日志...',
     logsExported: '日志已导出',
     exportLogsFailed: '导出日志失败',
@@ -545,21 +677,40 @@ export default {
     saveDrawHint: '保存识别和操作的调试图像到日志目录（重启软件后自动关闭）',
     tcpCompatMode: '通信兼容模式',
     tcpCompatModeHint: '若启动任务后软件立即闪退，可尝试开启。仅限此情况使用，否则会影响运行效率',
-    webServerEnabled: '启用 Web 服务',
-    webServerEnabledHint: '关闭后内置 Web 服务器将不会启动（重启生效）',
-    webServerPort: 'Web 服务端口',
-    webServerPortHint: '自定义 Web 服务器监听端口（默认 12701，重启生效）',
+  },
+
+  webserver: {
+    address: 'Web 服务地址',
+    title: 'Web 服务',
+    enabled: '启用 Web 服务',
+    enabledHint: '关闭后内置 Web 服务器将不会启动（重启生效）',
+    port: 'Web 服务端口',
+    portHint: '自定义 Web 服务器监听端口（默认 12701，重启生效）',
     allowLanAccess: '允许局域网访问',
     allowLanAccessHint: '启用后 Web UI 将监听 0.0.0.0，允许局域网内其他设备访问',
-    webServerRestartMessage: '更改 Web 服务设置需要重启才能生效，是否立即重启？',
+    restartMessage: '更改 Web 服务设置需要重启才能生效，是否立即重启？',
     restartLater: '稍后重启',
     restartNow: '立即重启',
-    webServerAddress: 'Web 服务地址',
+  },
+
+  // 配置自愈提示
+  config: {
+    syncSaveFailed: '主机未能保存配置，自动保存已暂停。请导出草稿，或修复问题后重新同步。',
+    draftStorageFailed: '本地草稿存储不可用，关闭页面会丢失这些更改。请先导出未同步配置。',
+    draftExportFailed: '导出未同步配置失败，草稿已保留，请重试。',
+    syncReloadFailed: '无法读取主机配置，更改已保留在本地，重新同步后才能保存。',
+    retrySync: '重新同步',
+    unsavedDraft: '有未同步的配置更改，已保留为本地草稿。可导出后对照恢复。',
+    exportUnsavedDraft: '导出未同步配置',
+    syncConflict: '配置已在其他客户端更新或同步失败，正在重新加载主机配置。请确认后重新编辑。',
+    recoveredFromBackup: '配置文件已损坏，已自动恢复到 {{time}} 的备份',
+    recoveryFailed: '配置文件已损坏且没有可用备份，已重置为默认配置',
   },
 
   // 欢迎弹窗
   welcome: {
     dismiss: '我知道了',
+    viewAgain: '查看公告信息',
   },
 
   // 新用户引导
@@ -636,6 +787,7 @@ export default {
       ' 是独立的第三方加速下载服务，需要付费使用，并非「{{projectName}}」收费。其运营成本由订阅收入支撑，部分收益将回馈项目开发者。欢迎订阅 CDK 享受高速下载，同时支持项目持续开发。未填写 CDK 时将自动通过 GitHub 下载，若失败请尝试配置网络代理。',
     getCdk: '没有CDK？立即订阅',
     cdkHint: '请检查您的 CDK 是否正确或已过期',
+    slowDownloadHint: '其他渠道',
     checkUpdate: '检查更新',
     checking: '正在检查...',
     upToDate: '当前已是最新版本 ({{version}})',
@@ -647,6 +799,10 @@ export default {
     later: '稍后提醒',
     dismiss: '忽略此版本',
     noReleaseNotes: '暂无更新日志',
+    viewReleaseNotes: '查看当前版本更新日志',
+    hideReleaseNotes: '收起更新日志',
+    loadingReleaseNotes: '正在获取更新日志...',
+    loadReleaseNotesFailed: '获取更新日志失败，请检查网络连接后重试',
     checkFailed: '检查更新失败',
     checkFailedHint: '请检查网络连接后重试',
     downloading: '下载中',
@@ -663,6 +819,17 @@ export default {
     installing: '正在安装更新...',
     installComplete: '安装完成',
     installFailed: '安装失败',
+    installErrors: {
+      gzipValidationFailed: 'gzip 压缩包校验失败',
+      packageMissing: '更新包不存在，请重新下载',
+      packageCorrupt: '更新包已损坏，请重新下载（{{detail}}）',
+      extractFailed: '解压更新包失败，可能被安全软件拦截（{{detail}}）',
+      rolledBack: '更新失败，已恢复到更新前的版本（{{detail}}）',
+      exeMissing:
+        '程序文件已丢失，可能被安全软件删除或隔离。请将安装目录加入安全软件白名单后重新下载更新',
+    },
+    signedAppUpdateUnsupported:
+      '无法在应用内覆盖更新 macOS 应用包。请退出应用并安装完整的新版本；手动替换文件后需重新签名。已下载的更新包会保留。',
     installNow: '立即安装',
     installUpdate: '安装更新',
     installStages: {
@@ -803,6 +970,10 @@ export default {
     deselectAll: '取消全选',
     expandAllTasks: '展开全部',
     collapseAllTasks: '折叠全部',
+    runFromHere: '从此处运行',
+    runSingleTask: '单独运行',
+    runOnceTask: '单次运行',
+    clearRunOnceTask: '取消单次运行',
 
     // 截图面板右键菜单
     reconnect: '重新连接',
@@ -883,6 +1054,9 @@ export default {
     tempTitle: '你好像直接双击压缩包里的程序了',
     tempDescription:
       '程序现在在临时目录里跑着呢，一关掉可能就没了。先把压缩包解压到一个文件夹里，再打开里面的程序吧。',
+    missingInterfaceTitle: '请从解压后的文件夹启动',
+    missingInterfaceDescription:
+      '请将压缩包完整解压，然后在解压后的文件夹中双击程序。不要单独复制程序文件。如果想从桌面启动，请右键点击解压文件夹里的程序，选择「发送到」→「桌面快捷方式」。',
     hint: '小提示：建议解压到一个专门的文件夹，比如「D:\\MaaXXX」，别放桌面或者下载文件夹，那样更方便管理。',
     exit: '退出程序',
   },

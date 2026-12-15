@@ -1,4 +1,17 @@
 export default {
+  pi: {
+    harmonyModifiers: 'HarmonyOS does not support hotkey combinations.',
+    missingHotkeyKey: 'Hotkey "{{combo}}" has no key for {{placeholder}}.',
+    PI_DISPLAY_OPTIONS_INVALID:
+      'Configure one screenshot scaling mode with positive integer dimensions.',
+    PI_DISPLAY_OPTIONS_UNSUPPORTED:
+      'This MaaFramework does not support the selected screenshot mode. Update the resource package.',
+  },
+  focus: {
+    title: 'Project notification',
+    confirmFailed: 'Could not confirm the notification. Please try again.',
+  },
+
   // Common
   common: {
     confirm: 'Confirm',
@@ -22,6 +35,14 @@ export default {
   },
 
   // Title bar
+  workspace: {
+    instances: 'Instances',
+    navigation: 'Workspace navigation',
+    device: 'Device',
+    inspector: 'Device & activity',
+    selection: '{{selected}} of {{total}} selected',
+    back: 'Back to workspace',
+  },
   titleBar: {
     newTab: 'New Tab',
     closeTab: 'Close Tab',
@@ -45,11 +66,28 @@ export default {
   },
 
   // Settings
+  skin: {
+    gugugagaScene: 'Gugugaga’s snowfield',
+    regionLabel: 'Skin companion',
+    state: {
+      idle: 'Idle',
+      running: 'Running',
+      success: 'Completed',
+      error: 'Failed',
+    },
+    feed: 'Feed rice',
+    poke: 'Play laughter',
+    cheer: 'Cheer on',
+    reducedMotion: 'Motion reduced',
+  },
+
   settings: {
     title: 'Settings',
     appearance: 'Appearance',
     hotkeys: 'Hotkeys',
     general: 'General',
+    scheduledUpdateCheck: 'Scheduled Update Checks',
+    scheduledUpdateCheckTime: 'Daily Check Time (Local Time)',
     taskSettings: 'Task Settings',
     taskSettingsEmpty: 'No settings available to display',
     language: 'Language',
@@ -63,6 +101,18 @@ export default {
     themeDark: 'Dark',
     accentColor: 'Accent Color',
     themeSystem: 'System',
+    skin: 'Built-in Skins',
+    skinHint:
+      'Choose a color palette and character stickers for your workspace. Try the character’s action in the preview.',
+    skinAssetLicense: 'Asset source and license',
+    skinDefault: 'Default',
+    skinDeepseek: 'Blue Fat Fish',
+    skinNaiwa: 'Naiwa',
+    skinGugugaga: 'Gugugaga',
+    skinReducedMotion: 'Reduce skin motion',
+    skinReducedMotionHint:
+      'Reduce continuous animation. Your system’s reduced motion preference also applies.',
+    skinPreview: 'Skin preview',
     showOptionPreview: 'Show Option Preview',
     showOptionPreviewHint: 'Display quick preview of options in the task list',
     openLogDir: 'Open Log Directory',
@@ -94,11 +144,19 @@ export default {
     hotkeysHint:
       'Effective only on the main screen, used to start/stop tasks of the current instance. Modifier combinations are supported (e.g. Ctrl+F10, Ctrl+Shift+F11); plain F5/F12 remain reserved by the system/browser.',
     hotkeysConflict: 'Start and stop hotkeys should not be the same. Please choose different keys.',
+    hotkeysModifierRequired:
+      'A single key must be F1–F24. Add a modifier such as Ctrl, Alt, or Shift.',
     hotkeysGlobal: 'Global hotkeys',
     hotkeysGlobalHint: 'Enable hotkeys when window is not focused',
     hotkeysGlobalOnlyStart: 'only start works in global mode',
+    hotkeysGlobalConflict:
+      'Hotkey {{combo}} is already taken, so global hotkeys are currently inactive. Please pick another key, or check whether another program or a duplicate instance is holding this combination.',
+    hotkeysGlobalRegisterFailed: 'Failed to register global hotkey {{combo}}: {{error}}',
     minimizeToTray: 'Minimize to tray on close',
     minimizeToTrayHint: 'Hide to system tray instead of exiting when clicking close button',
+    singleInstance: 'Multi-instance detection',
+    singleInstanceHint:
+      'When already running from the same folder, bring the existing window to the front instead of starting a new instance (takes effect after restart)',
     autoStart: 'Launch at startup',
     autoStartHint: 'Automatically start this application when the system boots',
     autoStartInstance: 'Auto-execute on startup',
@@ -113,6 +171,11 @@ export default {
     confirmBeforeDelete: 'Confirm delete actions',
     confirmBeforeDeleteHint:
       'Show a confirmation dialog before delete/clear list and other dangerous actions.',
+    helpImproveSoftware: 'Help Improve the Software',
+    helpImproveSoftwareHint:
+      'Anonymously send crash reports, task statistics, and relevant logs and error screenshots from failed tasks to help find common issues.',
+    helpImproveSoftwareDisabledHint:
+      'Anonymous data reporting is disabled in debug / development builds.',
     maxLogsPerInstance: 'Max logs per instance',
     maxLogsPerInstanceHint:
       'Oldest logs will be discarded when exceeding the limit (recommended 500–2000)',
@@ -120,7 +183,7 @@ export default {
     resetWindowLayoutHint: 'Restore window size to default and center the window',
     autoClearLogsOnLaunch: 'Auto-clear Runtime Logs',
     autoClearLogsOnLaunchHint:
-      'Automatically clear runtime logs and delete old log files every time the project is launched',
+      'Automatically clear runtime logs and debug files every time the project is launched',
   },
 
   // Special tasks
@@ -193,6 +256,9 @@ export default {
       restart: 'Restart',
       screenoff: 'Turn Off Screen',
       sleep: 'Sleep',
+      hibernate: 'Hibernate',
+      mute: 'Mute',
+      unmute: 'Unmute',
     },
   },
 
@@ -214,6 +280,12 @@ export default {
     taskSkippedController: 'Task "{{taskName}}" does not support current controller',
     taskSkippedResource: 'Task "{{taskName}}" does not support current resource',
     noCompatibleTasks: 'No tasks compatible with current controller and resource',
+    checkboxTaskScope: 'task "{{task}}"',
+    checkboxGlobalScope: 'global settings',
+    checkboxMinimumNotMet:
+      'Option "{{option}}" in {{scope}} requires at least {{min}} selections; currently {{count}}',
+    checkboxMaximumExceeded:
+      'Option "{{option}}" in {{scope}} allows at most {{max}} selections; currently {{count}}',
     // Auto connect
     autoConnect: {
       searching: 'Searching devices...',
@@ -234,6 +306,15 @@ export default {
         'No window was previously selected. Automatically matched "{{name}}". To change, select manually in Connection Settings — your choice will be remembered next time.',
       resourceFailed: 'Resource loading failed',
       startFailed: 'Failed to start tasks',
+      alreadyRunning: 'Tasks are already running or a pre-action is still in progress',
+      taskerStopping: 'Tasks are stopping. Wait for cleanup to finish before starting again.',
+      queueAlreadyRunning:
+        'Tasks are already running. Stop the current queue before starting a new run.',
+      instanceReplaced:
+        'This instance was replaced while processing the request. Select it again and retry.',
+      taskNotFound: 'The specified task does not exist or has been deleted',
+      noRunnableTasks: 'No runnable tasks; check the task definitions and entry configuration',
+      workstationLocked: 'The computer is locked. Please unlock it before running tasks.',
       agentStartParams: 'Agent #{{index}} start params: {{cmd}}  (cwd: {{cwd}})',
       agentSpawnHintFileNotFound:
         'Check whether antivirus blocked the Agent, then reinstall by overwriting the installation.',
@@ -246,6 +327,7 @@ export default {
 
   // Task item
   taskItem: {
+    jumpToGroup: 'Back to the start of {{name}}',
     options: 'Options',
     noOptions: 'No configurable options',
     enabled: 'Enabled',
@@ -257,6 +339,7 @@ export default {
     removeConfirmMessage: 'Are you sure you want to delete this task?',
     rename: 'Rename',
     clickToToggle: 'Click to toggle',
+    runOnceHint: 'Run once: included in the next start only',
     renameTask: 'Rename Task',
     customName: 'Custom Name',
     originalName: 'Original Name',
@@ -272,6 +355,7 @@ export default {
       pending: 'Pending',
       running: 'Running',
       succeeded: 'Completed',
+      cancelled: 'Cancelled',
       failed: 'Failed',
     },
     // Task compatibility
@@ -329,8 +413,6 @@ export default {
     pretaskExitCode: 'Pre-task exit code: {{code}}',
     pretaskFailed: 'Pre-task failed: {{error}}',
     preActionConnectDelay: 'Waiting {{seconds}} seconds before connecting...',
-    autoPreActionName: '▶️ Launch {{name}}',
-    autoPreActionAdded: 'Auto-added pre-action: {{name}} (disabled by default)',
     removeConfirmTitle: 'Delete pre-action',
     removeConfirmMessage: 'Are you sure you want to delete this pre-action?',
   },
@@ -347,6 +429,14 @@ export default {
     incompatibleResource: 'Not supported by current resource',
     hotkeyPlaceholder: 'Click to record shortcut',
     hotkeyCapturing: 'Press keys...',
+    expandOptions: 'Expand sub-options',
+    collapseOptions: 'Collapse sub-options',
+    checkboxCountRange: 'at least {{min}}, at most {{max}}',
+    checkboxCountMinimum: 'at least {{min}}',
+    checkboxCountMaximum: 'at most {{max}}',
+    checkboxSelectedCount: '{{count}} selected ({{constraint}})',
+    checkboxMinimumRequired: 'Select at least {{min}} (currently {{count}})',
+    checkboxMaximumReached: 'You can select at most {{max}}',
   },
 
   // Preset
@@ -377,19 +467,58 @@ export default {
     selectController: 'Select Controller',
     adb: 'Android Device',
     win32: 'Windows Window',
-    wlroots: 'WlRoots (Linux)',
+    linux: 'Linux',
+    portal: 'Portal',
+    uinputWidth: 'Width (px)',
+    uinputHeight: 'Height (px)',
+    uinputDimensionsRequired:
+      'Enter valid UInput screen width and height (positive integers) first.',
     playcover: 'PlayCover (macOS)',
+    macos: 'macOS Window',
+    macosPermissionsRequired:
+      'Screen Recording and Accessibility permissions are required. Grant them in macOS System Settings under Privacy & Security, then try again.',
+    macosUnsupportedPlatform: 'The native macOS window controller is only available on macOS.',
+    macosVersionRequired:
+      'The native macOS window controller requires MaaFramework v5.10.0-beta.1 or later.',
+    macosSystemVersionRequired: 'The native macOS window controller requires macOS 14.0 or later.',
+    macosSystemVersionDetectionFailed:
+      'The current macOS version could not be detected. Check the logs for details.',
+    linuxVersionRequired: 'The Linux controller requires MaaFramework v5.13.0-beta.3 or later.',
     gamepad: 'Gamepad',
     connecting: 'Connecting...',
     connected: 'Connected',
     disconnected: 'Disconnected',
     connectionFailed: 'Connection failed',
+    connectionSuperseded:
+      'The connection request was cancelled because the instance was removed or a newer connection was requested.',
     refreshDevices: 'Refresh Devices',
     refreshWindows: 'Refresh Windows',
     refresh: 'Refresh Devices',
     connect: 'Connect',
     disconnect: 'Disconnect',
     selectDevice: 'Select a device',
+    frameworkVersionRequired: 'This connection requires MaaFramework {{version}} or later',
+    methodInvalid: 'Invalid {{field}} in interface.json. Specify one method supported by PI.',
+    windowRegexInvalid: 'Check the window matching regular expressions in interface.json.',
+    browserEndpoint: 'Enter a CDP endpoint',
+    browserExecutable: 'Browser executable (optional)',
+    browserProfile: 'Browser user data directory (optional)',
+    childBusy: 'A Windows child session is already starting.',
+    childFailed: 'Could not connect to the Windows child session. Check system permissions.',
+    childSessionHint:
+      'Once connected, click in the fullscreen preview to use or close apps. Stopping tasks or disconnecting leaves apps running.',
+    childLaunchHint:
+      'This program runs on the main desktop. To launch an app on the child desktop, use the project’s launch task.',
+    childTerminateHint:
+      'Ending processes by name may also close apps with the same name on the main desktop. Use the project’s exit task instead.',
+    customControllerNotDeclared: 'This project does not declare the selected custom controller.',
+    customConfigInvalid:
+      'Check the custom controller’s library and config fields in interface.json.',
+    customLibraryInvalid:
+      'The custom controller library must be a readable file inside the installed project.',
+    iosCaptureMethodInvalid:
+      'Use Stream or ScreenshotService for iOS capture, or combine them with | or a comma.',
+    iosToolkitRequired: 'Install MaaToolkit alongside MaaFramework to discover iOS devices.',
     selectWindow: 'Select a window',
     noDevices: 'No devices found',
     noWindows: 'No windows found',
@@ -426,6 +555,7 @@ export default {
 
   // Screenshot preview
   screenshot: {
+    streamFailed: 'Live screenshots stopped after repeated capture failures.',
     title: 'Live Screenshot',
     autoRefresh: 'Auto Refresh',
     noScreenshot: 'No screenshot',
@@ -449,6 +579,8 @@ export default {
 
   // Logs
   logs: {
+    compactTitle: 'Logs',
+    compactHistory: 'History',
     title: 'Logs',
     clear: 'Clear',
     autoscroll: 'Auto Scroll',
@@ -458,6 +590,27 @@ export default {
     expand: 'Expand panels above',
     collapse: 'Collapse panels above',
     scrollToLogs: 'View logs',
+    // 运行历史记录
+    history: {
+      title: 'History',
+      empty: 'No history yet',
+      loadFailed: 'Failed to load history',
+      back: 'Back',
+      today: 'Today',
+      yesterday: 'Yesterday',
+      stopped: 'Stopped',
+      notRun: 'Not run',
+      prelude: 'Preparation',
+      other: 'Other',
+      logCount: '{{count}} logs',
+      expandAll: 'Expand all',
+      collapseAll: 'Collapse all',
+      durationHours: '{{h}}h {{m}}m',
+      durationMinutes: '{{m}}m {{s}}s',
+      durationSeconds: '{{s}}s',
+      clear: 'Clear history',
+      clearConfirm: 'Clear all history for this instance? This cannot be undone.',
+    },
     // Log messages
     messages: {
       // Connection messages
@@ -475,17 +628,18 @@ export default {
       // Task messages
       taskStarting: 'Task started: {{name}}',
       taskSucceeded: 'Task completed: {{name}}',
+      taskCancelled: 'Task cancelled: {{name}}',
       taskFailed: 'Task failed: {{name}}',
       stopTask: 'Stop Task',
       // Schedule messages
       scheduleStarting: 'Scheduled execution started [{{policy}}] {{time}}',
-      scheduleCompensating:
-        'Compensated scheduled execution [{{policy}}] {{time}} (triggered after sleep/wake)',
       // Agent messages
       agentStarting: 'Agent starting...',
       agentStarted: 'Agent started',
       agentConnected: 'Agent connected',
       agentDisconnected: 'Agent disconnected',
+      agentExited:
+        'Agent process exited unexpectedly ({{status}}), tasks stopped. Please check whether system memory is full, free some memory and try again',
       agentFailed: 'Agent start failed',
       agentLogFloodWarning:
         'Agent is in a log flood state. To avoid performance issues, log display has been paused. The complete log is available in the local log file.',
@@ -495,8 +649,9 @@ export default {
       hotkeyActionStart: 'Start tasks',
       hotkeyActionStop: 'Stop tasks',
       hotkeyStartSuccess: 'Started tasks via hotkey:',
-      hotkeyStartFailed: 'Failed to start tasks via hotkey',
       hotkeyStopSuccess: 'Stopped tasks via hotkey',
+      hotkeyStopPending:
+        'The stop request was sent, but the task is still waiting for the current operation to exit.',
       hotkeyStopFailed: 'Failed to stop tasks via hotkey',
     },
   },
@@ -549,7 +704,7 @@ export default {
     openLogDir: 'Open Log Dir',
     exportLogs: 'Export Logs',
     exportLogsHint:
-      'Pack logs and config into a zip archive, keeping newest debug images until it reaches about 24.5 MB; when "Save debug images" is on, vision images are also included',
+      'Export logs, configuration, debug images, and any MaaTrace sessions in ZIP volumes of about 24.5 MB each.',
     exportingLogs: 'Exporting logs...',
     logsExported: 'Logs exported',
     exportLogsFailed: 'Failed to export logs',
@@ -561,24 +716,49 @@ export default {
     tcpCompatMode: 'Communication Compat Mode',
     tcpCompatModeHint:
       'Try enabling this if the app crashes immediately after starting tasks. Only use in this case, as it may reduce performance',
-    webServerEnabled: 'Enable Web Server',
-    webServerEnabledHint:
-      'When disabled, the built-in web server will not start (restart required)',
-    webServerPort: 'Web Server Port',
-    webServerPortHint: 'Custom Web server listening port (default 12701, restart required)',
+  },
+
+  webserver: {
+    title: 'Web Server',
+    enabled: 'Enable Web Server',
+    enabledHint: 'When disabled, the built-in web server will not start (restart required)',
+    port: 'Web Server Port',
+    portHint: 'Custom Web server listening port (default 12701, restart required)',
     allowLanAccess: 'Allow LAN Access',
     allowLanAccessHint:
       'When enabled, Web UI listens on 0.0.0.0, allowing other devices on the local network to access it',
-    webServerRestartMessage:
-      'Changing Web server settings requires a restart to take effect. Restart now?',
+    restartMessage: 'Changing Web server settings requires a restart to take effect. Restart now?',
     restartLater: 'Later',
     restartNow: 'Restart Now',
-    webServerAddress: 'Web Server Address',
+    address: 'Web Server Address',
+  },
+
+  // Config self-heal notices
+  config: {
+    syncSaveFailed:
+      'The host could not save the configuration. Automatic saves are paused. Export your draft, or fix the problem and retry sync.',
+    draftStorageFailed:
+      'Local draft storage is unavailable. Closing this page will lose these edits. Export your unsaved changes first.',
+    draftExportFailed:
+      'Unable to export the unsaved configuration. The draft is still available; please try again.',
+    syncReloadFailed:
+      'Unable to load the host configuration. Local edits are preserved; retry synchronization before saving.',
+    retrySync: 'Retry sync',
+    unsavedDraft:
+      'Unsaved configuration changes were kept as a local draft. Export it to review and recover your edits.',
+    exportUnsavedDraft: 'Export unsaved changes',
+    syncConflict:
+      'Configuration changed elsewhere or could not be saved. Reloading the host configuration; please review it before editing again.',
+    recoveredFromBackup:
+      'The config file was corrupted and has been restored from the {{time}} backup',
+    recoveryFailed:
+      'The config file was corrupted and no usable backup was found, so it has been reset to defaults',
   },
 
   // Welcome dialog
   welcome: {
     dismiss: 'Got it',
+    viewAgain: 'View announcements',
   },
 
   // Onboarding
@@ -656,6 +836,7 @@ export default {
       ' is an independent third-party accelerated download service that requires a paid subscription, not a fee charged by "{{projectName}}". Its operating costs are covered by subscription revenue, with a portion supporting project developers. Subscribe for high-speed downloads while supporting ongoing development. Without a CDK, downloads will fall back to GitHub. If that fails, please configure a network proxy.',
     getCdk: 'No CDKey? Subscribe Now',
     cdkHint: 'Please check if your CDK is correct or has expired',
+    slowDownloadHint: 'Other channels',
     checkUpdate: 'Check for Updates',
     checking: 'Checking...',
     upToDate: 'You are up to date ({{version}})',
@@ -667,6 +848,10 @@ export default {
     later: 'Remind Later',
     dismiss: 'Skip This Version',
     noReleaseNotes: 'No release notes available',
+    viewReleaseNotes: 'View release notes for the current version',
+    hideReleaseNotes: 'Hide release notes',
+    loadingReleaseNotes: 'Loading release notes...',
+    loadReleaseNotesFailed: 'Failed to load release notes. Please check your network and try again',
     checkFailed: 'Failed to check for updates',
     checkFailedHint: 'Please check your network connection and try again',
     downloading: 'Downloading',
@@ -683,6 +868,18 @@ export default {
     installing: 'Installing update...',
     installComplete: 'Installation Complete',
     installFailed: 'Installation Failed',
+    installErrors: {
+      gzipValidationFailed: 'Failed to validate the gzip archive',
+      packageMissing: 'Update package not found. Please download it again.',
+      packageCorrupt: 'The update package is corrupted. Please download it again. ({{detail}})',
+      extractFailed:
+        'Failed to extract the update package. It may have been blocked by security software. ({{detail}})',
+      rolledBack: 'Update failed. The previous version has been restored. ({{detail}})',
+      exeMissing:
+        'The program file is missing. It may have been deleted or quarantined by security software. Add the installation folder to the security software allowlist, then download the update again.',
+    },
+    signedAppUpdateUnsupported:
+      'In-place updates inside a macOS app bundle are unavailable. Quit the app and install the complete new version; manually replaced files require re-signing. The downloaded update is kept.',
     installNow: 'Install Now',
     installUpdate: 'Install Update',
     installStages: {
@@ -812,6 +1009,10 @@ export default {
     deselectAll: 'Deselect All',
     expandAllTasks: 'Expand All',
     collapseAllTasks: 'Collapse All',
+    runFromHere: 'Run From Here',
+    runSingleTask: 'Run This Task Only',
+    runOnceTask: 'Run Once',
+    clearRunOnceTask: 'Clear Run Once',
 
     // Screenshot panel context menu
     reconnect: 'Reconnect',
@@ -896,6 +1097,9 @@ export default {
     tempTitle: 'Looks like you ran it directly from the archive',
     tempDescription:
       'The program is running from a temporary folder. It may disappear when closed. Please extract the archive to a folder first, then run the program from there.',
+    missingInterfaceTitle: 'Run the program from the extracted folder',
+    missingInterfaceDescription:
+      'Extract the entire archive, then double-click the program in the extracted folder. Do not copy the executable on its own. To launch it from your desktop, right-click the executable in that folder and select “Send to” → “Desktop (create shortcut)”.',
     hint: 'Tip: We recommend extracting to a dedicated folder like "D:\\MaaXXX". Avoid Desktop or Downloads for easier management.',
     exit: 'Exit',
   },

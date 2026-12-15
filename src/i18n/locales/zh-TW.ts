@@ -1,4 +1,12 @@
 export default {
+  pi: {
+    harmonyModifiers: '鴻蒙裝置不支援組合快捷鍵。',
+    missingHotkeyKey: '快速鍵「{{combo}}」缺少 {{placeholder}} 引用的按鍵。',
+    PI_DISPLAY_OPTIONS_INVALID: '請只設定一種截圖縮放模式，並使用正整數尺寸。',
+    PI_DISPLAY_OPTIONS_UNSUPPORTED: '目前的 MaaFramework 不支援此截圖模式，請更新資源包。',
+  },
+  focus: { title: '專案資訊', confirmFailed: '確認失敗，請重試。' },
+
   // 通用
   common: {
     confirm: '確定',
@@ -21,6 +29,14 @@ export default {
   },
 
   // 標題列
+  workspace: {
+    instances: '實例',
+    navigation: '工作區導覽',
+    device: '裝置',
+    inspector: '裝置與執行狀態',
+    selection: '已選 {{selected}} / {{total}}',
+    back: '返回工作區',
+  },
   titleBar: {
     newTab: '新標籤頁',
     closeTab: '關閉標籤頁',
@@ -44,11 +60,28 @@ export default {
   },
 
   // 設定
+  skin: {
+    gugugagaScene: '咕咕嘎嘎雪原',
+    regionLabel: '造型夥伴',
+    state: {
+      idle: '待命中',
+      running: '執行中',
+      success: '已完成',
+      error: '執行失敗',
+    },
+    feed: '餵白飯',
+    poke: '播放大笑',
+    cheer: '舉手打氣',
+    reducedMotion: '已減少動態效果',
+  },
+
   settings: {
     title: '設定',
     appearance: '外觀',
     hotkeys: '快捷鍵',
     general: '一般',
+    scheduledUpdateCheck: '定時檢查更新',
+    scheduledUpdateCheckTime: '每日檢查時間（本地時間）',
     taskSettings: '任務設定',
     taskSettingsEmpty: '目前沒有可顯示的設定項',
     language: '語言',
@@ -62,6 +95,16 @@ export default {
     themeDark: '深色',
     accentColor: '強調色',
     themeSystem: '系統',
+    skin: '內建造型',
+    skinHint: '選擇工作區的配色和角色貼圖，也可以在這裡試試角色的動作。',
+    skinAssetLicense: '素材來源與授權',
+    skinDefault: '預設',
+    skinDeepseek: '藍色大肥魚',
+    skinNaiwa: '奶蛙',
+    skinGugugaga: '咕咕嘎嘎',
+    skinReducedMotion: '減少造型動態效果',
+    skinReducedMotionHint: '減少連續動作，同時遵循系統的減少動態效果設定。',
+    skinPreview: '造型預覽',
     showOptionPreview: '顯示選項預覽',
     showOptionPreviewHint: '在任務列表中顯示選項的快捷預覽資訊',
     openLogDir: '開啟日誌目錄',
@@ -93,11 +136,17 @@ export default {
     hotkeysHint:
       '僅在主畫面中生效，用於開始 / 結束當前執行個體的任務。支援組合鍵（例如 Ctrl+F10、Ctrl+Shift+F11），純 F5/F12 仍保留給系統 / 瀏覽器快捷鍵。',
     hotkeysConflict: '開始與結束快捷鍵不應相同，請選擇不同的按鍵',
+    hotkeysModifierRequired: '單獨按鍵僅支援 F1–F24，請再加一個修飾鍵（如 Ctrl、Alt、Shift）',
     hotkeysGlobal: '全域快捷鍵',
     hotkeysGlobalHint: '開啟後視窗失焦時也能使用快捷鍵',
     hotkeysGlobalOnlyStart: '全域模式下僅開始生效',
+    hotkeysGlobalConflict:
+      '快捷鍵 {{combo}} 已被佔用，全域快捷鍵目前未生效。請更換按鍵，或檢查是否有其他程式 / 重複執行的實例佔用該組合鍵。',
+    hotkeysGlobalRegisterFailed: '全域快捷鍵 {{combo}} 註冊失敗：{{error}}',
     minimizeToTray: '關閉時最小化到托盤',
     minimizeToTrayHint: '點選關閉按鈕時隱藏到系統托盤而非退出程式',
+    singleInstance: '多開偵測',
+    singleInstanceHint: '同一目錄已在執行時不再啟動新實例，改為喚起現有視窗（重新啟動後生效）',
     autoStart: '開機自啟動',
     autoStartHint: '系統啟動時自動執行本程式',
     autoStartInstance: '啟動後自動執行',
@@ -110,12 +159,16 @@ export default {
       '每次手動開啟程式時，也自動執行上方選定的配置（關閉則僅在開機自啟動時觸發）',
     confirmBeforeDelete: '刪除操作需要二次確認',
     confirmBeforeDeleteHint: '刪除任務、清空列表等危險操作會先彈出確認對話框',
+    helpImproveSoftware: '協助改進軟體',
+    helpImproveSoftwareHint:
+      '匿名傳送崩潰、任務統計及失敗任務的相關日誌與錯誤截圖，協助發現常見問題',
+    helpImproveSoftwareDisabledHint: '目前為除錯 / 開發版本，已停用匿名資料回報',
     maxLogsPerInstance: '每個實例保留的日誌上限',
     maxLogsPerInstanceHint: '超出上限會自動丟棄最舊的日誌（建議 500～2000）',
     resetWindowLayout: '重設視窗佈局',
     resetWindowLayoutHint: '將視窗大小恢復為預設值，並置中顯示',
     autoClearLogsOnLaunch: '自動清理運行日誌',
-    autoClearLogsOnLaunchHint: '每次啟動項目時，自動清理運行日誌並刪除舊的日誌檔案',
+    autoClearLogsOnLaunchHint: '每次啟動項目時，自動清理運行日誌與除錯檔案',
   },
 
   // 特殊任務
@@ -186,6 +239,9 @@ export default {
       restart: '重新啟動',
       screenoff: '關閉螢幕',
       sleep: '睡眠',
+      hibernate: '休眠',
+      mute: '靜音',
+      unmute: '取消靜音',
     },
   },
 
@@ -203,6 +259,12 @@ export default {
     stopTasks: '停止任務',
     startingTasks: '啟動中...',
     stoppingTasks: '停止中...',
+    checkboxTaskScope: '任務「{{task}}」',
+    checkboxGlobalScope: '全域設定',
+    checkboxMinimumNotMet:
+      '{{scope}}的選項「{{option}}」至少需要選擇 {{min}} 項，目前選擇了 {{count}} 項',
+    checkboxMaximumExceeded:
+      '{{scope}}的選項「{{option}}」最多只能選擇 {{max}} 項，目前選擇了 {{count}} 項',
     // 自動連接相关
     autoConnect: {
       searching: '搜尋裝置...',
@@ -223,6 +285,13 @@ export default {
         '尚未手動選擇過視窗，已自動匹配到「{{name}}」。如需更換，請在連接設定中手動選擇，下次將記住您的選擇。',
       resourceFailed: '資源載入失敗',
       startFailed: '任務啟動失敗',
+      alreadyRunning: '任務已在執行或正在執行前置動作',
+      taskerStopping: '任務正在停止，請等待收尾完成後再啟動。',
+      queueAlreadyRunning: '任務已在執行，請先停止目前佇列再開始新一輪。',
+      instanceReplaced: '處理請求時實例已被替換，請重新選擇實例後重試。',
+      taskNotFound: '指定的任務不存在或已被刪除',
+      noRunnableTasks: '沒有可執行的任務，請檢查任務定義與入口設定',
+      workstationLocked: '偵測到電腦處於鎖定畫面狀態，請先解鎖後再執行任務',
       agentStartParams: 'Agent #{{index}} 啟動參數: {{cmd}}  (工作目錄: {{cwd}})',
       agentSpawnHintFileNotFound: '請先檢查 Agent 是否被防毒軟體攔截，確認無誤後重新覆蓋安裝。',
       agentSpawnHintAppControl:
@@ -233,6 +302,7 @@ export default {
 
   // 任務项
   taskItem: {
+    jumpToGroup: '回到「{{name}}」群組開頭',
     options: '設定選項',
     noOptions: '無可設定選項',
     enabled: '已啟用',
@@ -244,6 +314,7 @@ export default {
     removeConfirmMessage: '確定要刪除這個任務嗎？',
     rename: '重新命名',
     clickToToggle: '單擊選中/取消',
+    runOnceHint: '單次執行：下次啟動時執行一次',
     renameTask: '重新命名任務',
     customName: '自訂名稱',
     originalName: '原始名稱',
@@ -259,6 +330,7 @@ export default {
       pending: '等待中',
       running: '執行中',
       succeeded: '已完成',
+      cancelled: '已取消',
       failed: '執行失敗',
     },
     // 任務相容性
@@ -315,8 +387,6 @@ export default {
     pretaskExitCode: '預任務結束碼: {{code}}',
     pretaskFailed: '預任務執行失敗: {{error}}',
     preActionConnectDelay: '等待 {{seconds}} 秒後連線...',
-    autoPreActionName: '▶️ 啟動 {{name}}',
-    autoPreActionAdded: '已自動新增前置程式: {{name}}（預設未啟用）',
     removeConfirmTitle: '刪除前置程式',
     removeConfirmMessage: '確定要刪除這個前置程式嗎？',
   },
@@ -333,6 +403,14 @@ export default {
     incompatibleResource: '不支援目前資源包',
     hotkeyPlaceholder: '點擊錄入快捷鍵',
     hotkeyCapturing: '按下快捷鍵...',
+    expandOptions: '展開子選項',
+    collapseOptions: '收起子選項',
+    checkboxCountRange: '至少 {{min}} 項，最多 {{max}} 項',
+    checkboxCountMinimum: '至少 {{min}} 項',
+    checkboxCountMaximum: '最多 {{max}} 項',
+    checkboxSelectedCount: '已選擇 {{count}} 項（{{constraint}}）',
+    checkboxMinimumRequired: '至少選擇 {{min}} 項（目前 {{count}} 項）',
+    checkboxMaximumReached: '最多只能選擇 {{max}} 項',
   },
 
   // 預設設定
@@ -362,19 +440,50 @@ export default {
     selectController: '選擇控制器',
     adb: 'Android 裝置',
     win32: 'Windows 視窗',
-    wlroots: 'WlRoots (Linux)',
+    linux: 'Linux',
+    portal: 'Portal',
+    uinputWidth: '寬 (px)',
+    uinputHeight: '高 (px)',
+    uinputDimensionsRequired: '請先填寫有效的 UInput 螢幕寬度和高度（正整數）',
     playcover: 'PlayCover (macOS)',
+    macos: 'macOS 視窗',
+    macosPermissionsRequired:
+      '需要授予螢幕錄製和輔助使用權限。請在 macOS「系統設定」的「隱私權與安全性」中授權後重試。',
+    macosUnsupportedPlatform: 'macOS 原生視窗控制器僅可在 macOS 上使用。',
+    macosVersionRequired: 'macOS 原生視窗控制器需要 MaaFramework v5.10.0-beta.1 或更新版本。',
+    macosSystemVersionRequired: 'macOS 原生視窗控制器需要 macOS 14.0 或更新版本。',
+    macosSystemVersionDetectionFailed: '無法識別目前的 macOS 系統版本，請查看日誌以瞭解詳情。',
+    linuxVersionRequired: 'Linux 控制器需要 MaaFramework v5.13.0-beta.3 或更新版本。',
     gamepad: '遊戲控制器',
     connecting: '連接中...',
     connected: '已連接',
     disconnected: '未連接',
     connectionFailed: '連接失敗',
+    connectionSuperseded: '實例已移除或已發起新的連線，原連線請求已取消。',
     refreshDevices: '重新整理裝置',
     refreshWindows: '重新整理視窗',
     refresh: '重新整理裝置',
     connect: '連接',
     disconnect: '中斷連接',
     selectDevice: '請選擇裝置',
+    frameworkVersionRequired: '此連線需要 MaaFramework {{version}} 或更新版本',
+    methodInvalid: 'interface.json 中的 {{field}} 值無效，請依 PI 協定指定一種支援的方式。',
+    windowRegexInvalid: '請檢查 interface.json 中的視窗比對正規表示式。',
+    browserEndpoint: '請輸入 CDP 位址',
+    browserExecutable: '瀏覽器執行檔路徑（選填）',
+    browserProfile: '瀏覽器使用者資料目錄（選填）',
+    childBusy: '正在連線 Windows 子桌面，請稍候。',
+    childFailed: '無法連線 Windows 子桌面，請檢查系統授權。',
+    childSessionHint:
+      '連線後，可在全螢幕預覽中點選操作或結束應用程式。停止任務或中斷連線不會關閉應用程式。',
+    childLaunchHint: '此程式在主桌面執行。若要在子桌面啟動應用程式，請使用專案提供的啟動任務。',
+    childTerminateHint:
+      '依名稱結束處理程序也可能關閉主桌面的同名程式。建議使用專案提供的關閉任務。',
+    customControllerNotDeclared: '目前專案未宣告所選的自訂控制器。',
+    customConfigInvalid: '請檢查 interface.json 中自訂控制器的 library 和 config 欄位。',
+    customLibraryInvalid: '自訂控制器動態程式庫必須是專案目錄中可讀取的檔案。',
+    iosCaptureMethodInvalid: 'iOS 截圖方式支援 Stream 和 ScreenshotService，可用 | 或逗號組合。',
+    iosToolkitRequired: '請將 MaaToolkit 安裝至 MaaFramework 執行階段目錄，以搜尋 iOS 裝置。',
     selectWindow: '請選擇視窗',
     noDevices: '未找到裝置',
     noWindows: '未找到視窗',
@@ -410,6 +519,7 @@ export default {
 
   // 截圖預覽
   screenshot: {
+    streamFailed: '截圖連續失敗，已停止',
     title: '即時截圖',
     autoRefresh: '自動重新整理',
     noScreenshot: '暫無截圖',
@@ -433,6 +543,8 @@ export default {
 
   // 日誌/資訊流
   logs: {
+    compactTitle: '日誌',
+    compactHistory: '歷史',
     title: '執行日誌',
     clear: '清空',
     autoscroll: '自動捲動',
@@ -442,6 +554,27 @@ export default {
     expand: '展開上方面板',
     collapse: '摺疊上方面板',
     scrollToLogs: '查看日誌',
+    // 运行历史记录
+    history: {
+      title: '歷史記錄',
+      empty: '暫無歷史記錄',
+      loadFailed: '讀取歷史記錄失敗',
+      back: '返回',
+      today: '今天',
+      yesterday: '昨天',
+      stopped: '已停止',
+      notRun: '未執行',
+      prelude: '準備',
+      other: '其他',
+      logCount: '{{count}} 條',
+      expandAll: '全部展開',
+      collapseAll: '全部摺疊',
+      durationHours: '{{h}}小時{{m}}分',
+      durationMinutes: '{{m}}分{{s}}秒',
+      durationSeconds: '{{s}}秒',
+      clear: '清空歷史記錄',
+      clearConfirm: '確定清空目前實例的全部歷史記錄嗎？此操作無法復原。',
+    },
     // 日誌訊息
     messages: {
       // 連接訊息
@@ -458,16 +591,18 @@ export default {
       // 任務訊息
       taskStarting: '任務開始: {{name}}',
       taskSucceeded: '任務完成: {{name}}',
+      taskCancelled: '任務已取消: {{name}}',
       taskFailed: '任務失敗: {{name}}',
       stopTask: '停止任務',
       // 定時任務訊息
       scheduleStarting: '定時執行開始 [{{policy}}] {{time}}',
-      scheduleCompensating: '定時補償執行 [{{policy}}] {{time}}（睡眠/恢復後補觸發）',
       // Agent 訊息
       agentStarting: 'Agent 正在啟動...',
       agentStarted: 'Agent 已啟動',
       agentConnected: 'Agent 已連接',
       agentDisconnected: 'Agent 已中斷',
+      agentExited:
+        'Agent 程序意外結束（{{status}}），已停止任務。請檢查系統記憶體是否已滿，釋放記憶體後重試',
       agentFailed: 'Agent 啟動失敗',
       agentLogFloodWarning:
         'Agent 處於日誌風暴狀態，為避免效能問題已暫停顯示日誌，完整日誌可在本機日誌檔案中查看',
@@ -477,8 +612,8 @@ export default {
       hotkeyActionStart: '開始任務',
       hotkeyActionStop: '停止任務',
       hotkeyStartSuccess: '透過快捷鍵開始任務：',
-      hotkeyStartFailed: '無法透過快捷鍵開始任務',
       hotkeyStopSuccess: '透過快捷鍵停止任務',
+      hotkeyStopPending: '已傳送停止請求，但任務仍在等待目前操作結束。',
       hotkeyStopFailed: '無法透過快捷鍵停止任務',
     },
   },
@@ -530,8 +665,7 @@ export default {
     openConfigDir: '開啟設定目錄',
     openLogDir: '開啟日誌目錄',
     exportLogs: '匯出日誌',
-    exportLogsHint:
-      '打包日誌與 config，並依 24.5 MB 上限自動保留最近的除錯圖片；開啟「儲存偵錯圖片」時同時打包 vision 圖片',
+    exportLogsHint: '匯出日誌、設定、偵錯圖片及已有的 MaaTrace 工作階段，並以約 24.5 MB 分卷打包。',
     exportingLogs: '正在匯出日誌...',
     logsExported: '日誌已匯出',
     exportLogsFailed: '匯出日誌失敗',
@@ -541,21 +675,40 @@ export default {
     saveDrawHint: '儲存識別和操作的除錯圖像到日誌目錄（重啟軟體後自動關閉）',
     tcpCompatMode: '通訊相容模式',
     tcpCompatModeHint: '若啟動任務後軟體立即閃退，可嘗試開啟。僅限此情況使用，否則會影響運行效率',
-    webServerEnabled: '啟用 Web 服務',
-    webServerEnabledHint: '關閉後內建 Web 伺服器將不會啟動（重啟生效）',
-    webServerPort: 'Web 服務連接埠',
-    webServerPortHint: '自訂 Web 伺服器監聽連接埠（預設 12701，重啟生效）',
+  },
+
+  webserver: {
+    address: 'Web 服務地址',
+    title: 'Web 服務',
+    enabled: '啟用 Web 服務',
+    enabledHint: '關閉後內建 Web 伺服器將不會啟動（重啟生效）',
+    port: 'Web 服務連接埠',
+    portHint: '自訂 Web 伺服器監聽連接埠（預設 12701，重啟生效）',
     allowLanAccess: '允許區域網路存取',
     allowLanAccessHint: '啟用後 Web UI 將監聽 0.0.0.0，允許區域網路內其他裝置存取',
-    webServerRestartMessage: '變更 Web 服務設定需要重啟才能生效，是否立即重啟？',
+    restartMessage: '變更 Web 服務設定需要重啟才能生效，是否立即重啟？',
     restartLater: '稍後重啟',
     restartNow: '立即重啟',
-    webServerAddress: 'Web 服務地址',
+  },
+
+  // 設定自我修復提示
+  config: {
+    syncSaveFailed: '主機無法儲存設定，已暫停自動儲存。請匯出草稿，或修復問題後重新同步。',
+    draftStorageFailed: '本機草稿儲存空間無法使用，關閉頁面會遺失這些變更。請先匯出未同步設定。',
+    draftExportFailed: '匯出未同步設定失敗，草稿已保留，請重試。',
+    syncReloadFailed: '無法讀取主機設定，變更已保留在本機，重新同步後才能儲存。',
+    retrySync: '重新同步',
+    unsavedDraft: '有未同步的設定變更，已保留為本機草稿。可匯出後對照還原。',
+    exportUnsavedDraft: '匯出未同步設定',
+    syncConflict: '設定已在其他用戶端更新或同步失敗，正在重新載入主機設定。請確認後重新編輯。',
+    recoveredFromBackup: '設定檔已損壞，已自動還原到 {{time}} 的備份',
+    recoveryFailed: '設定檔已損壞且沒有可用的備份，已重設為預設設定',
   },
 
   // 欢迎彈窗
   welcome: {
     dismiss: '我知道了',
+    viewAgain: '查看公告資訊',
   },
 
   // 新用戶引導
@@ -632,6 +785,7 @@ export default {
       ' 是獨立的第三方加速下載服務，需要付費使用，並非「{{projectName}}」收費。其營運成本由訂閱收入支撐，部分收益將回饋專案開發者。歡迎訂閱 CDK 享受高速下載，同時支援專案持續開發。未填寫 CDK 時將自動透過 GitHub 下載，若失敗請嘗試設定網路代理。',
     getCdk: '沒有CDK？立即訂閱',
     cdkHint: '請檢查您的 CDK 是否正確或已過期',
+    slowDownloadHint: '其他管道',
     checkUpdate: '檢查更新',
     checking: '正在檢查...',
     upToDate: '目前已是最新版本 ({{version}})',
@@ -643,6 +797,10 @@ export default {
     later: '稍後提醒',
     dismiss: '忽略此版本',
     noReleaseNotes: '暫無更新日誌',
+    viewReleaseNotes: '查看目前版本更新日誌',
+    hideReleaseNotes: '收起更新日誌',
+    loadingReleaseNotes: '正在取得更新日誌...',
+    loadReleaseNotesFailed: '取得更新日誌失敗，請檢查網路連線後重試',
     checkFailed: '檢查更新失敗',
     checkFailedHint: '請檢查網路連線後重試',
     downloading: '下載中',
@@ -659,6 +817,17 @@ export default {
     installing: '正在安裝更新...',
     installComplete: '安裝完成',
     installFailed: '安裝失敗',
+    installErrors: {
+      gzipValidationFailed: 'gzip 壓縮檔驗證失敗',
+      packageMissing: '更新包不存在，請重新下載',
+      packageCorrupt: '更新包已損毀，請重新下載（{{detail}}）',
+      extractFailed: '解壓縮更新包失敗，可能遭安全軟體攔截（{{detail}}）',
+      rolledBack: '更新失敗，已還原至更新前的版本（{{detail}}）',
+      exeMissing:
+        '程式檔案已遺失，可能遭安全軟體刪除或隔離。請將安裝目錄加入安全軟體白名單後重新下載更新',
+    },
+    signedAppUpdateUnsupported:
+      '無法在應用程式內覆寫更新 macOS 應用程式套件。請結束應用程式並安裝完整的新版本；手動替換檔案後需重新簽署。已下載的更新套件會保留。',
     installNow: '立即安裝',
     installUpdate: '安裝更新',
     installStages: {
@@ -788,6 +957,10 @@ export default {
     deselectAll: '取消全選',
     expandAllTasks: '展開全部',
     collapseAllTasks: '摺疊全部',
+    runFromHere: '從此處執行',
+    runSingleTask: '單獨執行',
+    runOnceTask: '單次執行',
+    clearRunOnceTask: '取消單次執行',
 
     // 截圖面板右鍵選單
     reconnect: '重新連接',
@@ -868,6 +1041,9 @@ export default {
     tempTitle: '你好像直接雙擊壓縮檔裡的程式了',
     tempDescription:
       '程式現在在暫存目錄裡跑著呢，一關掉可能就沒了。先把壓縮檔解壓到一個資料夾裡，再開啟裡面的程式吧。',
+    missingInterfaceTitle: '請從解壓縮後的資料夾啟動',
+    missingInterfaceDescription:
+      '請將壓縮檔完整解壓縮，再在解壓縮後的資料夾中點兩下程式。請勿單獨複製程式檔案。若要從桌面啟動，請在解壓縮後的資料夾中以滑鼠右鍵點選程式，再選擇「傳送到」→「桌面（建立捷徑）」。',
     hint: '小提示：建議解壓到一個專門的資料夾，比如「D:\\MaaXXX」，别放桌面或者下載資料夾，那樣更方便管理。',
     exit: '退出程式',
   },

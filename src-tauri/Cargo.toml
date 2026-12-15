@@ -14,6 +14,11 @@ edition = "2021"
 name = "mxu_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+# Linux: 数据目录遵循 XDG 规范（$XDG_DATA_HOME/{项目名}，默认 ~/.local/share/{项目名}）
+# 默认关闭以保持 exe 目录的便携式部署；开启后与旧版本数据目录不兼容。
+xdg-data-dir = []
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -27,6 +32,7 @@ tauri-plugin-log = "2"
 tauri-plugin-process = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-autostart = "2"
+tauri-plugin-notification = "=2.3.3"
 log = "0.4"
 chrono = "0.4"
 serde = { version = "1", features = ["derive"] }
@@ -35,9 +41,10 @@ regex = "1.10"
 base64 = "0.22"
 zip = "7.2.0"
 flate2 = "1.0"
+tempfile = "3"
 tar = "0.4"
 tokio = { version = "1", features = ["rt", "sync", "net", "rt-multi-thread"] }
-reqwest = { version = "0.12", features = ["stream", "blocking", "json"] }
+reqwest = { version = "0.12", features = ["stream", "blocking", "json", "socks"] }
 axum = { version = "0.7", features = ["ws"] }
 tower-http = { version = "0.5", features = ["cors", "fs"] }
 futures-util = "0.3"
@@ -46,17 +53,36 @@ libc = "0.2.180"
 semver = "1.0"
 os_info = "3"
 urlencoding = "2.1"
-notify-rust = "4"
 shell-words = "1.1.1"
-maa-framework = { version = "1", features = ["dynamic"] }
+maa-framework = { git = "https://github.com/MaaXYZ/maa-framework-rs", rev = "09346eb95e4f56ce49caaf4e4eb8eef194ee216d", features = ["dynamic"] }
 rust-embed = "8"
 clap = { version = "4", features = ["derive"] }
+# 匿名遥测（数据埋点）
+sentry = { version = "0.49.1", default-features = false, features = [
+    "backtrace",
+    "contexts",
+    "logs",
+    "panic",
+    "reqwest",
+    "rustls",
+    "release-health",
+] }
+sysinfo = "0.32"
+machine-uid = "0.5"
+sha2 = "0.10"
+cap-std = "3"
+cap-fs-ext = "3"
+
+[dev-dependencies]
+sentry = { version = "0.49.1", default-features = false, features = ["logs", "test"] }
 
 [profile.release]
 # 保留调试符号以生成 PDB 文件，便于崩溃分析
 debug = true
 
 [target.'cfg(windows)'.dependencies]
+dunce = "1"
+image = { version = "0.25", default-features = false, features = ["png", "ico"] }
 winsafe = { version = "0.0.28", features = [
     "advapi",
     "kernel",
@@ -65,3 +91,28 @@ winsafe = { version = "0.0.28", features = [
     "gdi",
     "user"
 ] }
+windows = { version = "0.61.3", features = [
+    "Data_Xml_Dom",
+    "UI_Notifications",
+    "Win32_Globalization",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+    "Win32_System_Threading",
+    "Win32_System_LibraryLoader",
+    "Win32_Storage_FileSystem",
+    "Win32_System_SystemServices",
+    "Win32_System_Power",
+    "Win32_Security",
+    "Win32_Graphics_Gdi",
+    "Win32_Globalization",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSBundle", "NSDate", "NSError", "NSValue", "NSObject", "NSString", "NSUUID"] }
+objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSettings", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter"] }

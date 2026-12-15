@@ -2,6 +2,7 @@ import type {
   ProjectInterface,
   Instance,
   OptionValue,
+  SelectedTask,
   SavedDeviceInfo,
   ActionConfig,
 } from '@/types/interface';
@@ -16,11 +17,18 @@ import type {
   ScreenshotFrameRate,
   HotkeySettings,
 } from '@/types/config';
-import type { ConnectionStatus, TaskStatus, AdbDevice, Win32Window } from '@/types/maa';
+import type {
+  ConnectionStatus,
+  TaskStatus,
+  AdbDevice,
+  Win32Window,
+  GamescopeInstance,
+} from '@/types/maa';
 import type { AccentColor, CustomAccent } from '@/themes';
+import type { BuiltinSkinId } from '@/skins/types';
 
 /** 单个任务的运行状态 */
-export type TaskRunStatus = 'idle' | 'pending' | 'running' | 'succeeded' | 'failed';
+export type TaskRunStatus = 'idle' | 'pending' | 'running' | 'succeeded' | 'failed' | 'cancelled';
 
 /** 日志条目类型 */
 export type LogType = 'info' | 'success' | 'warning' | 'error' | 'agent' | 'focus';
@@ -29,6 +37,7 @@ export type LogType = 'info' | 'success' | 'warning' | 'error' | 'agent' | 'focu
 export interface LogEntry {
   id: string;
   timestamp: Date;
+  taskId?: number;
   type: LogType;
   message: string;
   /** 可选的富文本 HTML 内容（用于 focus 消息） */
@@ -83,6 +92,16 @@ export interface JustUpdatedInfo {
   channel?: string;
 }
 
+// 全局快捷键注册失败信息
+export interface GlobalHotkeyError {
+  /** 注册失败的快捷键组合（如 Ctrl+F12） */
+  combo: string;
+  /** 是否为按键被其他程序占用导致的冲突 */
+  conflict: boolean;
+  /** 原始错误信息 */
+  message: string;
+}
+
 export interface AppState {
   // 配置持久化保护（防止启动早期空状态覆盖用户配置）
   configPersistenceReady: boolean;
@@ -91,6 +110,8 @@ export interface AppState {
   // 主题和语言
   theme: Theme;
   accentColor: AccentColor;
+  skinId: BuiltinSkinId;
+  skinReducedMotion: boolean;
   language: Language;
   backgroundImage?: string;
   backgroundOpacity: number;
@@ -99,15 +120,20 @@ export interface AppState {
   /** 每个实例最多保留的日志条数（超出自动丢弃最旧的） */
   maxLogsPerInstance: number;
   autoClearLogsOnLaunch: boolean;
+  /** 是否开启匿名遥测（帮助改进软件），默认 true；调试 / 开发版本强制关闭 */
+  helpImproveSoftware: boolean;
   customAccents: CustomAccent[];
   setTheme: (theme: Theme) => void;
   setAccentColor: (accent: AccentColor) => void;
+  setSkinId: (skinId: BuiltinSkinId) => void;
+  setSkinReducedMotion: (enabled: boolean) => void;
   setLanguage: (lang: Language) => void;
   setBackgroundImage: (path?: string) => void;
   setBackgroundOpacity: (opacity: number) => void;
   setConfirmBeforeDelete: (enabled: boolean) => void;
   setMaxLogsPerInstance: (value: number) => void;
   setAutoClearLogsOnLaunch: (enabled: boolean) => void;
+  setHelpImproveSoftware: (enabled: boolean) => void;
   addCustomAccent: (accent: CustomAccent) => void;
   updateCustomAccent: (id: string, accent: CustomAccent) => void;
   removeCustomAccent: (id: string) => void;
@@ -117,6 +143,10 @@ export interface AppState {
   currentPage: PageView;
   setCurrentPage: (page: PageView) => void;
 
+  /** 进入设置页后需要自动滚动到的分区 id（如 'update'），由 SettingsPage 消费后清空 */
+  settingsTargetSection: string | null;
+  setSettingsTargetSection: (section: string | null) => void;
+
   // 调试选项（不落盘，每次启动默认关闭）
   saveDraw: boolean;
   setSaveDraw: (enabled: boolean) => void;
@@ -125,7 +155,7 @@ export interface AppState {
   projectInterface: ProjectInterface | null;
   interfaceTranslations: Record<string, Record<string, string>>;
   basePath: string; // exe 所在目录（资源路径）
-  dataPath: string; // 数据目录（macOS: ~/Library/Application Support/MXU/，其他平台同 basePath）
+  dataPath: string; // 数据目录（macOS: Application Support；Linux 启用 xdg-data-dir feature: $XDG_DATA_HOME/{项目名}；否则同 basePath）
   setProjectInterface: (pi: ProjectInterface) => void;
   setInterfaceTranslations: (lang: string, translations: Record<string, string>) => void;
   setBasePath: (path: string) => void;
@@ -150,7 +180,7 @@ export interface AppState {
     instanceId: string,
     task: { name: string; option?: string[]; description?: string },
     options?: { prepend?: boolean },
-  ) => void;
+  ) => SelectedTask | undefined;
   /** v2.3.0: 应用预设配置到实例 */
   applyPreset: (instanceId: string, presetName: string) => void;
   /** v2.3.0: 跳过预设选择（本次会话内该实例不再显示预设选择界面） */
@@ -178,7 +208,16 @@ export interface AppState {
   removeTaskFromInstance: (instanceId: string, taskId: string) => void;
   reorderTasks: (instanceId: string, oldIndex: number, newIndex: number) => void;
   toggleTaskEnabled: (instanceId: string, taskId: string) => void;
+  setTaskRunOnce: (instanceId: string, taskId: string, runOnce: boolean) => void;
+  clearAllTaskRunOnce: (instanceId: string) => void;
   toggleTaskExpanded: (instanceId: string, taskId: string) => void;
+  toggleOptionCollapsed: (instanceId: string, taskId: string, optionKey: string) => void;
+  setOptionCollapsed: (
+    instanceId: string,
+    taskId: string,
+    optionKey: string,
+    collapsed: boolean,
+  ) => void;
   setTaskOptionValue: (
     instanceId: string,
     taskId: string,
@@ -242,11 +281,16 @@ export interface AppState {
   instanceResourceLoaded: Record<string, boolean>;
   instanceCurrentTaskId: Record<string, number | null>;
   instanceTaskStatus: Record<string, TaskStatus | null>;
+  // 进行中的任务启动流程数（pretask、连接、加载资源等），此时 isRunning 尚未置位；
+  // 用计数而非布尔，避免同一实例的并发启动互相清除
+  instanceStarting: Record<string, number>;
 
   setInstanceConnectionStatus: (instanceId: string, status: ConnectionStatus) => void;
   setInstanceResourceLoaded: (instanceId: string, loaded: boolean) => void;
   setInstanceCurrentTaskId: (instanceId: string, taskId: number | null) => void;
   setInstanceTaskStatus: (instanceId: string, status: TaskStatus | null) => void;
+  beginInstanceStarting: (instanceId: string) => void;
+  endInstanceStarting: (instanceId: string) => void;
 
   // 选中的控制器和资源
   selectedController: Record<string, string>;
@@ -272,9 +316,11 @@ export interface AppState {
   cachedAdbDevices: AdbDevice[];
   cachedWin32Windows: Win32Window[];
   cachedWlrootsSockets: string[];
+  cachedGamescopeInstances: GamescopeInstance[];
   setCachedAdbDevices: (devices: AdbDevice[]) => void;
   setCachedWin32Windows: (windows: Win32Window[]) => void;
   setCachedWlrootsSockets: (sockets: string[]) => void;
+  setCachedGamescopeInstances: (instances: GamescopeInstance[]) => void;
 
   // 从后端恢复 MAA 运行时状态
   restoreBackendStates: (
@@ -298,6 +344,7 @@ export interface AppState {
       cachedAdbDevices: AdbDevice[];
       cachedWin32Windows: Win32Window[];
       cachedWlrootsSockets: string[];
+      cachedGamescopeInstances: GamescopeInstance[];
     },
     options?: { skipRunningState?: boolean },
   ) => void;
@@ -345,6 +392,12 @@ export interface AppState {
   setMirrorChyanCdk: (cdk: string) => void;
   setMirrorChyanChannel: (channel: UpdateChannel) => void;
 
+  // 定时检查更新
+  scheduledUpdateCheckEnabled: boolean;
+  scheduledUpdateCheckTime: string;
+  setScheduledUpdateCheckEnabled: (enabled: boolean) => void;
+  setScheduledUpdateCheckTime: (time: string) => void;
+
   // 代理设置
   proxySettings: ProxySettings | undefined;
   setProxySettings: (settings: ProxySettings | undefined) => void;
@@ -352,6 +405,10 @@ export interface AppState {
   // 快捷键设置
   hotkeys: HotkeySettings;
   setHotkeys: (hotkeys: HotkeySettings) => void;
+
+  // 全局快捷键注册失败信息（不落盘，仅本次运行）
+  globalHotkeyError: GlobalHotkeyError | null;
+  setGlobalHotkeyError: (err: GlobalHotkeyError | null) => void;
 
   // 任务选项预览显示设置
   showOptionPreview: boolean;
@@ -394,9 +451,18 @@ export interface AppState {
   minimizeToTray: boolean;
   setMinimizeToTray: (enabled: boolean) => void;
 
+  // 多开检测（仅 Windows，重启生效）
+  singleInstance: boolean;
+  setSingleInstance: (enabled: boolean) => void;
+
   // 是否为开机自启动模式（无人值守，跳过阻塞式弹窗）
   isAutoStartMode: boolean;
   setIsAutoStartMode: (mode: boolean) => void;
+
+  // 本次进程内自动执行（autostart / autoRunOnLaunch）的任务是否已成功启动过
+  // 用于更新重启后避免重复执行同一批自动任务
+  autoTasksRanInSession: boolean;
+  setAutoTasksRanInSession: (ran: boolean) => void;
 
   // 启动后自动执行的实例 ID
   autoStartInstanceId: string | undefined;
@@ -429,6 +495,8 @@ export interface AppState {
   downloadStatus: DownloadStatus;
   downloadProgress: DownloadProgress | null;
   downloadSavePath: string | null;
+  /** 下载速度持续低于阈值的起始时间戳，速度回升或下载结束时置为 null */
+  slowDownloadSince: number | null;
   setDownloadStatus: (status: DownloadStatus) => void;
   setDownloadProgress: (progress: DownloadProgress | null) => void;
   setDownloadSavePath: (path: string | null) => void;

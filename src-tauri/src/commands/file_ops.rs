@@ -18,11 +18,59 @@ const ZIP_EOCD_BYTES: u64 = 22;
 const ZIP_CENTRAL_DIR_FIXED_BYTES: u64 = 46;
 /// 保留最近 N 次导出（含本次），多余的会在每次导出完成后清理。
 const MAX_EXPORTS_TO_KEEP: usize = 10;
+/// 需要随日志一起清空的调试产物子目录（内容由 MaaFW 的 save_on_error / save_draw 写入）。
+const DEBUG_ARTIFACT_DIRS: [&str; 2] = ["on_error", "vision"];
+/// 日志目录名（位于应用数据目录下）。
+const DEBUG_DIR: &str = "debug";
+/// 日志导出产物目录名，与 `debug/` 同级，避免下次导出把上次的产物扫进去。
+const DEBUG_EXPORTS_DIR: &str = "debug_exports";
+/// tauri-plugin-log 从进程启动起一直握着这个文件（见 `lib.rs` 的 `file_name: mxu-tauri`）。
+/// Windows 上删除已打开文件只会摘掉目录项，后续写入进已删除句柄，导出就看不到启动日志。
+const ACTIVE_TAURI_LOG_FILE: &str = "mxu-tauri.log";
 
 #[derive(Clone)]
 struct ExportEntry {
     source_path: PathBuf,
     archive_name: String,
+}
+
+fn is_gzip_log(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.to_ascii_lowercase().ends_with(".log.gz"))
+}
+
+fn write_redacted_text(reader: impl io::BufRead, mut writer: impl Write) -> io::Result<()> {
+    let mut reader = reader;
+    let mut line = Vec::new();
+    while reader.read_until(b'\n', &mut line)? != 0 {
+        writer.write_all(super::log_secrets::redact(&String::from_utf8_lossy(&line)).as_bytes())?;
+        line.clear();
+    }
+    Ok(())
+}
+
+/// MaaFW 6 compresses rotated logs as .log.gz. Stage a redacted gzip first so
+/// corrupt archives fail before export, and volume sizing measures the actual
+/// bytes that will be included. Neither the source nor a plaintext copy is written.
+fn prepare_gzip_logs(entries: &mut [ExportEntry], staging_dir: &Path) -> Result<(), String> {
+    for (index, entry) in entries.iter_mut().enumerate() {
+        if !is_gzip_log(&entry.source_path) {
+            continue;
+        }
+        let staged = staging_dir.join(format!("{index}.log.gz"));
+        let prepare = || -> io::Result<()> {
+            let source = std::fs::File::open(&entry.source_path)?;
+            let reader = io::BufReader::new(flate2::read::MultiGzDecoder::new(source));
+            let target = BufWriter::new(std::fs::File::create(&staged)?);
+            let mut encoder = flate2::write::GzEncoder::new(target, flate2::Compression::default());
+            write_redacted_text(reader, &mut encoder)?;
+            encoder.finish()?.flush()
+        };
+        prepare().map_err(|error| format!("{}: {error}", entry.source_path.display()))?;
+        entry.source_path = staged;
+    }
+    Ok(())
 }
 
 /// 包装真实 writer，统计已写字节数，用于在写入分卷过程中实时查询当前卷大小。
@@ -89,6 +137,19 @@ where
         return false;
     }
 
+    let text_file = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            [
+                "log", "txt", "json", "jsonl", "jsonc", "yaml", "yml", "toml", "xml", "csv",
+            ]
+            .contains(&ext.to_ascii_lowercase().as_str())
+        });
+    if text_file {
+        return write_redacted_text(io::BufReader::new(file), zip).is_ok();
+    }
+
     if let Err(e) = io::copy(&mut file, zip) {
         log::warn!("写入 zip 失败 {}: {}", archive_name, e);
         return false;
@@ -113,7 +174,7 @@ fn estimate_compressed_upper_bound(path: &Path, file_size: u64) -> u64 {
         .unwrap_or("")
         .to_lowercase();
     match ext.as_str() {
-        "png" | "jpg" | "jpeg" => file_size, // 已压缩，DEFLATE 无效
+        "png" | "jpg" | "jpeg" | "dmp" => file_size, // 已压缩或二进制，DEFLATE 无效
         "log" | "json" | "txt" | "toml" | "yaml" | "yml" | "xml" | "csv" => {
             file_size.saturating_div(4) // 实测 10-25x，4x 留有足够余量
         }
@@ -139,8 +200,28 @@ fn normalize_archive_path(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
+/// 按原生路径组件保留层级，避免 Unix 的字面反斜杠与真实子目录重名。
+/// 转义符自身也编码，非 UTF-8 名称按原始编码字节保留，避免有损转换漏图。
+fn encode_archive_path(path: &Path) -> Option<String> {
+    let mut components = Vec::new();
+    for component in path.components() {
+        let std::path::Component::Normal(name) = component else {
+            return None;
+        };
+        let encoded = match name.to_str() {
+            Some(name) => name
+                .replace('%', "%25")
+                .replace('\\', "%5C")
+                .replace(':', "%3A"),
+            None => urlencoding::encode_binary(name.as_encoded_bytes()).into_owned(),
+        };
+        components.push(encoded);
+    }
+    (!components.is_empty()).then(|| components.join("/"))
+}
+
 fn collect_files_recursively(dir: &Path, archive_prefix: &str) -> Result<Vec<ExportEntry>, String> {
-    if !dir.exists() || !dir.is_dir() {
+    if !std::fs::symlink_metadata(dir).is_ok_and(|metadata| metadata.is_dir()) {
         return Ok(Vec::new());
     }
 
@@ -152,12 +233,16 @@ fn collect_files_recursively(dir: &Path, archive_prefix: &str) -> Result<Vec<Exp
             .map_err(|e| format!("读取目录失败 [{}]: {}", current_dir.display(), e))?;
 
         for entry in entries.flatten() {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
             let path = entry.path();
-            if path.is_dir() {
+            if file_type.is_dir() {
                 stack.push(path);
                 continue;
             }
-            if !path.is_file() {
+            // 不跟随符号链接，避免导出数据目录以外的文件或陷入目录环。
+            if !file_type.is_file() {
                 continue;
             }
 
@@ -219,7 +304,7 @@ fn collect_debug_subdir_files(
     let mut files = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
-        if !path.is_dir() {
+        if !entry.file_type().is_ok_and(|file_type| file_type.is_dir()) {
             continue;
         }
         let Some(dir_name) = path.file_name().map(|n| n.to_string_lossy().to_string()) else {
@@ -227,7 +312,7 @@ fn collect_debug_subdir_files(
         };
 
         for export in collect_files_recursively(&path, &dir_name)? {
-            if has_extension(&export.source_path, extensions) {
+            if has_extension(&export.source_path, extensions) || is_gzip_log(&export.source_path) {
                 files.push(export);
             }
         }
@@ -287,32 +372,67 @@ pub fn get_exe_dir() -> Result<String, String> {
 
 /// 获取应用数据目录路径
 /// - macOS: ~/Library/Application Support/MXU/
-/// - Windows/Linux: exe 所在目录
+/// - Linux（`xdg-data-dir` feature）: $XDG_DATA_HOME/{项目名}，默认 ~/.local/share/{项目名}
+/// - 其他: exe 所在目录
 #[tauri::command]
 pub fn get_data_dir() -> Result<String, String> {
     let data_dir = get_app_data_dir()?;
     Ok(data_dir.to_string_lossy().to_string())
 }
 
-/// 删除 debug 目录中的 .log 文件，可选择排除一个当前正在使用的日志文件
-#[tauri::command]
-pub fn clear_log_files(exclude_file_name: Option<String>) -> Result<u64, String> {
-    let debug_dir = get_app_data_dir()?.join("debug");
-
-    if !debug_dir.exists() {
-        return Ok(0);
-    }
+/// 清空目录内容，保留目录本身。返回成功删除的条目数（子目录整体计 1 条）。
+///
+/// 保留根目录只是为了不改动既有目录结构；MaaFW 写调试产物前会自建父目录，缺失也不会写入失败。
+fn clear_dir_contents(dir: &Path) -> u64 {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) => {
+            log::debug!("Failed to read debug dir [{}]: {}", dir.display(), e);
+            return 0;
+        }
+    };
 
     let mut deleted = 0_u64;
-    let entries = std::fs::read_dir(&debug_dir)
-        .map_err(|e| format!("读取日志目录失败 [{}]: {}", debug_dir.display(), e))?;
-
-    for entry in entries {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(_) => continue,
-        };
+    for entry in entries.flatten() {
         let path = entry.path();
+        let result = if path.is_dir() {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+
+        match result {
+            Ok(()) => deleted = deleted.saturating_add(1),
+            Err(e) => log::debug!("Failed to delete debug entry [{}]: {}", path.display(), e),
+        }
+    }
+
+    deleted
+}
+
+/// 递归删除 `dir` 及其所有子目录下的 .log / .log.gz 文件，返回删除数量。
+/// `exclude_file_name` 匹配的文件名会被跳过（当前会话正在写入的前端日志）。
+/// 活动文件 `mxu-tauri.log` 同样跳过：日志插件全程握着它，删掉后写入会进已删除句柄。
+/// 已关闭的轮转文件 `mxu-tauri_*.log` 仍删除。只删文件不回收空目录，避免改动既有目录结构。
+fn remove_log_files_recursively(dir: &Path, exclude_file_name: Option<&str>) -> u64 {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) => {
+            log::debug!("Failed to read log dir [{}]: {}", dir.display(), e);
+            return 0;
+        }
+    };
+
+    let mut deleted = 0_u64;
+    for entry in entries.flatten() {
+        let path = entry.path();
+
+        if path.is_dir() {
+            deleted =
+                deleted.saturating_add(remove_log_files_recursively(&path, exclude_file_name));
+            continue;
+        }
+
         if !path.is_file() {
             continue;
         }
@@ -321,11 +441,10 @@ pub fn clear_log_files(exclude_file_name: Option<String>) -> Result<u64, String>
             continue;
         };
 
-        if !name.ends_with(".log") {
-            continue;
-        }
-
-        if exclude_file_name.as_deref() == Some(name) {
+        if !(name.ends_with(".log") || is_gzip_log(&path))
+            || exclude_file_name == Some(name)
+            || name == ACTIVE_TAURI_LOG_FILE
+        {
             continue;
         }
 
@@ -335,7 +454,41 @@ pub fn clear_log_files(exclude_file_name: Option<String>) -> Result<u64, String>
         }
     }
 
-    Ok(deleted)
+    deleted
+}
+
+/// `clear_log_files` 的可测核心，接收具体目录而不依赖应用数据目录。
+fn clear_log_dirs(debug_dir: &Path, exports_dir: &Path, exclude_file_name: Option<&str>) -> u64 {
+    let mut deleted = remove_log_files_recursively(debug_dir, exclude_file_name);
+
+    for dir_name in DEBUG_ARTIFACT_DIRS {
+        let artifact_dir = debug_dir.join(dir_name);
+        if !artifact_dir.is_dir() {
+            continue;
+        }
+        deleted = deleted.saturating_add(clear_dir_contents(&artifact_dir));
+    }
+
+    if exports_dir.is_dir() {
+        deleted = deleted.saturating_add(clear_dir_contents(exports_dir));
+    }
+
+    deleted
+}
+
+/// 递归删除 debug 目录中的 .log / .log.gz 文件，清空 on_error/、vision/ 内的调试产物
+/// 以及 debug_exports/ 下的日志导出产物（保留这几个目录本身）。
+/// 可选择排除一个当前正在使用的前端日志文件。活动文件 `mxu-tauri.log` 始终保留。
+/// 返回删除的文件与产物总数。
+#[tauri::command]
+pub fn clear_log_files(exclude_file_name: Option<String>) -> Result<u64, String> {
+    let data_dir = get_app_data_dir()?;
+
+    Ok(clear_log_dirs(
+        &data_dir.join(DEBUG_DIR),
+        &data_dir.join(DEBUG_EXPORTS_DIR),
+        exclude_file_name.as_deref(),
+    ))
 }
 
 /// 获取当前工作目录
@@ -347,7 +500,8 @@ pub fn get_cwd() -> Result<String, String> {
 }
 
 /// 检查 exe 路径是否存在问题
-/// 返回: None 表示正常, Some("root") 表示在磁盘根目录, Some("temp") 表示在临时目录
+/// 返回: None 表示正常, Some("root") 表示在磁盘根目录, Some("temp") 表示在临时目录,
+/// Some("missing_interface") 表示所在目录缺少 interface.json（如 exe 被单独复制到桌面）
 #[tauri::command]
 pub fn check_exe_path() -> Option<String> {
     let exe_dir = match get_exe_directory() {
@@ -438,6 +592,11 @@ pub fn check_exe_path() -> Option<String> {
         }
     }
 
+    // 放在临时目录检查之后：在压缩包内直接双击时同样缺少 interface.json，应优先提示解压
+    if !exe_dir.join("interface.json").is_file() {
+        return Some("missing_interface".to_string());
+    }
+
     None
 }
 
@@ -465,47 +624,69 @@ pub fn set_executable(file_path: String) -> Result<(), String> {
     Ok(())
 }
 
-/// 从指定目录收集图片，按 mtime 从新到旧排序。不做任何大小截断。
-fn collect_debug_images(dir: &Path, archive_prefix: &str) -> Vec<ExportEntry> {
-    if !dir.exists() || !dir.is_dir() {
+/// 从指定目录收集图片，按 mtime 从新到旧排序。不做任何数量或大小截断。
+/// Screencap 可指定子目录，因此可选择递归收集；不跟随符号链接。
+fn collect_debug_images(dir: &Path, archive_prefix: &str, recursive: bool) -> Vec<ExportEntry> {
+    if !std::fs::symlink_metadata(dir).is_ok_and(|metadata| metadata.is_dir()) {
         return Vec::new();
     }
-    let rd = match std::fs::read_dir(dir) {
-        Ok(rd) => rd,
-        Err(e) => {
-            // 目录不存在的情况上面已经 return 了，所以走到这里通常是权限或 IO 问题。
-            log::warn!(
-                "读取 {} 目录失败 [{}]: {}",
-                archive_prefix,
-                dir.display(),
-                e
-            );
-            return Vec::new();
-        }
-    };
 
-    let mut images: Vec<_> = rd.flatten().filter(|e| is_image_file(&e.path())).collect();
+    let mut images = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(current_dir) = stack.pop() {
+        let rd = match std::fs::read_dir(&current_dir) {
+            Ok(rd) => rd,
+            Err(e) => {
+                log::warn!(
+                    "读取 {} 目录失败 [{}]: {}",
+                    archive_prefix,
+                    current_dir.display(),
+                    e
+                );
+                continue;
+            }
+        };
+
+        for entry in rd.flatten() {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+            if file_type.is_dir() && recursive {
+                stack.push(path);
+                continue;
+            }
+            if !file_type.is_file() || !is_image_file(&path) {
+                continue;
+            }
+            let Ok(relative_path) = path.strip_prefix(dir) else {
+                continue;
+            };
+            let Some(relative_name) = encode_archive_path(relative_path) else {
+                continue;
+            };
+            let modified = entry
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .ok();
+            images.push((
+                ExportEntry {
+                    source_path: path,
+                    archive_name: format!("{}/{}", archive_prefix, relative_name),
+                },
+                modified,
+            ));
+        }
+    }
 
     images.sort_by(|a, b| {
-        let time_a = a.metadata().and_then(|m| m.modified()).ok();
-        let time_b = b.metadata().and_then(|m| m.modified()).ok();
-        time_b.cmp(&time_a)
+        b.1.cmp(&a.1)
+            .then_with(|| a.0.archive_name.cmp(&b.0.archive_name))
     });
-
-    let mut entries = Vec::with_capacity(images.len());
-    for entry in images {
-        let path = entry.path();
-        let Some(name) = path.file_name() else {
-            continue;
-        };
-        let archive_name = format!("{}/{}", archive_prefix, name.to_string_lossy());
-        entries.push(ExportEntry {
-            source_path: path,
-            archive_name,
-        });
-    }
-    entries
+    images.into_iter().map(|(entry, _)| entry).collect()
 }
+
+mod trace;
 
 /// 导出日志文件为分卷 zip 压缩包目录
 /// 返回 part01.zip 路径（其同级目录下还有后续分卷）
@@ -526,15 +707,42 @@ fn export_logs_blocking(
     project_name: Option<String>,
     project_version: Option<String>,
 ) -> Result<String, String> {
+    // 日志在数据目录下（macOS: ~/Library/Application Support/MXU/debug）
+    let trace_dir = std::env::var_os("MAA_TRACE_DIR")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("maa-traces"));
+    export_logs_from_dir(
+        &get_app_data_dir()?,
+        &trace_dir,
+        project_name,
+        project_version,
+    )
+}
+
+fn export_logs_from_dir(
+    data_dir: &Path,
+    trace_dir: &Path,
+    project_name: Option<String>,
+    project_version: Option<String>,
+) -> Result<String, String> {
     use std::fs::File;
     use zip::write::SimpleFileOptions;
     use zip::ZipWriter;
 
-    // 日志在数据目录下（macOS: ~/Library/Application Support/MXU/debug）
-    let data_dir = get_app_data_dir()?;
-    let debug_dir = data_dir.join("debug");
+    let debug_dir = data_dir.join(DEBUG_DIR);
 
-    if !debug_dir.exists() {
+    let mut staging = tempfile::Builder::new();
+    staging.prefix("mxu-log-export-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        staging.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let staging_dir = staging.tempdir().map_err(|e| e.to_string())?;
+    let trace_files = trace::stage(trace_dir, staging_dir.path())
+        .map_err(|e| format!("读取 MaaTrace 会话失败 [{}]: {e}", trace_dir.display()))?;
+    if !debug_dir.exists() && trace_files.is_empty() {
         return Err("日志目录不存在".to_string());
     }
 
@@ -542,60 +750,100 @@ fn export_logs_blocking(
     let date_str = now.format("%Y%m%d-%H%M%S");
     let name = project_name.unwrap_or_else(|| "mxu".to_string());
     let version = project_version.unwrap_or_default();
-    let dir_name = if version.is_empty() {
-        format!("{}-logs-{}", name, date_str)
+    let project = if version.is_empty() {
+        format!("{name}-logs")
     } else {
-        format!("{}-logs-{}-{}", name, version, date_str)
-    };
+        format!("{name}-logs-{version}")
+    }
+    .replace(['/', '\\', ':'], "_");
+    let dir_name = format!("{project}-{date_str}");
     // 产物放在 debug_exports/ 下而不是 debug/，避免下次导出把上次的产物扫进去。
-    let exports_root = data_dir.join("debug_exports");
-    let out_dir = exports_root.join(&dir_name);
-    std::fs::create_dir_all(&out_dir)
-        .map_err(|e| format!("创建导出目录失败 [{}]: {}", out_dir.display(), e))?;
-
+    let exports_root = data_dir.join(DEBUG_EXPORTS_DIR);
     let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
 
-    // ─── 1. 收集常规文件（log / config / 子目录下的 log/json） ───
+    // ─── 1. 收集常规文件（log / dmp / config / 子目录下的 log/json/dmp） ───
     let mut regular_entries: Vec<ExportEntry> = Vec::new();
 
-    let entries = std::fs::read_dir(&debug_dir).map_err(|e| format!("读取日志目录失败: {}", e))?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
+    if debug_dir.exists() {
+        let entries =
+            std::fs::read_dir(&debug_dir).map_err(|e| format!("读取日志目录失败: {}", e))?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !entry.file_type().is_ok_and(|file_type| file_type.is_file()) {
+                continue;
+            }
+            if !has_extension(&path, &["log", "dmp"]) && !is_gzip_log(&path) {
+                continue;
+            }
+            let Some(archive_name) = path.file_name().map(|n| n.to_string_lossy().to_string())
+            else {
+                continue;
+            };
+            regular_entries.push(ExportEntry {
+                source_path: path,
+                archive_name,
+            });
         }
-        if path.extension().map(|e| e != "log").unwrap_or(true) {
-            continue;
-        }
-        let Some(archive_name) = path.file_name().map(|n| n.to_string_lossy().to_string()) else {
-            continue;
-        };
-        regular_entries.push(ExportEntry {
-            source_path: path,
-            archive_name,
-        });
+        regular_entries.sort_by(|a, b| a.archive_name.cmp(&b.archive_name));
     }
-    regular_entries.sort_by(|a, b| a.archive_name.cmp(&b.archive_name));
 
     let config_dir = data_dir.join("config");
     regular_entries.extend(collect_files_recursively(&config_dir, "config")?);
-    regular_entries.extend(collect_debug_subdir_files(&debug_dir, &["log", "json"])?);
+    if debug_dir.exists() {
+        regular_entries.extend(collect_debug_subdir_files(
+            &debug_dir,
+            &["log", "json", "dmp"],
+        )?);
+    }
 
-    // ─── 2. 收集图片（on_error + vision，按 mtime 新→旧） ───
-    let on_error_images = collect_debug_images(&debug_dir.join("on_error"), "on_error");
-    let vision_images = collect_debug_images(&debug_dir.join("vision"), "vision");
+    // ─── 2. 收集图片（on_error + vision + screencap，各组按 mtime 新→旧） ───
+    let on_error_images = collect_debug_images(&debug_dir.join("on_error"), "on_error", false);
+    let vision_images = collect_debug_images(&debug_dir.join("vision"), "vision", false);
+    let screencap_images = collect_debug_images(&debug_dir.join("screencap"), "screencap", true);
 
-    // ─── 3. 合并入卷条目：先 regular，再 on_error，再 vision ───
-    // 图片按 mtime 新→旧排在尾部，保证最近的崩溃图一定落在 part01.zip。
+    // ─── 3. 合并入卷条目：先 regular，再 on_error，再 vision，最后 screencap ───
+    // 保持既有日志、崩溃图和绘制图的优先级；截图也进入同一分卷流程。
     let mut all_entries: Vec<ExportEntry> = Vec::new();
     all_entries.extend(regular_entries);
     all_entries.extend(on_error_images);
     all_entries.extend(vision_images);
+    all_entries.extend(screencap_images);
+    // A configured trace root can also live under debug/ or config/. Use only
+    // the trace collector for those sessions, including their attachment allowlist.
+    if let (Ok(data_root), Ok(trace_root)) = (data_dir.canonicalize(), trace_dir.canonicalize()) {
+        if let Ok(relative_root) = trace_root.strip_prefix(data_root) {
+            let overlapping_root = data_dir.join(relative_root);
+            all_entries.retain(|entry| {
+                !entry
+                    .source_path
+                    .strip_prefix(&overlapping_root)
+                    .ok()
+                    .and_then(|relative| relative.iter().next())
+                    .is_some_and(|session| session.to_string_lossy().starts_with("session-"))
+            });
+        }
+    }
+    let trace_names: std::collections::HashSet<_> = trace_files
+        .iter()
+        .map(|entry| &entry.archive_name)
+        .collect();
+    all_entries.retain(|entry| !trace_names.contains(&entry.archive_name));
+    all_entries.extend(trace_files);
 
     let total_entries = all_entries.len();
     if total_entries == 0 {
         return Err("没有可导出的日志文件".to_string());
     }
+
+    prepare_gzip_logs(&mut all_entries, staging_dir.path())?;
+
+    std::fs::create_dir_all(&exports_root).map_err(|e| e.to_string())?;
+    // A pending directory has no timestamp suffix, so retention skips it.
+    let export_dir = tempfile::Builder::new()
+        .prefix(".mxu-export-")
+        .tempdir_in(&exports_root)
+        .map_err(|e| format!("创建导出目录失败 [{}]: {e}", exports_root.display()))?;
+    let out_dir = export_dir.path();
 
     // ─── 4. 分卷打包 ───
     // 卷数硬上界 = 总条目数（每文件独占一卷的退化情形）；据此选零填充宽度。
@@ -669,6 +917,8 @@ fn export_logs_blocking(
                 wrote_any = true;
                 volume_file_count += 1;
                 total_files_written += 1;
+            } else if entry.source_path.starts_with(staging_dir.path()) {
+                return Err(format!("写入日志分卷失败: {}", entry.archive_name));
             }
         }
 
@@ -698,12 +948,19 @@ fn export_logs_blocking(
     );
 
     // 只保留最近 MAX_EXPORTS_TO_KEEP 次导出。清理失败仅 warn，不影响本次结果。
-    prune_old_exports(&exports_root, &out_dir);
+    let reveal_target = first_volume_path.expect("至少应有一个分卷写入成功");
+    let volume_name = reveal_target.file_name().expect("分卷文件名");
+    // Publish the entire set at once. The exclusively allocated random name
+    // distinguishes concurrent requests; retain the timestamp for pruning.
+    let pending_name = out_dir.file_name().unwrap().to_string_lossy();
+    let unique = pending_name.trim_start_matches(".mxu-export-");
+    let final_dir = exports_root.join(format!("{project}-{unique}-{date_str}"));
+    std::fs::rename(out_dir, &final_dir).map_err(|e| format!("发布日志分卷失败: {e}"))?;
+    prune_old_exports(&exports_root, &final_dir);
 
     // 返回 part01.zip 路径，让前端 revealItemInDir 选中第一个分卷.
     // total_entries == 0 已早返，所以循环至少跑过一次。
-    let reveal_target = first_volume_path.expect("至少应有一个分卷写入成功");
-    Ok(reveal_target.to_string_lossy().to_string())
+    Ok(final_dir.join(volume_name).to_string_lossy().to_string())
 }
 
 /// 扫描 `exports_root` 下子目录，按目录名里的时间戳新→旧排序，
@@ -770,4 +1027,710 @@ fn parse_export_timestamp(dir_name: &str) -> Option<String> {
     }
     // 形状校验通过 ⇒ 全是 ASCII，from_utf8 必然成功
     Some(std::str::from_utf8(tail).ok()?.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Cursor, Read};
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "mxu-screencap-export-test-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        fn write(&self, relative: &str, contents: &[u8]) -> PathBuf {
+            let path = self.0.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, contents).unwrap();
+            path
+        }
+
+        fn export(&self) -> PathBuf {
+            PathBuf::from(
+                export_logs_from_dir(
+                    &self.0,
+                    &self.0.join("maa-traces"),
+                    Some("test".into()),
+                    Some("1.0".into()),
+                )
+                .unwrap(),
+            )
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn read_export(path: &Path) -> Vec<(String, Vec<u8>)> {
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+        (0..archive.len())
+            .map(|index| {
+                let mut entry = archive.by_index(index).unwrap();
+                assert!(entry.enclosed_name().is_some());
+                assert!(!entry.name().contains('\\'));
+                let mut bytes = Vec::new();
+                entry.read_to_end(&mut bytes).unwrap();
+                (entry.name().to_string(), bytes)
+            })
+            .collect()
+    }
+
+    fn set_modified(path: &Path, seconds: u64) {
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
+            .unwrap();
+    }
+
+    fn gzip(contents: &[u8]) -> Vec<u8> {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(contents).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    #[test]
+    fn exports_optional_trace_sessions_with_logs_and_redacts_text() {
+        let root = TestDir::new();
+        let secret = "unique-trace-export-secret";
+        super::super::log_secrets::register(&[secret.to_string()]);
+        let trace = "debug/maa-traces/session-one";
+        let events = format!(r#"{{"password":"{secret}"}}"#);
+        let gzip_bytes = gzip(b"backup");
+        root.write("debug/maafw.bak.previous.log.gz", &gzip_bytes);
+        root.write(&format!("{trace}/events.jsonl"), events.as_bytes());
+        root.write(&format!("{trace}/manifest.json"), b"{}");
+        root.write(&format!("{trace}/configs/abc.json"), events.as_bytes());
+        root.write(&format!("{trace}/artifacts/artifact-1-0.png"), &[0, 255]);
+        root.write(&format!("{trace}/artifacts/artifact-1-1.bin"), &[254]);
+        root.write(&format!("{trace}/unrelated.json"), b"private");
+        root.write(&format!("{trace}/events.jsonl.tmp"), b"in progress");
+        root.write("debug/maa-traces/session-two/events.jsonl", b"{}");
+        root.write("debug/maa-traces/elsewhere/ignored.jsonl", b"private");
+        let zip =
+            export_logs_from_dir(&root.0, &root.0.join("debug/maa-traces"), None, None).unwrap();
+        let entries = read_export(Path::new(&zip));
+        assert_eq!(entries[0].0, "maafw.bak.previous.log.gz");
+        let expected = vec![
+            (
+                "maa-traces/session-one/artifacts/artifact-1-0.png".into(),
+                vec![0, 255],
+            ),
+            (
+                "maa-traces/session-one/artifacts/artifact-1-1.bin".into(),
+                vec![254],
+            ),
+            (
+                "maa-traces/session-one/configs/abc.json".into(),
+                br#"{"password":"******"}"#.to_vec(),
+            ),
+            (
+                "maa-traces/session-one/events.jsonl".into(),
+                br#"{"password":"******"}"#.to_vec(),
+            ),
+            (
+                "maa-traces/session-one/manifest.json".into(),
+                b"{}".to_vec(),
+            ),
+            ("maa-traces/session-two/events.jsonl".into(), b"{}".to_vec()),
+        ];
+        assert_eq!(&entries[1..], expected);
+        assert_eq!(
+            std::fs::read_to_string(root.0.join(trace).join("events.jsonl")).unwrap(),
+            events
+        );
+    }
+
+    #[test]
+    fn configured_trace_wins_archive_name_collisions() {
+        let root = TestDir::new();
+        root.write("debug/maa-traces/session-one/manifest.json", b"old");
+        root.write("maa-traces/session-one/manifest.json", b"current");
+        assert_eq!(
+            read_export(&root.export()),
+            vec![(
+                "maa-traces/session-one/manifest.json".into(),
+                b"current".to_vec()
+            )]
+        );
+    }
+
+    #[test]
+    fn concurrent_exports_get_independent_volume_sets() {
+        let root = TestDir::new();
+        root.write("debug/maafw.log", b"log");
+        std::thread::scope(|scope| {
+            let one = scope.spawn(|| root.export());
+            let two = root.export();
+            let one = one.join().unwrap();
+            assert_ne!(one.parent(), two.parent());
+            assert_eq!(read_export(&one), read_export(&two));
+        });
+    }
+
+    #[test]
+    fn invalid_trace_root_fails_even_with_readable_logs() {
+        let root = TestDir::new();
+        root.write("debug/maafw.log", b"log");
+        let invalid = root.write("maa-traces", b"not a directory");
+        assert!(export_logs_from_dir(&root.0, &invalid, None, None)
+            .unwrap_err()
+            .contains("MaaTrace"));
+    }
+
+    #[test]
+    fn exports_trace_without_a_debug_directory() {
+        let root = TestDir::new();
+        root.write("maa-traces/session-only/events.jsonl", b"{}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let unrelated = root.write("private.json", b"private");
+            symlink(
+                unrelated,
+                root.0.join("maa-traces/session-only/manifest.json"),
+            )
+            .unwrap();
+            symlink(&root.0, root.0.join("maa-traces/session-only/configs")).unwrap();
+            symlink(&root.0, root.0.join("maa-traces/session-linked")).unwrap();
+        }
+        assert_eq!(
+            read_export(&root.export()),
+            vec![(
+                "maa-traces/session-only/events.jsonl".into(),
+                b"{}".to_vec()
+            )]
+        );
+    }
+
+    #[test]
+    fn exports_gzip_logs_with_redaction_and_preserves_sources() {
+        let root = TestDir::new();
+        let secret = "unique-gzip-export-secret".to_string();
+        super::super::log_secrets::register(&[secret.clone()]);
+        let mut compressed = gzip(format!("password={secret}\r\n").as_bytes());
+        // Read all gzip members, including a final line without a newline.
+        compressed.extend(gzip(format!("token={secret}").as_bytes()));
+        let source = root.write("debug/maafw.bak.2026-11-15.log.gz", &compressed);
+        root.write("debug/agent/debug/maafw.bak.2026-11-14.log.gz", &compressed);
+        root.write("debug/maafw.log", b"active log\n");
+        root.write("debug/maafw.bak.pending.log.gz.123.tmp", b"in progress");
+        root.write("debug/unrelated.gz", b"not a log");
+
+        let entries = read_export(&root.export());
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].0, "maafw.bak.2026-11-15.log.gz");
+        assert_eq!(entries[1], ("maafw.log".into(), b"active log\n".to_vec()));
+        assert_eq!(entries[2].0, "agent/debug/maafw.bak.2026-11-14.log.gz");
+        for index in [0, 2] {
+            let mut decoded = String::new();
+            flate2::read::MultiGzDecoder::new(entries[index].1.as_slice())
+                .read_to_string(&mut decoded)
+                .unwrap();
+            assert_eq!(decoded, "password=******\r\ntoken=******");
+        }
+        assert_eq!(std::fs::read(source).unwrap(), compressed);
+    }
+
+    #[test]
+    fn gzip_only_logs_can_be_exported_and_corrupt_archives_fail_closed() {
+        let root = TestDir::new();
+        let compressed = gzip(b"historical log\n");
+        let source = root.write("debug/maafw.bak.previous.log.gz", &compressed);
+        let entries = read_export(&root.export());
+        assert_eq!(entries.len(), 1);
+        let mut decoded = Vec::new();
+        flate2::read::MultiGzDecoder::new(entries[0].1.as_slice())
+            .read_to_end(&mut decoded)
+            .unwrap();
+        assert_eq!(decoded, b"historical log\n");
+
+        for broken in [
+            b"not gzip".to_vec(),
+            compressed[..compressed.len() - 1].to_vec(),
+            {
+                let mut bad_crc = compressed.clone();
+                let footer = bad_crc.len() - 8;
+                bad_crc[footer] ^= 0xff;
+                bad_crc
+            },
+        ] {
+            std::fs::write(&source, broken).unwrap();
+            let error = export_logs_from_dir(
+                &root.0,
+                &root.0.join("maa-traces"),
+                Some("broken".into()),
+                None,
+            )
+            .unwrap_err();
+            assert!(error.contains("maafw.bak.previous.log.gz"), "{error}");
+        }
+    }
+
+    #[test]
+    fn clearing_logs_removes_gzip_backups_but_preserves_active_and_unrelated_files() {
+        let root = TestDir::new();
+        let removed = [
+            "debug/maafw.bak.previous.log.gz",
+            "debug/agent/debug/maafw.bak.previous.log.gz",
+            "debug/maafw.log",
+        ];
+        let retained = [
+            "debug/mxu-tauri.log",
+            "debug/current.log",
+            "debug/maafw.bak.pending.log.gz.123.tmp",
+            "debug/other.gz",
+        ];
+        for path in removed.iter().chain(retained.iter()) {
+            root.write(path, b"contents");
+        }
+        assert_eq!(
+            clear_log_dirs(
+                &root.0.join(DEBUG_DIR),
+                &root.0.join(DEBUG_EXPORTS_DIR),
+                Some("current.log"),
+            ),
+            3
+        );
+        for path in removed {
+            assert!(!root.0.join(path).exists(), "{path}");
+        }
+        for path in retained {
+            assert!(root.0.join(path).exists(), "{path}");
+        }
+    }
+
+    /// 使用确定性伪随机数据模拟无法再次压缩的图片，无需外部资源或随机数依赖。
+    fn write_incompressible_image(path: &Path, size: u64) {
+        let mut writer = BufWriter::new(std::fs::File::create(path).unwrap());
+        let mut state = 0x1234_5678_9abc_def0_u64;
+        let mut remaining = size;
+        let mut buffer = [0_u8; 64 * 1024];
+        while remaining > 0 {
+            for chunk in buffer.chunks_exact_mut(8) {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                chunk.copy_from_slice(&state.to_le_bytes());
+            }
+            let len = remaining.min(buffer.len() as u64) as usize;
+            writer.write_all(&buffer[..len]).unwrap();
+            remaining -= len as u64;
+        }
+        writer.flush().unwrap();
+    }
+
+    #[test]
+    fn missing_screencap_directory_does_not_prevent_log_export() {
+        let root = TestDir::new();
+        assert_eq!(
+            export_logs_from_dir(&root.0, &root.0.join("maa-traces"), None, None).unwrap_err(),
+            "日志目录不存在"
+        );
+        root.write("debug/maafw.log", b"log contents");
+        assert!(
+            collect_debug_images(&root.0.join("debug/screencap"), "screencap", true).is_empty()
+        );
+        assert_eq!(
+            read_export(&root.export()),
+            vec![("maafw.log".into(), b"log contents".to_vec())]
+        );
+        // 同名普通文件也不是截图目录。
+        root.write("debug/screencap", b"not a directory");
+        assert!(
+            collect_debug_images(&root.0.join("debug/screencap"), "screencap", true).is_empty()
+        );
+    }
+
+    #[test]
+    fn screenshot_only_export_preserves_nested_paths_types_and_newest_first_order() {
+        let root = TestDir::new();
+        let oldest = root.write("debug/screencap/old.png", &[0, 255, 1]);
+        let middle = root.write("debug/screencap/task/middle.JpG", &[2, 254, 3]);
+        let newest = root.write("debug/screencap/task/子目录/new.PNG", &[4, 253, 5]);
+        let jpeg = root.write("debug/screencap/other.jpeg", &[6, 252, 7]);
+        set_modified(&oldest, 1);
+        set_modified(&middle, 2);
+        set_modified(&newest, 4);
+        set_modified(&jpeg, 3);
+        root.write("debug/screencap/private.txt", b"not an image");
+        root.write(
+            "debug/screencap/fake.png/readme.txt",
+            b"directory, not an image",
+        );
+        root.write("debug/private.png", b"outside the image allowlist");
+        root.write("debug/other/private.png", b"outside the image allowlist");
+        root.write("debug_exports/previous.zip", b"previous export");
+
+        let first_volume = root.export();
+        assert_eq!(
+            first_volume.parent().unwrap().parent().unwrap(),
+            root.0.join(DEBUG_EXPORTS_DIR)
+        );
+        assert_eq!(
+            read_export(&first_volume),
+            vec![
+                ("screencap/task/子目录/new.PNG".into(), vec![4, 253, 5]),
+                ("screencap/other.jpeg".into(), vec![6, 252, 7]),
+                ("screencap/task/middle.JpG".into(), vec![2, 254, 3]),
+                ("screencap/old.png".into(), vec![0, 255, 1]),
+            ]
+        );
+    }
+
+    #[test]
+    fn screenshots_follow_existing_logs_and_images_without_bypassing_redaction() {
+        let root = TestDir::new();
+        let secret = "unique-screencap-export-secret".to_string();
+        super::super::log_secrets::register(&[secret.clone()]);
+        root.write(
+            "debug/maafw.log",
+            format!("password={secret}\r\n").as_bytes(),
+        );
+        root.write(
+            "config/settings.json",
+            format!("{{\"token\":\"{secret}\"}}").as_bytes(),
+        );
+        root.write(
+            "debug/screencap/task/details.json",
+            format!("\"{secret}\"").as_bytes(),
+        );
+        root.write("debug/on_error/error.png", b"error image");
+        root.write("debug/vision/draw.jpg", b"draw image");
+        root.write("debug/screencap/capture.png", b"screenshot");
+
+        assert_eq!(
+            read_export(&root.export()),
+            vec![
+                ("maafw.log".into(), b"password=******\r\n".to_vec()),
+                (
+                    "config/settings.json".into(),
+                    b"{\"token\":\"******\"}".to_vec()
+                ),
+                ("screencap/task/details.json".into(), b"\"******\"".to_vec()),
+                ("on_error/error.png".into(), b"error image".to_vec()),
+                ("vision/draw.jpg".into(), b"draw image".to_vec()),
+                ("screencap/capture.png".into(), b"screenshot".to_vec()),
+            ]
+        );
+    }
+
+    #[test]
+    fn screenshots_are_not_truncated_and_keep_existing_volume_numbering() {
+        let root = TestDir::new();
+        for index in 0..101 {
+            root.write(&format!("debug/screencap/{index:03}.png"), b"image");
+        }
+        let first_volume = root.export();
+        assert!(first_volume
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .ends_with("-part001.zip"));
+        let entries = read_export(&first_volume);
+        assert_eq!(entries.len(), 101);
+        assert!(entries.iter().all(|(_, bytes)| bytes == b"image"));
+    }
+
+    #[test]
+    fn screenshots_share_existing_volume_size_budget() {
+        let root = TestDir::new();
+        let first = root.write("debug/screencap/new.png", b"");
+        let second = root.write("debug/screencap/old.png", b"");
+        write_incompressible_image(&first, 13_000_000);
+        write_incompressible_image(&second, 13_000_000);
+        set_modified(&first, 2);
+        set_modified(&second, 1);
+        root.write("debug/maafw.log", b"log");
+
+        let first_volume = root.export();
+        let mut volumes: Vec<_> = std::fs::read_dir(first_volume.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        volumes.sort();
+        assert_eq!(volumes.len(), 2);
+        assert_eq!(volumes[0], first_volume);
+        for (index, volume) in volumes.iter().enumerate() {
+            assert!(volume.metadata().unwrap().len() <= MAX_VOLUME_BYTES);
+            assert!(volume
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .ends_with(&format!("-part{:02}.zip", index + 1)));
+            let mut entries = read_export(volume);
+            if index == 0 {
+                assert_eq!(entries.remove(0), ("maafw.log".into(), b"log".to_vec()));
+            }
+            let source = if index == 0 { &first } else { &second };
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].1, std::fs::read(source).unwrap());
+        }
+    }
+
+    #[test]
+    fn single_oversized_screenshot_keeps_existing_dedicated_volume_behavior() {
+        let root = TestDir::new();
+        let large = root.write("debug/screencap/large.png", b"");
+        write_incompressible_image(&large, MAX_VOLUME_BYTES + 100_000);
+        let small = root.write("debug/screencap/small.jpg", b"small image");
+        set_modified(&large, 2);
+        set_modified(&small, 1);
+
+        let first_volume = root.export();
+        let first_entries = read_export(&first_volume);
+        assert_eq!(first_entries.len(), 1);
+        assert_eq!(first_entries[0].0, "screencap/large.png");
+        assert_eq!(first_entries[0].1, std::fs::read(&large).unwrap());
+        // 现有规则不截断单个超大文件，单独一卷可超过常规卷预算。
+        assert!(first_volume.metadata().unwrap().len() > MAX_VOLUME_BYTES);
+        let volumes: Vec<_> = std::fs::read_dir(first_volume.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(volumes.len(), 2);
+        let second_volume = volumes.iter().find(|path| **path != first_volume).unwrap();
+        assert_eq!(
+            read_export(second_volume),
+            vec![("screencap/small.jpg".into(), b"small image".to_vec())]
+        );
+    }
+
+    #[test]
+    fn screenshot_export_preserves_retention_and_log_cleanup_scope() {
+        let root = TestDir::new();
+        root.write("debug/screencap/capture.png", b"keep screenshot");
+        root.write(
+            "debug/screencap/nested/capture.jpg",
+            b"keep nested screenshot",
+        );
+        root.write("debug/maafw.log", b"remove log");
+        root.write("debug/on_error/error.png", b"remove error image");
+        root.write("debug/vision/draw.png", b"remove draw image");
+        for index in 1..=12 {
+            root.write(
+                &format!("debug_exports/old-logs-202001{index:02}-000000/old.zip"),
+                b"old export",
+            );
+        }
+        root.write(
+            "debug_exports/unrelated/keep.txt",
+            b"unrecognized directory",
+        );
+        let current_export = root.export();
+        let exports_dir = root.0.join(DEBUG_EXPORTS_DIR);
+        let recognized_count = std::fs::read_dir(&exports_dir)
+            .unwrap()
+            .flatten()
+            .filter(|entry| parse_export_timestamp(&entry.file_name().to_string_lossy()).is_some())
+            .count();
+        assert_eq!(recognized_count, MAX_EXPORTS_TO_KEEP);
+        assert!(current_export.exists());
+        assert!(!exports_dir.join("old-logs-20200103-000000").exists());
+        assert!(exports_dir.join("old-logs-20200104-000000").exists());
+        assert!(exports_dir.join("unrelated/keep.txt").exists());
+
+        clear_log_dirs(&root.0.join(DEBUG_DIR), &exports_dir, None);
+        assert_eq!(
+            std::fs::read(root.0.join("debug/screencap/capture.png")).unwrap(),
+            b"keep screenshot"
+        );
+        assert!(root.0.join("debug/screencap/nested/capture.jpg").exists());
+        assert!(!root.0.join("debug/maafw.log").exists());
+        assert!(!root.0.join("debug/on_error/error.png").exists());
+        assert!(!root.0.join("debug/vision/draw.png").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn screenshot_export_skips_links_and_special_files_and_encodes_unsafe_names() {
+        use std::os::unix::fs::symlink;
+        use std::os::unix::net::UnixListener;
+
+        let root = TestDir::new();
+        let outside = TestDir::new();
+        outside.write("secret.png", b"private image");
+        outside.write("secret.json", b"private settings");
+        root.write("debug/screencap/ok.png", b"ok");
+        let screencap = root.0.join("debug/screencap");
+        symlink(outside.0.join("secret.png"), screencap.join("linked.png")).unwrap();
+        symlink(&outside.0, screencap.join("linked-dir")).unwrap();
+        symlink(&screencap, screencap.join("loop")).unwrap();
+        symlink(outside.0.join("missing.png"), screencap.join("broken.png")).unwrap();
+        symlink(&outside.0, root.0.join("config")).unwrap();
+        symlink(
+            outside.0.join("secret.json"),
+            root.0.join("debug/linked.log"),
+        )
+        .unwrap();
+        root.write("debug/screencap/..\\..\\escape.png", b"unsafe archive path");
+        let _socket = UnixListener::bind(screencap.join("socket.png")).unwrap();
+
+        assert_eq!(
+            read_export(&root.export())
+                .into_iter()
+                .collect::<std::collections::BTreeMap<_, _>>(),
+            std::collections::BTreeMap::from([
+                ("screencap/ok.png".into(), b"ok".to_vec()),
+                (
+                    "screencap/..%5C..%5Cescape.png".into(),
+                    b"unsafe archive path".to_vec(),
+                ),
+            ])
+        );
+        let linked_root = root.0.join("debug/linked-root");
+        symlink(&outside.0, &linked_root).unwrap();
+        assert!(collect_debug_images(&linked_root, "screencap", true).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn screenshot_archive_names_preserve_distinct_native_paths_without_collisions() {
+        use std::collections::BTreeMap;
+        use std::os::unix::ffi::OsStringExt;
+
+        let root = TestDir::new();
+        root.write("debug/screencap/a\\b.png", b"literal backslash");
+        root.write("debug/screencap/a/b.png", b"nested image");
+        root.write("debug/screencap/a%5Cb.png", b"literal percent");
+        root.write("debug/screencap/C:frame.png", b"literal colon");
+        let invalid_name = std::ffi::OsString::from_vec(b"bad\xff.png".to_vec());
+        std::fs::write(
+            root.0.join("debug/screencap").join(invalid_name),
+            b"non-UTF-8",
+        )
+        .unwrap();
+
+        let entries = read_export(&root.export());
+        assert_eq!(entries.len(), 5);
+        assert_eq!(
+            entries.into_iter().collect::<BTreeMap<_, _>>(),
+            BTreeMap::from([
+                ("screencap/a%5Cb.png".into(), b"literal backslash".to_vec()),
+                ("screencap/a/b.png".into(), b"nested image".to_vec()),
+                ("screencap/a%255Cb.png".into(), b"literal percent".to_vec()),
+                ("screencap/C%3Aframe.png".into(), b"literal colon".to_vec()),
+                ("screencap/bad%FF.png".into(), b"non-UTF-8".to_vec()),
+            ])
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_screenshot_subdirectory_reports_existing_export_error() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = TestDir::new();
+        root.write("debug/maafw.log", b"log");
+        root.write("debug/screencap/visible.png", b"visible image");
+        root.write("debug/screencap/blocked/hidden.png", b"blocked image");
+        let blocked = root.0.join("debug/screencap/blocked");
+        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let denied = std::fs::read_dir(&blocked).is_err();
+        let result = export_logs_from_dir(&root.0, &root.0.join("maa-traces"), None, None);
+        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o700)).unwrap();
+        if denied {
+            // 常规 log/json/dmp 收集先遍历所有调试子目录，这是已有的错误边界。
+            assert!(result.unwrap_err().contains("读取目录失败"));
+        } else {
+            assert!(result.is_ok());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_or_removed_screenshots_do_not_prevent_other_entries() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = TestDir::new();
+        let unreadable = root.write("debug/screencap/unreadable.png", b"unreadable");
+        std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        if std::fs::File::open(&unreadable).is_err() {
+            assert!(!add_file_to_zip(
+                &mut zip,
+                &unreadable,
+                "screencap/unreadable.png",
+                Default::default()
+            ));
+            root.write("debug/screencap/ok.png", b"ok");
+            assert_eq!(
+                read_export(&root.export()),
+                vec![("screencap/ok.png".into(), b"ok".to_vec())]
+            );
+        }
+        let removed = root.write("debug/screencap/removed.png", b"removed");
+        let entries = collect_debug_images(&root.0.join("debug/screencap"), "screencap", true);
+        let entry = entries
+            .iter()
+            .find(|entry| entry.source_path == removed)
+            .unwrap();
+        std::fs::remove_file(&removed).unwrap();
+        assert!(!add_file_to_zip(
+            &mut zip,
+            &entry.source_path,
+            &entry.archive_name,
+            Default::default()
+        ));
+        zip.finish().unwrap();
+    }
+
+    #[test]
+    fn exported_text_is_redacted_without_changing_line_endings_or_binary_files() {
+        let secret = "unique-export-test-token".to_string();
+        super::super::log_secrets::register(&[secret.clone()]);
+        let root = std::env::temp_dir().join(format!(
+            "mxu-export-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let log_path = root.join("maafw.log");
+        let binary_path = root.join("evidence.bin");
+        std::fs::write(&log_path, format!("first\r\npassword={secret}")).unwrap();
+        let binary = vec![0, 255, 1, 2, 3];
+        std::fs::write(&binary_path, &binary).unwrap();
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let text_added = add_file_to_zip(&mut zip, &log_path, "maafw.log", Default::default());
+        let binary_added =
+            add_file_to_zip(&mut zip, &binary_path, "evidence.bin", Default::default());
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(text_added && binary_added);
+        let mut archive = zip::ZipArchive::new(zip.finish().unwrap()).unwrap();
+        let mut text = String::new();
+        archive
+            .by_name("maafw.log")
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        assert_eq!(text, "first\r\npassword=******");
+        let mut bytes = Vec::new();
+        archive
+            .by_name("evidence.bin")
+            .unwrap()
+            .read_to_end(&mut bytes)
+            .unwrap();
+        assert_eq!(bytes, binary);
+    }
 }

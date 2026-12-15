@@ -1,0 +1,841 @@
+import React from 'react';
+import { flushSync } from 'react-dom';
+import { createRoot } from 'react-dom/client';
+import { DashboardView } from '@/components/DashboardView';
+import { ConnectionPanel } from '@/components/ConnectionPanel';
+import { ScreenshotPanel } from '@/components/ScreenshotPanel';
+import { ActionItem } from '@/components/ActionItem';
+import { TaskItem } from '@/components/TaskItem';
+import { Toolbar } from '@/components/Toolbar';
+import { useAppStore } from '@/stores/appStore';
+import { maaService } from '@/services/maaService';
+import { taskStartService } from '@/services/taskStartService';
+import i18n from '@/i18n';
+
+const id = 'dashboard-fixture';
+const root = createRoot(document.getElementById('root'));
+const render = (element) => flushSync(() => root.render(element));
+const results = [];
+const check = (name, actual) => results.push({ name, passed: Boolean(actual) });
+const settle = (ms = 40) => new Promise((resolve) => setTimeout(resolve, ms));
+async function waitFor(predicate) {
+  for (let i = 0; i < 50 && !predicate(); i++) await settle(20);
+}
+const button = (key) =>
+  [...document.querySelectorAll('button')].find((el) => el.title === i18n.t(key));
+// Maps each unrevoked object URL to the label of the fixture frame it shows.
+const liveUrls = new Map();
+const createObjectURL = URL.createObjectURL.bind(URL);
+const revokeObjectURL = URL.revokeObjectURL.bind(URL);
+URL.createObjectURL = (blob) => {
+  const url = createObjectURL(blob);
+  liveUrls.set(url, blob.label);
+  return url;
+};
+URL.revokeObjectURL = (url) => {
+  liveUrls.delete(url);
+  revokeObjectURL(url);
+};
+const screenshot = () =>
+  liveUrls.get(document.querySelector('img[alt="Screenshot"]')?.getAttribute('src'));
+const pixel = 'data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=';
+const pixelBytes = Uint8Array.from(atob(pixel.split(',')[1]), (c) => c.charCodeAt(0));
+const frame = (label) => Object.assign(new Blob([pixelBytes], { type: 'image/gif' }), { label });
+function deferred() {
+  let resolve;
+  const promise = new Promise((done) => {
+    resolve = done;
+  });
+  return { resolve, promise };
+}
+
+async function probe() {
+  // The fixture blocks all network access, even if a new code path misses a mock.
+  window.fetch = async () => {
+    throw Error('Unexpected network access in screenshot fixture');
+  };
+  let oldFrame = deferred();
+  let lateSubscribe = deferred();
+  const leases = new Map();
+  let delaySubscription = false;
+  let subscriptions = 0,
+    removals = 0,
+    reads = 0;
+  let holdFrame = false,
+    currentFrame = pixel,
+    failReads = 0;
+  Object.assign(maaService, {
+    screenshotSubscribe: async (_instance, subscriber) => {
+      subscriptions++;
+      if (delaySubscription) {
+        delaySubscription = false;
+        await lateSubscribe.promise;
+      }
+      leases.set(subscriber, Date.now());
+    },
+    screenshotUnsubscribe: async (_instance, subscriber) => {
+      removals++;
+      leases.delete(subscriber);
+    },
+    getCachedImage: async () => {
+      reads++;
+      if (failReads > 0) {
+        failReads--;
+        throw Error('fixture read failure');
+      }
+      return holdFrame ? oldFrame.promise.then(frame) : frame(currentFrame);
+    },
+    isRunning: async () => false,
+    onCallback: async () => () => {},
+  });
+  useAppStore.setState({
+    activeInstanceId: id,
+    projectInterface: {
+      name: 'Fixture',
+      controller: [{ name: 'adb', type: 'Adb' }],
+      resource: [{ name: 'r' }],
+      task: [{ name: 'task', entry: 'entry' }],
+    },
+    instances: [
+      {
+        id,
+        name: 'Fixture',
+        isRunning: true,
+        selectedTasks: [{ id: 'task-1', enabled: true, taskName: 'task', optionValues: {} }],
+      },
+    ],
+    instanceConnectionStatus: { [id]: 'Connected' },
+    instanceResourceLoaded: { [id]: true },
+    instanceTaskStatus: { [id]: 'Running' },
+    screenshotFrameRate: '5',
+  });
+  render(<DashboardView />);
+  await waitFor(() => button('taskList.stopTasks') && screenshot() === pixel);
+  check(
+    'connected card shows Stop and a live frame',
+    button('taskList.stopTasks') && screenshot() === pixel,
+  );
+  const readsBeforeStreaming = reads;
+  currentFrame = pixel + '#streamed';
+  await settle(1000);
+  check(
+    'replaced Dashboard frames revoke their object URLs',
+    reads > readsBeforeStreaming + 2 && liveUrls.size === 1 && screenshot() === currentFrame,
+  );
+  const anchorClick = HTMLAnchorElement.prototype.click;
+  let savedUrl = null;
+  let savedFrame = null;
+  HTMLAnchorElement.prototype.click = function () {
+    savedUrl = this.href;
+    savedFrame = liveUrls.get(this.href);
+  };
+  const rightClickedFrame = screenshot();
+  document
+    .querySelector('img[alt="Screenshot"]')
+    .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+  currentFrame = pixel + '#after-menu';
+  await settle(1000);
+  [...document.querySelectorAll('button')]
+    .find((el) => el.textContent.includes(i18n.t('contextMenu.saveScreenshot')))
+    ?.click();
+  HTMLAnchorElement.prototype.click = anchorClick;
+  await settle(1100);
+  check(
+    'saving after newer frames arrive saves the right-clicked frame and later revokes its URL',
+    savedFrame === rightClickedFrame &&
+      screenshot() === currentFrame &&
+      savedUrl &&
+      !liveUrls.has(savedUrl),
+  );
+  // Hold a frame in flight from this connection until its replacement has painted.
+  holdFrame = true;
+  const previousReads = reads;
+  for (let i = 0; i < 12 && reads === previousReads; i++) await settle();
+  check('old capture is in flight before disconnect', reads > previousReads);
+  const removedBeforeDisconnect = removals;
+  const subscribedBeforeDisconnect = subscriptions;
+  useAppStore.getState().setInstanceConnectionStatus(id, 'Disconnected');
+  await settle();
+  check('disconnected active run still has a Stop control', button('taskList.stopTasks'));
+  check(
+    'disconnect releases subscription and clears frame',
+    removals === removedBeforeDisconnect + 1 && !screenshot(),
+  );
+  check('a cleared frame revokes its object URL', liveUrls.size === 0);
+  useAppStore.getState().updateInstance(id, { isRunning: false });
+  await settle();
+  check('disconnected idle card cannot start tasks', !button('taskList.startTasks'));
+  useAppStore.getState().setInstanceResourceLoaded(id, false);
+  holdFrame = false;
+  currentFrame = pixel + '#new';
+  useAppStore.getState().setInstanceConnectionStatus(id, 'Connected');
+  await settle();
+  check('connection waits for resource before enabling Start', !button('taskList.startTasks'));
+  check(
+    'new connection subscribes and paints independently',
+    subscriptions === subscribedBeforeDisconnect + 1 && screenshot() === currentFrame,
+  );
+  const staleDashboardFrame = oldFrame;
+  oldFrame = deferred();
+  holdFrame = true;
+  staleDashboardFrame.resolve(pixel + '#stale');
+  await settle();
+  check('old frame cannot replace the new connection frame', screenshot() === currentFrame);
+  holdFrame = false;
+  oldFrame.resolve(currentFrame);
+  useAppStore.getState().setInstanceResourceLoaded(id, true);
+  await settle();
+  check(
+    'resource restoration enables Start',
+    button('taskList.startTasks') && !button('taskList.startTasks').disabled,
+  );
+
+  // Chromium advances virtual time. Backend TTL is 30s, including at the slowest frame rate.
+  useAppStore.setState({ screenshotFrameRate: '0.033' });
+  await settle();
+  const leaseIsLive = () => leases.size === 1 && Date.now() - [...leases.values()][0] < 30_000;
+  await settle(35_000);
+  check('30s frame rate Dashboard keeps its lease beyond backend TTL', leaseIsLive());
+
+  // Two independently mounted cards for the same instance must own distinct subscriptions.
+  render(
+    <>
+      <DashboardView key="one" />
+      <DashboardView key="two" />
+    </>,
+  );
+  await settle();
+  check('simultaneous Dashboard views hold independent subscriptions', leases.size === 2);
+  render(
+    <>
+      <DashboardView key="one" />
+    </>,
+  );
+  await settle();
+  check('closing one view leaves the other subscribed', leaseIsLive());
+
+  delaySubscription = true;
+  useAppStore.setState({ screenshotFrameRate: '5' });
+  await settle();
+  useAppStore.setState({ screenshotFrameRate: '0.033' });
+  await settle();
+  lateSubscribe.resolve();
+  await settle();
+  check('late subscribe acknowledgement cannot leak or remove the newer lease', leaseIsLive());
+
+  lateSubscribe = deferred();
+  delaySubscription = true;
+  useAppStore.setState({ screenshotFrameRate: '5' });
+  await settle();
+  const urlsBeforeUnmount = liveUrls.size;
+  render(null);
+  await settle();
+  check(
+    'unmounting a Dashboard revokes its object URL',
+    urlsBeforeUnmount === 1 && liveUrls.size === 0,
+  );
+  lateSubscribe.resolve();
+  await settle();
+  const unmountedCount = subscriptions;
+  await settle(12_000);
+  check(
+    'unmounted Dashboard releases a late acknowledgement and does not renew',
+    leases.size === 0 && subscriptions === unmountedCount,
+  );
+  // The panel below represents a fresh backend session.
+  leases.clear();
+  useAppStore.setState({
+    instanceResourceLoaded: { [id]: false },
+    sidePanelExpanded: true,
+    screenshotPanelExpanded: true,
+    screenshotFrameRate: '0.033',
+  });
+  render(<ScreenshotPanel />);
+  await settle();
+  await settle(35_000);
+  check('expanded screenshot panel renews beyond backend TTL', leaseIsLive());
+  oldFrame = deferred();
+  holdFrame = true;
+  // The next capture is due in 25s at the slowest rate.
+  await settle(26_000);
+  useAppStore.getState().setInstanceConnectionStatus(id, 'Disconnected');
+  await settle();
+  holdFrame = false;
+  currentFrame = pixel + '#panel-reconnected';
+  useAppStore.getState().setInstanceConnectionStatus(id, 'Connected');
+  await settle();
+  check(
+    'reconnected screenshot panel paints before the old capture returns',
+    screenshot() === currentFrame,
+  );
+  const stalePanelFrame = oldFrame;
+  oldFrame = deferred();
+  holdFrame = true;
+  stalePanelFrame.resolve(pixel + '#stale-panel');
+  await settle();
+  check('old capture cannot change a reconnected screenshot panel', screenshot() === currentFrame);
+  holdFrame = false;
+  oldFrame.resolve(currentFrame);
+  // A tab switch must transfer the frame loop without waiting for the old 30s timer.
+  const other = 'dashboard-fixture-other';
+  currentFrame = pixel + '#panel-other';
+  useAppStore.setState({
+    activeInstanceId: other,
+    instanceConnectionStatus: { [id]: 'Connected', [other]: 'Connected' },
+    instanceScreenshotStreaming: { [id]: true, [other]: true },
+  });
+  await settle();
+  check(
+    'switching instances starts the selected screenshot panel immediately',
+    screenshot() === currentFrame,
+  );
+  useAppStore.getState().setScreenshotPanelExpanded(false);
+  await settle();
+  const foldedCount = subscriptions;
+  const foldedReads = reads;
+  await settle(31_000);
+  check(
+    'folded screenshot panel releases its lease and stops renewing',
+    leases.size === 0 && subscriptions === foldedCount,
+  );
+  check('folding prevents an old timer from reading another screenshot', reads === foldedReads);
+  useAppStore.setState({
+    screenshotFrameRate: '5',
+    screenshotPanelExpanded: true,
+  });
+  await settle();
+  button('screenshot.stopStream')?.click();
+  await settle();
+  const pausedReads = reads;
+  await settle(11_000);
+  check(
+    'manual panel pause keeps the screenshot and suspends reads and subscription',
+    leases.size === 0 &&
+      reads === pausedReads &&
+      screenshot() === currentFrame &&
+      button('screenshot.startStream'),
+  );
+  failReads = 19;
+  button('screenshot.startStream')?.click();
+  await settle(4100);
+  check(
+    'a successful panel capture after 19 failures keeps streaming',
+    failReads === 0 && button('screenshot.stopStream'),
+  );
+  failReads = 20;
+  await settle(4200);
+  check(
+    '20 consecutive panel failures stop capture and release the lease',
+    failReads === 0 && button('screenshot.startStream') && leases.size === 0,
+  );
+  // A pause belongs to its instance; another tab's active stream must survive.
+  useAppStore.setState({ activeInstanceId: id });
+  await settle();
+  check('returning to a streaming tab resumes immediately', leaseIsLive());
+  useAppStore.setState({ activeInstanceId: other });
+  await settle();
+  check(
+    'switching to a paused tab preserves its pause',
+    leases.size === 0 && button('screenshot.startStream'),
+  );
+  useAppStore.setState({ activeInstanceId: id });
+  await settle();
+  check("a paused tab does not clear another tab's streaming state", leaseIsLive());
+  check(
+    'the screenshot panel keeps only its displayed object URL',
+    liveUrls.size === 1 && screenshot() === currentFrame,
+  );
+}
+
+async function probeProjectConnections() {
+  const desktop = {
+    name: 'desktop',
+    type: 'Win32',
+    win32: {
+      class_regex: '^UnityWndClass$',
+      window_regex: '^Endfield$',
+      mouse: 'AnchoredTouch',
+      keyboard: 'PostMessage',
+    },
+  };
+  const phone = { name: 'phone', type: 'Adb' };
+  const pipeline = { Launch: { action: 'BindTarget', win32: { window_regex: '^Game$' } } };
+  const task = { name: 'launch', entry: 'Launch', pipeline_override: pipeline };
+  const windows = [{ handle: 42, window_name: 'Endfield', class_name: 'UnityWndClass' }];
+  const searches = [];
+  const connections = [];
+  let callback;
+  let submitted;
+  Object.assign(maaService, {
+    onCallback: async (listener) => {
+      callback = listener;
+      return () => {};
+    },
+    getVersion: async () => 'v6.1.0-beta.1',
+    createInstance: async () => {},
+    destroyInstance: async () => {},
+    isWorkstationLocked: async () => false,
+    getProcessPathFromHwnd: async () => '',
+    findWin32Windows: async (...filters) => {
+      searches.push(filters);
+      return windows;
+    },
+    findAdbDevices: async () => [{ name: 'Emulator', address: 'localhost:5555' }],
+    connectController: async (_id, config) => {
+      const ctrl_id = 200 + connections.push(config);
+      callback('Controller.Action.Succeeded', { ctrl_id });
+      return ctrl_id;
+    },
+    getInstanceState: async () => ({ connectionStatus: 'Connected', resourceLoaded: true }),
+    startTasks: async (_id, configs) => {
+      submitted = configs;
+      return [42];
+    },
+  });
+  const instance = (controller, savedDevice) => ({
+    id: controller.name,
+    name: controller.name,
+    controllerName: controller.name,
+    isRunning: false,
+    savedDevice,
+    selectedTasks: [{ id: 'launch', taskName: task.name, enabled: true, optionValues: {} }],
+  });
+  const legacyDesktop = instance(desktop, {
+    localConnection: { type: 'Win32ChildSession' },
+    deferredWin32Target: true,
+    windowName: 'Endfield',
+  });
+  useAppStore.setState({
+    activeInstanceId: desktop.name,
+    maaVersion: 'v6.1.0-beta.1',
+    projectInterface: {
+      name: 'PI fixture',
+      controller: [desktop, phone],
+      resource: [{ name: 'Base', path: ['./resources'] }],
+      task: [task],
+    },
+    cachedWin32Windows: [{ handle: 7, window_name: 'Other', class_name: 'Unrelated' }],
+    selectedController: { desktop: desktop.name, phone: phone.name },
+    selectedResource: { desktop: 'Base', phone: 'Base' },
+    instances: [
+      legacyDesktop,
+      instance(phone, { localConnection: { type: 'HarmonyOS' }, adbDeviceName: 'Emulator' }),
+    ],
+    instanceConnectionStatus: {},
+    instanceResourceLoaded: {},
+  });
+  render(<ConnectionPanel />);
+  await waitFor(() => connections.length === 1);
+  check(
+    'Win32 reconnect uses the project filters and a real handle despite legacy overrides',
+    searches[0]?.join() === '^UnityWndClass$,^Endfield$' &&
+      connections[0]?.type === 'Win32' &&
+      connections[0].handle === 42 &&
+      connections[0].mouse_method === 1024 &&
+      connections[0].keyboard_method === 4,
+  );
+  const deviceButton = () =>
+    document
+      .querySelector('[data-inspector-field="refresh"]')
+      ?.previousElementSibling?.querySelector('button');
+  deviceButton()?.click();
+  await settle();
+  const items = document.querySelectorAll('#connection-content .mxu-overlay-surface button');
+  check(
+    'Win32 offers only the matching window and no transport selector',
+    !document.querySelector('#connection-content select') &&
+      items.length === 1 &&
+      items[0].textContent.includes('Endfield'),
+  );
+  useAppStore.setState({ activeInstanceId: phone.name });
+  await waitFor(() => connections.length >= 2);
+  check(
+    'Adb reconnect cannot be redirected to HarmonyOS',
+    !document.querySelector('#connection-content select') &&
+      connections.at(-1)?.type === 'Adb' &&
+      connections.at(-1)?.address === 'localhost:5555',
+  );
+
+  useAppStore.setState({
+    activeInstanceId: desktop.name,
+    instances: [legacyDesktop],
+    instanceConnectionStatus: { desktop: 'Disconnected' },
+    instanceResourceLoaded: { desktop: true },
+  });
+  render(<Toolbar showAddPanel={false} onToggleAddPanel={() => {}} />);
+  await settle();
+  const started = await taskStartService.start(legacyDesktop);
+  check(
+    'task startup finds a real window and forwards the project BindTarget unchanged',
+    started &&
+      searches.length === 2 &&
+      searches[1].join() === '^UnityWndClass$,^Endfield$' &&
+      connections.at(-1)?.type === 'Win32' &&
+      connections.at(-1).handle === 42 &&
+      connections.at(-1).mouse_method === 1024 &&
+      connections.at(-1).keyboard_method === 4 &&
+      JSON.stringify(JSON.parse(submitted[0].pipeline_override)) === JSON.stringify([pipeline]),
+  );
+
+  render(null);
+  const originalFind = maaService.findControllerTargets;
+  const device = { name: 'Tablet', hdc_path: '/tools/hdc', hdc_serial: '123' };
+  const page = { title: 'PI', url: 'https://example.org', target_id: 'tab' };
+  maaService.findControllerTargets = async (_, kind) => [kind === 'Browser' ? page : device];
+  for (const [controller, saved, expected] of [
+    [{ name: 'child', type: 'Win32ChildSession' }, {}, 'Win32ChildSession'],
+    [
+      { name: 'cold', type: 'Win32', win32: { deferred_binding: true } },
+      { windowName: 'Endfield' },
+      'Win32Deferred',
+    ],
+    [{ name: 'hdc', type: 'HarmonyOS' }, { harmonyos: device }, 'HarmonyOS'],
+    [{ name: 'web', type: 'Browser' }, { browser: { target_id: 'tab' } }, 'Browser'],
+    [
+      { name: 'launch', type: 'Browser', browser: { connection: 'Launch', url: page.url } },
+      {},
+      'Browser',
+    ],
+  ]) {
+    const id = controller.name;
+    const count = connections.length;
+    useAppStore.setState({
+      activeInstanceId: id,
+      instances: [instance(controller, saved)],
+      projectInterface: { ...useAppStore.getState().projectInterface, controller: [controller] },
+      selectedController: { [id]: id },
+      instanceConnectionStatus: {},
+      instanceResourceLoaded: {},
+    });
+    render(<ConnectionPanel />);
+    await settle();
+    button('controller.connect')?.click();
+    await waitFor(() => connections.length > count);
+    const config = connections.at(-1);
+    check(
+      `PI selects ${id} without a Win32 search`,
+      searches.length === 2 &&
+        config?.type === expected &&
+        config.name === id &&
+        (id !== 'hdc' || (config.hdc_path === device.hdc_path && config.hdc_serial === '123')) &&
+        (id !== 'web' || config.target_id === 'tab') &&
+        (id !== 'launch' || config.target_id === ''),
+    );
+    render(null);
+  }
+  const child = { name: 'child', type: 'Win32ChildSession' };
+  useAppStore.setState({
+    activeInstanceId: child.name,
+    instances: [instance(child)],
+    projectInterface: {
+      ...useAppStore.getState().projectInterface,
+      controller: [desktop, child],
+      pretask: [{ exec: 'prepare.exe' }],
+    },
+    selectedController: { child: child.name },
+    instanceConnectionStatus: { child: 'Connected' },
+    instanceResourceLoaded: { child: true },
+    screenshotPanelExpanded: true,
+  });
+  const item = (taskName, optionValues = {}) => (
+    <TaskItem instanceId="child" task={{ id: taskName, taskName, enabled: true, optionValues }} />
+  );
+  const hints = (key) => document.body.textContent.split(i18n.t('controller.' + key)).length - 1;
+  render(
+    <>
+      <ConnectionPanel />
+      <ScreenshotPanel />
+      <ActionItem
+        instanceId="child"
+        action={{ id: 'pre', program: 'pre.exe' }}
+        index={0}
+        total={1}
+      />
+      {item('__MXU_PRETASK__prepare.exe')}
+      {item(task.name)}
+      {item('__MXU_LAUNCH__')}
+      {item('__MXU_KILLPROC__', { __MXU_KILLPROC_SELF_OPTION__: { type: 'switch', value: false } })}
+    </>,
+  );
+  await settle();
+  check(
+    'child session keeps the preview open and warns on host programs and termination by name',
+    useAppStore.getState().screenshotPanelExpanded &&
+      hints('childSessionHint') === 1 &&
+      hints('childLaunchHint') === 3 &&
+      hints('childTerminateHint') === 1,
+  );
+  useAppStore.setState({ screenshotPanelExpanded: false, instanceResourceLoaded: {} });
+  await settle();
+  useAppStore.setState({ instanceResourceLoaded: { child: true } });
+  await settle();
+  check(
+    'child session respects a manually folded preview',
+    !useAppStore.getState().screenshotPanelExpanded,
+  );
+  useAppStore.setState({
+    screenshotPanelExpanded: true,
+    selectedController: { child: desktop.name },
+  });
+  await settle();
+  check(
+    'switching to Win32 restores auto-fold and removes the child session hints',
+    !useAppStore.getState().screenshotPanelExpanded &&
+      !hints('childSessionHint') &&
+      !hints('childLaunchHint') &&
+      !hints('childTerminateHint'),
+  );
+  useAppStore.setState({ selectedController: { child: child.name } });
+  render(
+    item('__MXU_KILLPROC__', { __MXU_KILLPROC_SELF_OPTION__: { type: 'switch', value: true } }),
+  );
+  check('ending MXU itself needs no process name warning', !hints('childTerminateHint'));
+  render(null);
+
+  const mount = async (controller, saved) => {
+    const current = instance(controller, saved);
+    const { id } = current;
+    useAppStore.setState({
+      activeInstanceId: id,
+      instances: [current],
+      projectInterface: { ...useAppStore.getState().projectInterface, controller: [controller] },
+      selectedController: { [id]: id },
+      selectedResource: { [id]: 'Base' },
+      instanceConnectionStatus: { [id]: 'Disconnected' },
+      instanceResourceLoaded: { [id]: true },
+    });
+    render(
+      <>
+        <Toolbar showAddPanel={false} onToggleAddPanel={() => {}} />
+        <ConnectionPanel />
+      </>,
+    );
+    await settle();
+    return current;
+  };
+  const connect = maaService.connectController;
+  const first = await mount({ name: 'first-hdc', type: 'HarmonyOS' });
+  const count = connections.length;
+  maaService.connectController = async (...args) => {
+    await settle(100);
+    return connect(...args);
+  };
+  const firstStarted = await taskStartService.start(first);
+  await settle(150);
+  check(
+    'saving a newly connected HDC device does not trigger a second connection',
+    firstStarted &&
+      connections.length === count + 1 &&
+      useAppStore.getState().instances[0].savedDevice?.harmonyos?.hdc_serial === device.hdc_serial,
+  );
+  render(null);
+
+  const browser = { name: 'tabs', type: 'Browser' };
+  maaService.connectController = connect;
+  const fresh = await mount(browser);
+  const before = connections.length;
+  check(
+    'a sole page still requires user selection before task startup',
+    !(await taskStartService.start(fresh)) && connections.length === before,
+  );
+  render(null);
+
+  maaService.findControllerTargets = async () => [
+    page,
+    { ...page, title: 'Other', target_id: 'other' },
+  ];
+  await mount(browser, { browser: { target_id: page.target_id } });
+  await waitFor(() => useAppStore.getState().instanceConnectionStatus.tabs === 'Connected');
+  deviceButton()?.click();
+  await settle();
+  let attempted;
+  const destroyed = [];
+  maaService.destroyInstance = async (id) => destroyed.push(id);
+  maaService.connectController = async (_, config) => {
+    attempted = config.target_id;
+    throw new Error('BROWSER_PAGE_NOT_FOUND');
+  };
+  [...document.querySelectorAll('#connection-content .mxu-overlay-surface button')]
+    .find((el) => el.textContent.includes('Other'))
+    ?.click();
+  await settle();
+  check(
+    'a disappeared page cannot replace the last connected target',
+    attempted === 'other' &&
+      destroyed.pop() === browser.name &&
+      useAppStore.getState().instanceConnectionStatus.tabs === 'Disconnected' &&
+      useAppStore.getState().instances[0].savedDevice.browser.target_id === page.target_id,
+  );
+  render(null);
+
+  const local = { executable: '/local/chrome', user_data_dir: '/local/profile' };
+  const launch = await mount(
+    { name: 'owned', type: 'Browser', browser: { connection: 'Launch', url: page.url } },
+    { browser: local },
+  );
+  for (const success of [false, true]) {
+    if (success) maaService.connectController = connect;
+    button('controller.connect')?.click();
+    await settle();
+    const saved = useAppStore.getState().instances[0].savedDevice.browser;
+    check(
+      `Web Launch preserves desktop paths on ${success ? 'success' : 'failure'}`,
+      useAppStore.getState().instanceConnectionStatus.owned ===
+        (success ? 'Connected' : 'Disconnected') &&
+        saved.executable === local.executable &&
+        saved.user_data_dir === local.user_data_dir,
+    );
+  }
+  render(null);
+  useAppStore.setState({ instances: [launch, first] });
+  useAppStore.getState().startTabCloseAnimation(launch.id);
+  await settle(160);
+  check('closing a tab releases its backend instance', destroyed.join() === launch.id);
+
+  const invalid = await mount({ name: 'invalid', type: 'Browser' });
+  render(<Toolbar showAddPanel={false} onToggleAddPanel={() => {}} />);
+  await settle();
+  const { setPreActionStop, runAction } = maaService;
+  maaService.setPreActionStop = async () => {};
+  maaService.runAction = async () => 0;
+  let attempts = 0;
+  maaService.findControllerTargets = async () => {
+    attempts++;
+    throw new Error('PI_CONTROLLER_METHOD_INVALID: browser.regex');
+  };
+  const invalidStarted = await taskStartService.start({
+    ...invalid,
+    savedDevice: { browser: { target_id: page.target_id } },
+    preActions: [{ program: 'launch', enabled: true }],
+  });
+  check(
+    'invalid page filters fail immediately after pre-actions',
+    !invalidStarted && attempts === 1,
+  );
+  render(null);
+  Object.assign(maaService, { setPreActionStop, runAction });
+  maaService.findControllerTargets = originalFind;
+
+  const custom = { name: 'custom', type: 'Custom', custom: { library: 'fixture' } };
+  const other = { ...instance(custom), id: 'other' };
+  for (const result of ['Succeeded', 'Failed']) {
+    const ctrl_id = result === 'Succeeded' ? 301 : 302;
+    maaService.connectController = async () => ctrl_id;
+    useAppStore.setState({
+      activeInstanceId: custom.name,
+      instances: [instance(custom), other],
+      projectInterface: { ...useAppStore.getState().projectInterface, controller: [custom] },
+      selectedController: { custom: custom.name, other: custom.name },
+      instanceConnectionStatus: { custom: 'Disconnected', other: 'Disconnected' },
+      instanceResourceLoaded: {},
+    });
+    render(<ConnectionPanel />);
+    await settle();
+    button('controller.connect')?.click();
+    await waitFor(() => useAppStore.getState().ctrlIdToName[ctrl_id] !== undefined);
+    useAppStore.getState().restoreBackendStates(
+      {
+        instances: result === 'Succeeded' ? { custom: { connected: false } } : {},
+        cachedAdbDevices: [],
+        cachedWin32Windows: [],
+        cachedWlrootsSockets: [],
+        cachedGamescopeInstances: [],
+      },
+      { skipRunningState: true },
+    );
+    await settle();
+    check(
+      `pending connection survives a ${result === 'Succeeded' ? 'disconnected' : 'missing'} backend snapshot`,
+      useAppStore.getState().instanceConnectionStatus.custom === 'Connecting' &&
+        button('controller.connect')?.disabled,
+    );
+    useAppStore.setState({ activeInstanceId: other.id });
+    await settle();
+    callback(`Controller.Action.${result}`, { ctrl_id });
+    const expected = result === 'Succeeded' ? 'Connected' : 'Disconnected';
+    await waitFor(() => useAppStore.getState().instanceConnectionStatus.custom === expected);
+    await settle();
+    const connect = button('controller.connect');
+    check(
+      `late connection result (${result}) stays with the original instance`,
+      useAppStore.getState().instanceConnectionStatus.custom === expected &&
+        connect &&
+        !connect.disabled &&
+        !document.body.textContent.includes(i18n.t('controller.connectionFailed')),
+    );
+    render(null);
+  }
+}
+
+async function probeDashboardQueue() {
+  const instanceId = 'queue-filter';
+  const incompatible = {
+    id: 'wrong-device',
+    taskName: 'WindowsTask',
+    enabled: true,
+    optionValues: {},
+  };
+  const once = {
+    id: 'once',
+    taskName: 'AndroidTask',
+    enabled: false,
+    runOnce: true,
+    optionValues: {},
+  };
+  useAppStore.setState({
+    activeInstanceId: instanceId,
+    instances: [
+      {
+        id: instanceId,
+        name: 'Mixed queue',
+        controllerName: 'android',
+        isRunning: false,
+        selectedTasks: [incompatible],
+      },
+    ],
+    projectInterface: {
+      name: 'Queue fixture',
+      controller: [
+        { name: 'windows', type: 'Win32' },
+        { name: 'android', type: 'Adb' },
+      ],
+      resource: [{ name: 'r' }],
+      task: [
+        { name: 'WindowsTask', entry: 'Windows', controller: ['windows'] },
+        { name: 'AndroidTask', entry: 'Android', controller: ['android'] },
+      ],
+    },
+    instanceConnectionStatus: { [instanceId]: 'Connected' },
+    instanceResourceLoaded: { [instanceId]: true },
+  });
+  let submitted;
+  maaService.startTasks = async (_id, tasks) => {
+    submitted = tasks;
+    return [31];
+  };
+  render(<DashboardView />);
+  await settle();
+  check(
+    'an incompatible checked task cannot enable dashboard Start',
+    !button('taskList.startTasks'),
+  );
+  useAppStore.getState().updateInstance(instanceId, { selectedTasks: [incompatible, once] });
+  await settle();
+  const start = button('taskList.startTasks');
+  check('a compatible run-once task enables dashboard Start', start && !start.disabled);
+  start?.click();
+  await waitFor(() => submitted);
+  check(
+    'dashboard submits only the compatible run-once entry for the saved controller',
+    submitted?.length === 1 && submitted[0].selected_task_id === 'once',
+  );
+}
+
+probe()
+  .then(probeProjectConnections)
+  .then(probeDashboardQueue)
+  .catch((error) => results.push({ name: String(error.stack || error), passed: false }))
+  .finally(() => {
+    root.unmount();
+    document.getElementById('result').textContent = btoa(JSON.stringify(results));
+  });

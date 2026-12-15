@@ -1,4 +1,14 @@
 export default {
+  pi: {
+    harmonyModifiers: 'HarmonyOS は複合ショートカットに対応していません。',
+    missingHotkeyKey:
+      'ショートカット「{{combo}}」には {{placeholder}} に対応するキーがありません。',
+    PI_DISPLAY_OPTIONS_INVALID: '拡大縮小方式は一つだけ指定し、サイズは正の整数にしてください。',
+    PI_DISPLAY_OPTIONS_UNSUPPORTED:
+      'この MaaFramework は選択したキャプチャ方式に対応していません。リソースパッケージを更新してください。',
+  },
+  focus: { title: 'プロジェクト通知', confirmFailed: '確認できませんでした。再試行してください。' },
+
   // 共通
   common: {
     confirm: '確定',
@@ -21,6 +31,14 @@ export default {
   },
 
   // タイトルバー
+  workspace: {
+    instances: 'インスタンス',
+    navigation: 'ワークスペースのナビゲーション',
+    device: 'デバイス',
+    inspector: 'デバイスと実行状況',
+    selection: '{{total}} 件中 {{selected}} 件を選択',
+    back: 'ワークスペースに戻る',
+  },
   titleBar: {
     newTab: '新しいタブ',
     closeTab: 'タブを閉じる',
@@ -44,11 +62,28 @@ export default {
   },
 
   // 設定
+  skin: {
+    gugugagaScene: 'グーグーガーガの雪原',
+    regionLabel: 'スキンの仲間',
+    state: {
+      idle: '待機中',
+      running: '実行中',
+      success: '完了',
+      error: '実行失敗',
+    },
+    feed: '白ごはんをあげる',
+    poke: '大笑いを再生',
+    cheer: '応援する',
+    reducedMotion: '動きを減らしています',
+  },
+
   settings: {
     title: '設定',
     appearance: '外観',
     hotkeys: 'ショートカットキー',
     general: '一般',
+    scheduledUpdateCheck: '更新の定時確認',
+    scheduledUpdateCheckTime: '毎日の確認時刻（現地時間）',
     taskSettings: 'タスク設定',
     taskSettingsEmpty: '表示できる設定項目がありません',
     language: '言語',
@@ -62,6 +97,17 @@ export default {
     themeDark: 'ダーク',
     accentColor: 'アクセントカラー',
     themeSystem: 'システムに従う',
+    skin: '内蔵スキン',
+    skinHint:
+      'ワークスペースの配色とキャラクターステッカーを選べます。プレビューでキャラクターの動きを試せます。',
+    skinAssetLicense: '素材の出典とライセンス',
+    skinDefault: 'デフォルト',
+    skinDeepseek: '青い太っちょクジラ',
+    skinNaiwa: 'ナイワ',
+    skinGugugaga: 'グーグーガーガ',
+    skinReducedMotion: 'スキンの動きを減らす',
+    skinReducedMotionHint: '連続する動きを減らします。システムの視覚効果を減らす設定にも従います。',
+    skinPreview: 'スキンのプレビュー',
     showOptionPreview: 'オプションプレビューを表示',
     showOptionPreviewHint: 'タスクリストにオプションのクイックプレビューを表示します',
     openLogDir: 'ログフォルダを開く',
@@ -94,11 +140,20 @@ export default {
       'メイン画面でのみ有効です。現在のインスタンスのタスク開始 / 停止に使用します。Ctrl+F10 や Ctrl+Shift+F11 などの修飾キー付きの組み合わせもサポートします。F5 / F12 単体は引き続きシステム / ブラウザ用に予約されています。',
     hotkeysConflict:
       '開始と停止のショートカットは同じキーにしないでください。別のキーを選択してください。',
+    hotkeysModifierRequired:
+      '単体のキーは F1–F24 のみ使えます。Ctrl、Alt、Shift などの修飾キーを追加してください。',
     hotkeysGlobal: 'グローバルショートカット',
     hotkeysGlobalHint: 'ウィンドウ非アクティブ時もショートカットを有効にする',
     hotkeysGlobalOnlyStart: 'グローバルモードでは開始のみ有効',
+    hotkeysGlobalConflict:
+      'ショートカット {{combo}} は既に使用されているため、グローバルショートカットは現在無効です。別のキーに変更するか、他のプログラムや重複起動したインスタンスが占有していないか確認してください。',
+    hotkeysGlobalRegisterFailed:
+      'グローバルショートカット {{combo}} の登録に失敗しました：{{error}}',
     minimizeToTray: '閉じる時にトレイに最小化',
     minimizeToTrayHint: '閉じるボタンをクリックすると、終了せずにシステムトレイに隠れます',
+    singleInstance: '多重起動の検出',
+    singleInstanceHint:
+      '同じフォルダで既に実行中の場合、新しいインスタンスを起動せずに既存のウィンドウを前面に表示します（再起動後に有効）',
     autoStart: 'スタートアップ時に起動',
     autoStartHint: 'システム起動時にこのアプリケーションを自動的に起動します',
     autoStartInstance: '起動後に自動実行',
@@ -112,13 +167,17 @@ export default {
       '手動でアプリを開く際も、上で選択した設定を自動実行します（無効な場合はシステム起動時のみ実行）',
     confirmBeforeDelete: '削除操作の前に確認する',
     confirmBeforeDeleteHint: '削除/一覧クリア等の危険な操作の前に確認ダイアログを表示します',
+    helpImproveSoftware: 'ソフトウェアの改善に協力',
+    helpImproveSoftwareHint:
+      'クラッシュ、タスク統計、失敗したタスクの関連ログとエラースクリーンショットを匿名で送信し、よくある問題の発見に役立てます。',
+    helpImproveSoftwareDisabledHint: 'デバッグ / 開発版のため、匿名データ送信は無効になっています',
     maxLogsPerInstance: 'インスタンスあたりのログ上限',
     maxLogsPerInstanceHint: '上限を超えると古いログから自動的に破棄します（推奨 500～2000）',
     resetWindowLayout: 'ウィンドウレイアウトをリセット',
     resetWindowLayoutHint: 'ウィンドウサイズをデフォルトに戻し、中央に配置します',
     autoClearLogsOnLaunch: '実行ログの自動クリア',
     autoClearLogsOnLaunchHint:
-      'プロジェクトの起動時に自動で実行ログをクリアし、古いログファイルを削除します',
+      'プロジェクトの起動時に実行ログとデバッグファイルを自動でクリアします',
   },
 
   // 特殊タスク
@@ -191,6 +250,9 @@ export default {
       restart: '再起動',
       screenoff: '画面オフ',
       sleep: 'スリープ',
+      hibernate: '休止状態',
+      mute: 'ミュート',
+      unmute: 'ミュート解除',
     },
   },
 
@@ -208,6 +270,12 @@ export default {
     stopTasks: '実行停止',
     startingTasks: '開始中...',
     stoppingTasks: '停止中...',
+    checkboxTaskScope: 'タスク「{{task}}」',
+    checkboxGlobalScope: 'グローバル設定',
+    checkboxMinimumNotMet:
+      '{{scope}}のオプション「{{option}}」は少なくとも {{min}} 個必要です（現在 {{count}} 個）',
+    checkboxMaximumExceeded:
+      '{{scope}}のオプション「{{option}}」は最大 {{max}} 個までです（現在 {{count}} 個）',
     // 自動接続関連
     autoConnect: {
       searching: 'デバイスを検索中...',
@@ -228,6 +296,16 @@ export default {
         'ウィンドウが未設定のため、「{{name}}」を自動的に選択しました。変更する場合は接続設定で手動選択してください。次回以降は選択内容が保存されます。',
       resourceFailed: 'リソースの読み込みに失敗しました',
       startFailed: 'タスクの開始に失敗しました',
+      alreadyRunning: 'タスクは既に実行中か、前処理を実行しています',
+      taskerStopping: 'タスクを停止しています。後処理が完了してから再開してください。',
+      queueAlreadyRunning:
+        'タスクは実行中です。現在のキューを停止してから新しい実行を開始してください。',
+      instanceReplaced:
+        'リクエストの処理中にインスタンスが置き換えられました。選び直して再試行してください。',
+      taskNotFound: '指定されたタスクが存在しないか、削除されています',
+      noRunnableTasks: '実行可能なタスクがありません。タスク定義とエントリ設定を確認してください',
+      workstationLocked:
+        'パソコンがロック画面の状態です。ロックを解除してからタスクを実行してください',
       agentStartParams: 'Agent #{{index}} 起動パラメータ: {{cmd}}  (作業ディレクトリ: {{cwd}})',
       agentSpawnHintFileNotFound:
         'Agent がセキュリティソフトにブロックされていないか確認し、問題なければ上書き再インストールしてください。',
@@ -240,6 +318,7 @@ export default {
 
   // タスク項目
   taskItem: {
+    jumpToGroup: '「{{name}}」の先頭に戻る',
     options: 'オプション設定',
     noOptions: '設定可能なオプションはありません',
     enabled: '有効',
@@ -251,6 +330,7 @@ export default {
     removeConfirmMessage: 'このタスクを削除してもよろしいですか？',
     rename: '名前を変更',
     clickToToggle: 'クリックで切替',
+    runOnceHint: '単発実行：次回起動時に1回だけ実行',
     renameTask: 'タスク名を変更',
     customName: 'カスタム名',
     originalName: '元の名前',
@@ -266,6 +346,7 @@ export default {
       pending: '待機中',
       running: '実行中',
       succeeded: '完了',
+      cancelled: 'キャンセル済み',
       failed: '失敗',
     },
     // タスクの互換性
@@ -323,8 +404,6 @@ export default {
     pretaskExitCode: '事前タスク終了コード: {{code}}',
     pretaskFailed: '事前タスクの実行に失敗しました: {{error}}',
     preActionConnectDelay: '{{seconds}} 秒後に接続します...',
-    autoPreActionName: '▶️ {{name}} を起動',
-    autoPreActionAdded: '前処理プログラムを自動追加しました: {{name}}（デフォルトでは無効）',
     removeConfirmTitle: '前処理プログラムを削除',
     removeConfirmMessage: 'この前処理プログラムを削除してもよろしいですか？',
   },
@@ -341,6 +420,14 @@ export default {
     incompatibleResource: '現在のリソースパックに対応していません',
     hotkeyPlaceholder: 'クリックしてショートカットを記録',
     hotkeyCapturing: 'キーを押してください...',
+    expandOptions: '子オプションを展開',
+    collapseOptions: '子オプションを折りたたむ',
+    checkboxCountRange: '{{min}} 個以上、{{max}} 個以下',
+    checkboxCountMinimum: '{{min}} 個以上',
+    checkboxCountMaximum: '{{max}} 個以下',
+    checkboxSelectedCount: '{{count}} 個選択中（{{constraint}}）',
+    checkboxMinimumRequired: '少なくとも {{min}} 個選択してください（現在 {{count}} 個）',
+    checkboxMaximumReached: '選択できるのは最大 {{max}} 個です',
   },
 
   // プリセット
@@ -371,19 +458,62 @@ export default {
     selectController: 'コントローラーを選択',
     adb: 'Android デバイス',
     win32: 'Windows ウィンドウ',
-    wlroots: 'WlRoots (Linux)',
+    linux: 'Linux',
+    portal: 'Portal',
+    uinputWidth: '幅 (px)',
+    uinputHeight: '高さ (px)',
+    uinputDimensionsRequired: 'UInput の画面の幅と高さを正の整数で入力してください。',
     playcover: 'PlayCover (macOS)',
+    macos: 'macOS ウィンドウ',
+    macosPermissionsRequired:
+      '画面収録とアクセシビリティの権限が必要です。macOSの「システム設定」>「プライバシーとセキュリティ」で許可してから、もう一度お試しください。',
+    macosUnsupportedPlatform:
+      'macOS ネイティブウィンドウコントローラーは macOS でのみ使用できます。',
+    macosVersionRequired:
+      'macOS ネイティブウィンドウコントローラーには MaaFramework v5.10.0-beta.1 以降が必要です。',
+    macosSystemVersionRequired:
+      'macOS ネイティブウィンドウコントローラーには macOS 14.0 以降が必要です。',
+    macosSystemVersionDetectionFailed:
+      '現在の macOS バージョンを判定できませんでした。詳細はログを確認してください。',
+    linuxVersionRequired: 'Linux コントローラーには MaaFramework v5.13.0-beta.3 以降が必要です。',
     gamepad: 'ゲームパッド',
     connecting: '接続中...',
     connected: '接続済み',
     disconnected: '未接続',
     connectionFailed: '接続に失敗しました',
+    connectionSuperseded:
+      'インスタンスが削除されたか、新しい接続が要求されたため、元の接続要求はキャンセルされました。',
     refreshDevices: 'デバイスを更新',
     refreshWindows: 'ウィンドウを更新',
     refresh: 'デバイスを更新',
     connect: '接続',
     disconnect: '切断',
     selectDevice: 'デバイスを選択してください',
+    frameworkVersionRequired: 'この接続には MaaFramework {{version}} 以降が必要です',
+    methodInvalid:
+      'interface.json の {{field}} が無効です。PI でサポートされている方式を 1 つ指定してください。',
+    windowRegexInvalid: 'interface.json のウィンドウ検索用の正規表現を確認してください。',
+    browserEndpoint: 'CDP アドレスを入力してください',
+    browserExecutable: 'ブラウザーの実行ファイル（任意）',
+    browserProfile: 'ユーザーデータディレクトリ（任意）',
+    childBusy: 'Windows 子セッションの起動中です。',
+    childFailed: 'Windows 子セッションに接続できません。システムの権限を確認してください。',
+    childSessionHint:
+      '接続後、全画面プレビューでクリックしてアプリを操作・終了できます。タスクの停止や切断ではアプリは終了しません。',
+    childLaunchHint:
+      'このプログラムはメインデスクトップで実行されます。子デスクトップでアプリを起動するには、プロジェクトの起動タスクを使用してください。',
+    childTerminateHint:
+      '名前を指定して終了すると、メインデスクトップの同名のプロセスも終了する可能性があります。プロジェクトの終了タスクを使用してください。',
+    customControllerNotDeclared:
+      '選択したカスタムコントローラーはプロジェクトに定義されていません。',
+    customConfigInvalid:
+      'interface.json のカスタムコントローラーの library と config を確認してください。',
+    customLibraryInvalid:
+      'カスタムコントローラーには、プロジェクト内の読み取り可能なライブラリファイルを指定してください。',
+    iosCaptureMethodInvalid:
+      'iOS の画面取得には Stream または ScreenshotService を指定します。| またはコンマで組み合わせられます。',
+    iosToolkitRequired:
+      'iOS デバイスを検索するには、MaaFramework と同じ場所に MaaToolkit をインストールしてください。',
     selectWindow: 'ウィンドウを選択してください',
     noDevices: 'デバイスが見つかりません',
     noWindows: 'ウィンドウが見つかりません',
@@ -422,6 +552,7 @@ export default {
 
   // スクリーンショットプレビュー
   screenshot: {
+    streamFailed: 'スクリーンショットの取得に繰り返し失敗したため、ライブ表示を停止しました。',
     title: 'リアルタイムスクリーンショット',
     autoRefresh: '自動更新',
     noScreenshot: 'スクリーンショットがありません',
@@ -445,6 +576,8 @@ export default {
 
   // ログ
   logs: {
+    compactTitle: 'ログ',
+    compactHistory: '履歴',
     title: '実行ログ',
     clear: 'クリア',
     autoscroll: '自動スクロール',
@@ -454,6 +587,27 @@ export default {
     expand: '上部パネルを展開',
     collapse: '上部パネルを折りたたむ',
     scrollToLogs: 'ログを表示',
+    // 运行历史记录
+    history: {
+      title: '履歴',
+      empty: '履歴はありません',
+      loadFailed: '履歴の読み込みに失敗しました',
+      back: '戻る',
+      today: '今日',
+      yesterday: '昨日',
+      stopped: '停止済み',
+      notRun: '未実行',
+      prelude: '準備',
+      other: 'その他',
+      logCount: '{{count}} 件',
+      expandAll: 'すべて展開',
+      collapseAll: 'すべて折りたたむ',
+      durationHours: '{{h}}時間{{m}}分',
+      durationMinutes: '{{m}}分{{s}}秒',
+      durationSeconds: '{{s}}秒',
+      clear: '履歴を消去',
+      clearConfirm: 'このインスタンスの履歴をすべて消去しますか？この操作は元に戻せません。',
+    },
     // ログメッセージ
     messages: {
       // 接続メッセージ
@@ -471,16 +625,18 @@ export default {
       // タスクメッセージ
       taskStarting: 'タスクを開始: {{name}}',
       taskSucceeded: 'タスクが完了しました: {{name}}',
+      taskCancelled: 'タスクをキャンセルしました: {{name}}',
       taskFailed: 'タスクが失敗しました: {{name}}',
       stopTask: 'タスクを停止',
       // スケジュールメッセージ
       scheduleStarting: 'スケジュール実行を開始 [{{policy}}] {{time}}',
-      scheduleCompensating: 'スケジュール補償実行 [{{policy}}] {{time}}（スリープ復帰後の補完）',
       // Agent メッセージ
       agentStarting: 'Agent を起動中...',
       agentStarted: 'Agent が起動しました',
       agentConnected: 'Agent が接続しました',
       agentDisconnected: 'Agent が切断しました',
+      agentExited:
+        'Agent プロセスが予期せず終了しました（{{status}}）。タスクを停止しました。システムメモリが不足していないか確認し、メモリを解放してから再試行してください',
       agentFailed: 'Agent の起動に失敗しました',
       agentLogFloodWarning:
         'Agent がログスパム状態です。性能問題を避けるためログ表示を一時停止しました。完全なログはローカルのログファイルで確認できます。',
@@ -490,8 +646,9 @@ export default {
       hotkeyActionStart: 'タスク開始',
       hotkeyActionStop: 'タスク停止',
       hotkeyStartSuccess: 'ショートカットキーでタスクを開始しました：',
-      hotkeyStartFailed: 'ショートカットキーでタスクを開始できませんでした',
       hotkeyStopSuccess: 'ショートカットキーでタスクを停止しました',
+      hotkeyStopPending:
+        '停止リクエストは送信されましたが、タスクは現在の操作が終了するのを待っています。',
       hotkeyStopFailed: 'ショートカットキーでタスクを停止できませんでした',
     },
   },
@@ -544,7 +701,7 @@ export default {
     openLogDir: 'ログフォルダを開く',
     exportLogs: 'ログをエクスポート',
     exportLogsHint:
-      'ログと config を zip にまとめ、約 24.5 MB まで最新のデバッグ画像を自動で保持; 「デバッグ画像を保存」有効時は vision 画像も含める',
+      'ログ、設定、デバッグ画像、記録済みの MaaTrace セッションを約 24.5 MB ごとの ZIP ファイルに分けてエクスポートします。',
     exportingLogs: 'ログをエクスポート中...',
     logsExported: 'ログをエクスポートしました',
     exportLogsFailed: 'ログのエクスポートに失敗しました',
@@ -556,24 +713,49 @@ export default {
     tcpCompatMode: '通信互換モード',
     tcpCompatModeHint:
       'タスク開始後にアプリがすぐにクラッシュする場合は有効にしてください。この場合のみ使用し、それ以外は性能に影響します',
-    webServerEnabled: 'Web サーバーを有効化',
-    webServerEnabledHint: '無効にすると内蔵 Web サーバーは起動しません（再起動後に反映）',
-    webServerPort: 'Web サーバーポート',
-    webServerPortHint:
-      'Web サーバーのリッスンポートをカスタマイズ（デフォルト 12701、再起動後に反映）',
+  },
+
+  webserver: {
+    title: 'Web サーバー',
+    enabled: 'Web サーバーを有効化',
+    enabledHint: '無効にすると内蔵 Web サーバーは起動しません（再起動後に反映）',
+    port: 'Web サーバーポート',
+    portHint: 'Web サーバーのリッスンポートをカスタマイズ（デフォルト 12701、再起動後に反映）',
     allowLanAccess: 'LAN アクセスを許可',
     allowLanAccessHint:
       '有効にすると Web UI が 0.0.0.0 でリッスンし、LAN 内の他のデバイスからアクセスできます',
-    webServerRestartMessage:
-      'Web サーバー設定の変更を反映するには再起動が必要です。今すぐ再起動しますか？',
+    restartMessage: 'Web サーバー設定の変更を反映するには再起動が必要です。今すぐ再起動しますか？',
     restartLater: '後で',
     restartNow: '今すぐ再起動',
-    webServerAddress: 'Web サーバーアドレス',
+    address: 'Web サーバーアドレス',
+  },
+
+  // 設定の自動修復通知
+  config: {
+    syncSaveFailed:
+      'ホストに設定を保存できず、自動保存を停止しました。下書きをエクスポートするか、問題を解決して同期を再試行してください。',
+    draftStorageFailed:
+      'ローカルの下書き保存先を利用できません。このページを閉じると変更が失われます。先に未同期の設定をエクスポートしてください。',
+    draftExportFailed:
+      '未同期の設定をエクスポートできません。下書きは保持されています。再試行してください。',
+    syncReloadFailed:
+      'ホストの設定を読み込めません。ローカルの変更は保持されています。保存するには同期を再試行してください。',
+    retrySync: '同期を再試行',
+    unsavedDraft:
+      '未同期の設定変更をローカル下書きに保存しました。エクスポートして変更内容を確認・復元できます。',
+    exportUnsavedDraft: '未同期の設定をエクスポート',
+    syncConflict:
+      '別のクライアントで設定が更新されたか、保存に失敗しました。ホストの設定を再読み込みします。確認してから再度編集してください。',
+    recoveredFromBackup:
+      '設定ファイルが破損していたため、{{time}} のバックアップから自動的に復元しました',
+    recoveryFailed:
+      '設定ファイルが破損しており、利用可能なバックアップもないため、既定の設定にリセットしました',
   },
 
   // ウェルカムダイアログ
   welcome: {
     dismiss: '了解しました',
+    viewAgain: 'お知らせを表示',
   },
 
   // 新規ユーザーガイド
@@ -652,6 +834,7 @@ export default {
       ' は独立したサードパーティの高速ダウンロードサービスで、有料サブスクリプションが必要です。これは「{{projectName}}」の料金ではありません。運営費はサブスクリプション収入で賄われ、一部は開発者に還元されます。CDK を購読して高速ダウンロードをお楽しみください。CDK を入力しない場合、GitHub からダウンロードします。失敗した場合は、ネットワークプロキシを設定してください。',
     getCdk: 'CDKをお持ちでない方はこちら',
     cdkHint: 'CDK が正しいか、または有効期限が切れていないか確認してください',
+    slowDownloadHint: '他の入手先',
     checkUpdate: '更新を確認',
     checking: '確認中...',
     upToDate: '最新バージョンです ({{version}})',
@@ -663,6 +846,11 @@ export default {
     later: '後で通知',
     dismiss: 'このバージョンをスキップ',
     noReleaseNotes: 'リリースノートはありません',
+    viewReleaseNotes: '現在のバージョンのリリースノートを表示',
+    hideReleaseNotes: 'リリースノートを閉じる',
+    loadingReleaseNotes: 'リリースノートを取得中...',
+    loadReleaseNotesFailed:
+      'リリースノートの取得に失敗しました。ネットワーク接続を確認してください',
     checkFailed: '更新の確認に失敗しました',
     checkFailedHint: 'ネットワーク接続を確認して再試行してください',
     downloading: 'ダウンロード中',
@@ -680,6 +868,18 @@ export default {
     installing: 'アップデートをインストール中...',
     installComplete: 'インストール完了',
     installFailed: 'インストールに失敗しました',
+    installErrors: {
+      gzipValidationFailed: 'gzip アーカイブの検証に失敗しました',
+      packageMissing: '更新パッケージが見つかりません。再度ダウンロードしてください',
+      packageCorrupt: '更新パッケージが破損しています。再度ダウンロードしてください（{{detail}}）',
+      extractFailed:
+        '更新パッケージの展開に失敗しました。セキュリティソフトにブロックされた可能性があります（{{detail}}）',
+      rolledBack: '更新に失敗したため、更新前のバージョンに戻しました（{{detail}}）',
+      exeMissing:
+        'プログラムファイルが見つかりません。セキュリティソフトに削除または隔離された可能性があります。インストールフォルダをセキュリティソフトの除外リストに追加してから、更新を再度ダウンロードしてください',
+    },
+    signedAppUpdateUnsupported:
+      'macOS アプリ内の上書き更新はできません。アプリを終了して新しいバージョン全体をインストールしてください。手動でファイルを置き換えた場合は再署名が必要です。ダウンロード済みの更新ファイルは保持されます。',
     installNow: '今すぐインストール',
     installUpdate: 'アップデートをインストール',
     installStages: {
@@ -810,6 +1010,10 @@ export default {
     deselectAll: 'すべて解除',
     expandAllTasks: 'すべて展開',
     collapseAllTasks: 'すべて折りたたむ',
+    runFromHere: 'ここから実行',
+    runSingleTask: 'このタスクのみ実行',
+    runOnceTask: '単発実行',
+    clearRunOnceTask: '単発実行を解除',
 
     // スクリーンショットパネルのコンテキストメニュー
     reconnect: '再接続',
@@ -895,6 +1099,9 @@ export default {
     tempTitle: 'アーカイブから直接実行したようです',
     tempDescription:
       'プログラムは一時フォルダから実行されています。閉じると消える可能性があります。まずアーカイブをフォルダに解凍してから、そこからプログラムを実行してください。',
+    missingInterfaceTitle: '展開したフォルダーから起動してください',
+    missingInterfaceDescription:
+      'アーカイブをすべて展開し、そのフォルダー内のプログラムをダブルクリックしてください。実行ファイルだけをコピーしないでください。デスクトップから起動したい場合は、展開したフォルダー内のプログラムを右クリックし、「送る」→「デスクトップ（ショートカットを作成）」を選んでください。',
     hint: 'ヒント：「D:\\MaaXXX」のような専用フォルダに解凍することをお勧めします。管理しやすくするため、デスクトップやダウンロードフォルダは避けてください。',
     exit: '終了',
   },
