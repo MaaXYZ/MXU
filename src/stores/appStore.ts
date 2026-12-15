@@ -2318,6 +2318,8 @@ export const useAppStore = create<AppState>()(
     setUpdateCheckLoading: (loading) => set({ updateCheckLoading: loading }),
     setShowUpdateDialog: (show) => set({ showUpdateDialog: show }),
 
+    failedDmgVersion: null,
+    setFailedDmgVersion: (version) => set({ failedDmgVersion: version }),
     // 下载状态
     downloadStatus: 'idle',
     downloadProgress: null,

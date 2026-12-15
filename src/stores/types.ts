@@ -65,6 +65,7 @@ export interface UpdateInfo {
   fileSize?: number;
   filename?: string;
   downloadSource?: 'mirrorchyan' | 'github';
+  sha256?: string; // 与本次 Mirror 酱下载链接配套的摘要
   // MirrorChyan API 错误信息
   errorCode?: number;
   errorMessage?: string;
@@ -491,6 +492,9 @@ export interface AppState {
   setUpdateCheckLoading: (loading: boolean) => void;
   setShowUpdateDialog: (show: boolean) => void;
 
+  // 保留或放弃失败的镜像都只抑制该版本的自动重试。
+  failedDmgVersion: string | null;
+  setFailedDmgVersion: (version: string | null) => void;
   // 下载状态
   downloadStatus: DownloadStatus;
   downloadProgress: DownloadProgress | null;

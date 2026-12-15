@@ -4,6 +4,7 @@ import { posix } from 'node:path';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
+import * as semver from 'semver';
 
 function installer(mac?: {
   running?: boolean;
@@ -11,9 +12,20 @@ function installer(mac?: {
   unsupported?: boolean;
   fail?: boolean;
   manual?: boolean;
+  mirror?: boolean;
+  unknownSource?: boolean;
+  noDigest?: boolean;
   recovery?: 'restored' | 'failed' | 'manual';
 }) {
   const calls: string[] = [];
+  const mirrorDigest = 'a1'.repeat(32);
+  const update = {
+    versionName: '2.0.0',
+    downloadSource: mac?.unknownSource ? undefined : mac?.mirror ? 'mirrorchyan' : 'github',
+    sha256: mac?.mirror && !mac.noDigest ? mirrorDigest : undefined,
+  };
+  let request: Record<string, unknown> | undefined;
+  let failedVersion: string | null = null;
   const storage = new Map<string, string>();
   let cleanupError: unknown;
   const log = { info() {}, warn() {}, error() {} };
@@ -25,7 +37,14 @@ function installer(mac?: {
           projectInterface: { github: 'https://github.com/example/app', version: 'v1.0.0' },
           instances: [{ isRunning: mac?.running }],
           instanceStarting: mac?.starting ? { id: 1 } : {},
-          mirrorChyanSettings: {},
+          backendArch: 'arm64',
+          updateInfo: update,
+          failedDmgVersion: failedVersion,
+          setFailedDmgVersion(version: string | null) {
+            failedVersion = version;
+          },
+          proxySettings: { url: 'http://invalid.test:8090' },
+          mirrorChyanSettings: { cdk: mac?.mirror ? 'mock' : '', githubPat: 'fixture' },
           autoTasksRanInSession: true,
           resetDownloadState() {
             calls.push('reset-download');
@@ -46,6 +65,7 @@ function installer(mac?: {
         if (command === 'dmg_recovery') {
           return mac?.recovery
             ? {
+                ...update,
                 image: '/fixture/cache/update.dmg',
                 version: '2.0.0',
                 restored: mac.recovery === 'restored',
@@ -53,7 +73,9 @@ function installer(mac?: {
               }
             : null;
         }
+        if (command === 'get_github_release_by_version') throw new Error('GitHub offline');
         if (command === 'install_dmg') {
+          request = payload?.request;
           if (mac?.manual) throw 'manual';
           assert.equal(payload?.request.skipStartupTasks, true);
           assert.equal(payload?.request.version, '2.0.0');
@@ -67,16 +89,42 @@ function installer(mac?: {
     },
     '@tauri-apps/api/path': { dirname: posix.dirname },
     '@tauri-apps/plugin-fs': { exists: async () => true },
-    '@tauri-apps/plugin-http': {},
+    '@tauri-apps/plugin-http': {
+      fetch: async (url: string) => {
+        assert.equal(new URL(url).hostname, 'mirrorchyan.com');
+        calls.push('mirror-check');
+        return {
+          json: async () => ({
+            code: 0,
+            data: {
+              url: 'https://mirror.invalid/update.dmg',
+              version_name: '2.0.0',
+              sha256: mirrorDigest,
+            },
+          }),
+        };
+      },
+    },
     '@tauri-apps/plugin-opener': { openPath: async () => calls.push('open-path') },
-    semver: {},
+    semver,
     i18next: { default: { t: (key: string) => key } },
     './configService': {
       backupConfigBeforeUpdate: async () => {
         calls.push('backup-config');
       },
     },
-    './proxyService': {},
+    './proxyService': {
+      proxySettingsForUpdateDownload: () => {
+        if (mac?.mirror) throw new Error('Unexpected proxy access');
+        return undefined;
+      },
+      downloadWithProxy: async (url: string, _path: string, opts: { proxyUrl?: string }) => {
+        assert.equal(url, 'https://mirror.invalid/update.dmg');
+        assert.equal(opts.proxyUrl, undefined);
+        calls.push('download');
+        return { actual_save_path: '/fixture/cache/update.dmg', session_id: 1 };
+      },
+    },
   };
   const exports: Record<string, unknown> = {};
   const source = readFileSync(new URL('../src/services/updateService.ts', import.meta.url), 'utf8');
@@ -85,6 +133,8 @@ function installer(mac?: {
   });
   runInNewContext(compiled.outputText, {
     exports,
+    URL,
+    URLSearchParams,
     require(name: string) {
       assert.ok(Object.hasOwn(dependencies, name), 'Unexpected dependency ' + name);
       return dependencies[name];
@@ -97,10 +147,10 @@ function installer(mac?: {
   });
   const service = exports as unknown as typeof import('../src/services/updateService.ts');
   const pending = {
-    versionName: '2.0.0',
     releaseNote: '',
     downloadSavePath: mac ? '/fixture/cache/update.dmg' : '/fixture/cache/update.zip',
     timestamp: 100,
+    ...update,
   };
   service.savePendingUpdateInfo(pending);
   const options = {
@@ -111,6 +161,14 @@ function installer(mac?: {
   };
   return {
     calls,
+    get request() {
+      return request;
+    },
+    get failedVersion() {
+      return failedVersion;
+    },
+    update,
+    mirrorDigest,
     storage,
     service,
     options,
@@ -224,4 +282,60 @@ test('a pre-swap failure is not reported as a rollback', async () => {
   const { service } = installer({ recovery: 'failed' });
   await service.recoverDmgUpdate();
   assert.equal((await service.getPendingUpdateInfo('1.0.0'))?.dmgRetry, 'dmgFailed');
+});
+
+test('MirrorChyan DMG uses the response digest with GitHub offline and downloads once', async () => {
+  const f = installer({ mirror: true });
+  f.service.suppressDmgAutoRetry('1.5.0');
+  const info = await f.service.checkAndPrepareDownload({
+    resourceId: 'example',
+    currentVersion: '1.0.0',
+    cdk: 'mock',
+    githubUrl: 'https://github.com/example/app',
+  });
+  assert.equal(info?.downloadSource, 'mirrorchyan');
+  assert.equal(info?.sha256, f.mirrorDigest);
+  const result = await f.service.downloadUpdate({
+    url: info!.downloadUrl!,
+    savePath: f.options.zipPath,
+  });
+  assert.ok(result.success);
+  assert.equal(f.failedVersion, null);
+  assert.equal(f.service.hasInstallFailedInSession(), false);
+  f.service.saveDownloadedUpdate(info!, result.actualSavePath);
+  const pending = await f.service.getPendingUpdateInfo('1.0.0');
+  assert.equal(pending?.downloadSource, 'mirrorchyan');
+  assert.equal(pending?.sha256, f.mirrorDigest);
+  Object.assign(f.update, pending);
+  assert.equal(await f.service.installUpdate(f.options), 'restarting');
+  assert.deepEqual(f.calls, ['mirror-check', 'download', 'backup-config', 'install_dmg']);
+  assert.equal(f.request?.downloadSource, 'mirrorchyan');
+  assert.equal(f.request?.sha256, f.mirrorDigest);
+  assert.ok(!('proxy' in f.request!) && !('githubPat' in f.request!));
+});
+
+test('a mirror rollback recovers the source and digest without the original pending record', async () => {
+  const f = installer({ mirror: true, recovery: 'restored' });
+  f.service.clearPendingUpdateInfo();
+  await f.service.recoverDmgUpdate();
+  const pending = await f.service.getPendingUpdateInfo('1.0.0');
+  assert.equal(pending?.downloadSource, 'mirrorchyan');
+  assert.equal(pending?.sha256, f.mirrorDigest);
+  assert.equal(f.failedVersion, '2.0.0');
+});
+
+test('unknown sources and legacy mirror packages with no digest open in Finder', async () => {
+  for (const options of [{ unknownSource: true }, { mirror: true, noDigest: true }]) {
+    const f = installer(options);
+    assert.equal(await f.service.installUpdate(f.options), true);
+    assert.deepEqual(f.calls, ['backup-config', 'set_executable', 'open-path']);
+  }
+});
+
+test('a GitHub DMG never borrows a MirrorChyan digest', async () => {
+  const f = installer({});
+  f.update.sha256 = f.mirrorDigest;
+  assert.equal(await f.service.installUpdate(f.options), 'restarting');
+  assert.equal(f.request?.downloadSource, 'github');
+  assert.ok(!('sha256' in f.request!));
 });

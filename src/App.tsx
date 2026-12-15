@@ -54,7 +54,7 @@ import {
   consumeUpdateCompleteInfo,
   recoverDmgUpdate,
   suppressDmgAutoRetry,
-  savePendingUpdateInfo,
+  saveDownloadedUpdate,
   getPendingUpdateInfo,
   hasInstallFailedInSession,
   clearPendingUpdateInfo,
@@ -458,7 +458,6 @@ function AppContent() {
   }, []);
 
   const initialized = useRef(false);
-  const downloadStartedRef = useRef(false);
   const pendingAutoTasksRef = useRef(false);
   // 自动任务已分发但尚未完成启动时，也要阻止下载完成触发自动安装。
   // 否则小体积更新可能在 500ms 的任务分发延迟或连接准备期间先完成下载。
@@ -499,9 +498,9 @@ function AppContent() {
   // 自动下载函数
   const startAutoDownload = useCallback(
     async (updateResult: NonNullable<Awaited<ReturnType<typeof checkAndPrepareDownload>>>) => {
-      if (!updateResult.downloadUrl || downloadStartedRef.current) return;
-
-      downloadStartedRef.current = true;
+      // 以下载状态为准，完成或放弃一个包不能锁住之后的所有下载。
+      if (!updateResult.downloadUrl || useAppStore.getState().downloadStatus === 'downloading')
+        return;
       setDownloadStatus('downloading');
       setDownloadProgress({
         downloadedSize: 0,
@@ -533,35 +532,18 @@ function AppContent() {
 
         if (result.success) {
           // 使用实际保存路径（可能与请求路径不同，如果从 302 重定向检测到正确文件名）
+          saveDownloadedUpdate(updateResult, result.actualSavePath);
           setDownloadSavePath(result.actualSavePath);
           setDownloadStatus('completed');
-          log.info('更新下载完成');
-
-          // 保存待安装更新信息，以便下次启动时自动安装
-          savePendingUpdateInfo({
-            versionName: updateResult.versionName,
-            releaseNote: updateResult.releaseNote,
-            channel: updateResult.channel,
-            downloadSavePath: result.actualSavePath,
-            fileSize: updateResult.fileSize,
-            updateType: updateResult.updateType,
-            downloadSource: updateResult.downloadSource,
-            timestamp: Date.now(),
-          });
-
           // 尝试自动安装更新
           tryAutoInstallUpdate();
         } else {
           setDownloadStatus('failed');
-          // 下载失败时重置标志，允许后续重新下载（如填入 CDK 后切换下载源）
-          downloadStartedRef.current = false;
           log.warn('更新下载失败');
         }
       } catch (error) {
         log.error('更新下载出错:', error);
         setDownloadStatus('failed');
-        // 下载出错时也重置标志
-        downloadStartedRef.current = false;
       }
     },
     [setDownloadStatus, setDownloadProgress, setDownloadSavePath, tryAutoInstallUpdate],
@@ -570,6 +552,12 @@ function AppContent() {
   // 启动检查和定时检查共用更新结果处理
   const handleAutoUpdateCheckResult = useCallback(
     (updateResult: UpdateInfo) => {
+      const state = useAppStore.getState();
+      if (state.failedDmgVersion && updateResult.hasUpdate && updateResult.downloadUrl) {
+        state.setShowInstallConfirmModal(false);
+        state.resetInstallState();
+        state.resetDownloadState();
+      }
       setUpdateInfo(updateResult);
       if (updateResult.hasUpdate) {
         log.info(`发现新版本: ${updateResult.versionName}`);
@@ -1146,7 +1134,7 @@ function AppContent() {
             if (updateCompleteInfo.dmgRestart) {
               // 版本不符也可能是交换前退出，不能据此断言已经回滚。
               dmgFailed = true;
-              suppressDmgAutoRetry();
+              suppressDmgAutoRetry(updateCompleteInfo.newVersion);
             }
             log.info('版本未更新，继续正常流程');
           }
@@ -1181,37 +1169,31 @@ function AppContent() {
             fileSize: pendingUpdate.fileSize,
             updateType: pendingUpdate.updateType,
             downloadSource: pendingUpdate.downloadSource,
+            sha256: pendingUpdate.sha256,
           });
           setDownloadSavePath(pendingUpdate.downloadSavePath);
           // 先设置 installStatus，再设置 downloadStatus，
           // 避免 subscribe 在 installStatus 还是 idle 时触发 tryAutoInstallUpdate 造成双发
           if (pendingUpdate.dmgRetry) {
-            suppressDmgAutoRetry();
+            suppressDmgAutoRetry(pendingUpdate.versionName);
             useAppStore.getState().setInstallStatus('failed');
             useAppStore.getState().setInstallError(t(`mirrorChyan.${pendingUpdate.dmgRetry}`));
             setDownloadStatus('completed');
             setShowInstallConfirmModal(true);
-            dispatchPendingAutoStartTasks();
+            // 保留手动重试入口，同时允许启动检查发现后续版本。
+          } else {
+            useAppStore.getState().setInstallStatus('installing');
+            setDownloadStatus('completed');
+            setShowInstallConfirmModal(true);
+            if (autoStartTasksPending) {
+              autoStartTasksPending = false;
+              pendingAutoTasksRef.current = true;
+            }
             return;
           }
-          useAppStore.getState().setInstallStatus('installing');
-          setDownloadStatus('completed');
-          setShowInstallConfirmModal(true);
-          // 安装后会重启，重启后任务在新版本上执行
-          // autoRunOnLaunch：弹窗关闭后如果用户取消安装，也需要分发任务
-          if (autoStartTasksPending) {
-            autoStartTasksPending = false;
-            pendingAutoTasksRef.current = true;
-          }
-          return;
+        } else if (dmgFailed) {
+          toast.error(t('mirrorChyan.dmgFailed'));
         }
-      }
-
-      if (dmgFailed) {
-        // 本地镜像已被移走时也不能马上重试同一次更新。
-        toast.error(t('mirrorChyan.dmgFailed'));
-        dispatchPendingAutoStartTasks();
-        return;
       }
 
       // 自动检查更新并下载（调试版本跳过，MXU 开发模式跳过，WebUI 不支持检查更新）

@@ -22,6 +22,8 @@ function createCheck() {
   };
   let state: CheckState = {
     projectInterface: project,
+    failedDmgVersion: null,
+    updateInfo: null,
     updateCheckLoading: false,
     setUpdateCheckLoading: (loading) => {
       state = { ...state, updateCheckLoading: loading };
@@ -184,4 +186,58 @@ test('equivalent settings synchronized from another client still allow the resul
   check.resolve(update);
   await request;
   assert.deepEqual(check.results, [update]);
+});
+
+for (const path of ['pending', 'closed', 'discarded'] as const) {
+  test('DMG failure permits the next automatic download after ' + path, async () => {
+    const check = createCheck();
+    const failed = { ...update, versionName: 'v2.0.0' };
+    check.setState({
+      updateInfo: failed,
+      failedDmgVersion: failed.versionName,
+      downloadStatus: path === 'discarded' ? 'idle' : 'completed',
+      installStatus: path === 'pending' ? 'failed' : 'idle',
+    });
+    const downloads: string[] = [];
+    const run = (result: UpdateInfo) =>
+      runAutoUpdateCheck(check.project, {
+        ...check.dependencies,
+        checkAndPrepareDownload: async () => result,
+        onResult: (info) => {
+          downloads.push(info.versionName);
+          check.setState({ downloadStatus: 'downloading', updateInfo: info });
+        },
+      });
+    await run(failed);
+    await run({ ...failed, versionName: '2.0.0' });
+    await run({ ...update, downloadUrl: undefined });
+    assert.deepEqual(downloads, []);
+    await run(update);
+    await run(update);
+    assert.deepEqual(downloads, ['v3.0.0']);
+  });
+}
+
+test('a failed beta does not prevent an available stable update after a channel switch', async () => {
+  const check = createCheck();
+  check.setState({ failedDmgVersion: 'v4.0.0-beta.1' });
+  const request = runAutoUpdateCheck(check.project, check.dependencies);
+  check.resolve(update);
+  await request;
+  assert.deepEqual(check.results, [update]);
+});
+
+test('starting a manual retry while checking preserves the active installer', async () => {
+  const check = createCheck();
+  check.setState({
+    failedDmgVersion: 'v2.0.0',
+    updateInfo: { ...update, versionName: 'v2.0.0' },
+    downloadStatus: 'completed',
+  });
+  const req = runAutoUpdateCheck(check.project, check.dependencies);
+  check.setState({ installStatus: 'installing' });
+  check.resolve(update);
+  await req;
+  assert.equal(check.requests.length, 1);
+  assert.deepEqual(check.results, []);
 });

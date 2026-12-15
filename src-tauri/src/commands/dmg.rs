@@ -3,7 +3,10 @@
 use super::{app_config::parse_jsonc, utils, MaaState};
 use anyhow::{bail, ensure, Context, Result};
 use objc2_app_kit::NSRunningApplication;
-use objc2_foundation::{NSDate, NSRunLoop};
+use objc2_foundation::{
+    NSBundle, NSBundleExecutableArchitectureARM64, NSBundleExecutableArchitectureX86_64, NSDate,
+    NSNumber, NSRunLoop, NSString,
+};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -35,9 +38,22 @@ pub(super) fn committing() -> bool {
 pub struct Request {
     image: PathBuf,
     version: String,
-    proxy: Option<String>,
-    github_pat: Option<String>,
+    #[serde(flatten)]
+    source: Source,
     skip_startup_tasks: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "downloadSource", rename_all = "lowercase")]
+enum Source {
+    GitHub {
+        proxy: Option<String>,
+        #[serde(rename = "githubPat")]
+        github_pat: Option<String>,
+    },
+    MirrorChyan {
+        sha256: String,
+    },
 }
 
 #[derive(Deserialize)]
@@ -54,7 +70,8 @@ struct Bundle {
 struct Project {
     name: String,
     version: String,
-    github: String,
+    github: Option<String>,
+    mirrorchyan_rid: Option<String>,
 }
 
 fn version(raw: &str) -> Result<Version> {
@@ -99,8 +116,7 @@ fn read_bundle(app: &Path) -> Result<(Bundle, Project)> {
     Ok((info, project))
 }
 
-// Ad-hoc signatures have no publisher identity. Require an independently
-// fetched digest from the installed project's release, even for mirror downloads.
+// Each channel has its own release metadata. Never look up a mirror asset on GitHub.
 fn check_digest(release: &serde_json::Value, tag: &str, digest: &str) -> Result<()> {
     ensure!(
         release["tag_name"] == tag && release["draft"] == false,
@@ -117,16 +133,42 @@ fn check_digest(release: &serde_json::Value, tag: &str, digest: &str) -> Result<
     Ok(())
 }
 
-fn verify_release(repo: (&str, &str), req: &Request, digest: &str) -> Result<()> {
+fn verify_release(project: &Project, req: &Request, digest: &str) -> Result<()> {
+    let (proxy, github_pat) = match &req.source {
+        Source::MirrorChyan { sha256 } => {
+            ensure!(
+                project
+                    .mirrorchyan_rid
+                    .as_deref()
+                    .is_some_and(|id| !id.is_empty()),
+                "missing MirrorChyan resource"
+            );
+            let expected = sha256.strip_prefix("sha256:").unwrap_or(sha256);
+            ensure!(
+                expected.len() == 64
+                    && expected.bytes().all(|b| b.is_ascii_hexdigit())
+                    && digest.eq_ignore_ascii_case(expected),
+                "MirrorChyan digest mismatch"
+            );
+            return Ok(());
+        }
+        Source::GitHub { proxy, github_pat } => (proxy, github_pat),
+    };
+    let repo = project
+        .github
+        .as_deref()
+        .and_then(repository)
+        .context("unsupported project repository")?;
     let mut client = reqwest::blocking::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .user_agent("MXU")
         .timeout(Duration::from_secs(25));
-    if let Some(proxy) = req.proxy.as_deref().filter(|s| !s.is_empty()) {
+    if let Some(proxy) = proxy.as_deref().filter(|s| !s.is_empty()) {
         client =
             client.proxy(reqwest::Proxy::all(proxy).map_err(|_| anyhow::anyhow!("invalid proxy"))?);
     }
     let client = client.build()?;
+    let digest = format!("sha256:{digest}");
     let target = version(&req.version)?;
     let url = format!(
         "https://api.github.com/repos/{}/{}/releases/tags",
@@ -134,7 +176,7 @@ fn verify_release(repo: (&str, &str), req: &Request, digest: &str) -> Result<()>
     );
     for tag in [format!("v{target}"), target.to_string()] {
         let mut get = client.get(format!("{url}/{tag}"));
-        if let Some(pat) = req.github_pat.as_deref().filter(|p| !p.trim().is_empty()) {
+        if let Some(pat) = github_pat.as_deref().filter(|p| !p.trim().is_empty()) {
             get = get.bearer_auth(pat);
         }
         let response = get.send()?;
@@ -142,7 +184,7 @@ fn verify_release(repo: (&str, &str), req: &Request, digest: &str) -> Result<()>
             continue;
         }
         let release: serde_json::Value = response.error_for_status()?.json()?;
-        return check_digest(&release, &tag, digest);
+        return check_digest(&release, &tag, &digest);
     }
     bail!("release not found")
 }
@@ -192,7 +234,6 @@ fn stage(app: &Path, req: &Request, work: &Path) -> Result<PathBuf> {
         target.cmp_precedence(&version(&project.version)?).is_gt(),
         "not an upgrade"
     );
-    let repo = repository(&project.github).context("unsupported project repository")?;
     let cache = utils::get_app_data_dir()
         .map_err(anyhow::Error::msg)?
         .join("cache")
@@ -211,7 +252,7 @@ fn stage(app: &Path, req: &Request, work: &Path) -> Result<PathBuf> {
     fs::copy(&source, &copy)?;
     let mut hash = Sha256::new();
     io::copy(&mut fs::File::open(&copy)?, &mut hash)?;
-    verify_release(repo, req, &format!("sha256:{:x}", hash.finalize()))?;
+    verify_release(&project, req, &format!("{:x}", hash.finalize()))?;
     let mount = tempfile::tempdir()?;
     run(Command::new("/usr/bin/hdiutil")
         .args([
@@ -251,20 +292,35 @@ fn stage(app: &Path, req: &Request, work: &Path) -> Result<PathBuf> {
         installed.id == next.id
             && installed.executable == next.executable
             && pi.name == project.name
-            && repository(&pi.github) == Some(repo)
+            && pi.github.as_deref().and_then(repository)
+                == project.github.as_deref().and_then(repository)
+            && (!matches!(req.source, Source::MirrorChyan { .. })
+                || pi.mirrorchyan_rid == project.mirrorchyan_rid)
             && version(&pi.version)? == target,
         "project, bundle or version mismatch"
     );
-    let arch = if cfg!(target_arch = "aarch64") {
-        "arm64"
-    } else {
-        "x86_64"
-    };
-    run(Command::new("/usr/bin/lipo")
-        .args(["-verify_arch", arch])
-        .arg(staged.join("Contents/MacOS").join(next.executable)))?;
     verify_signature(app, &staged)?;
+    verify_architecture(&staged, &super::system::get_arch())?;
     Ok(staged)
+}
+
+// Use the same host architecture as the downloader. Under Rosetta, invoking
+// lipo can itself fail when the installed developer tools are arm64-only.
+fn verify_architecture(app: &Path, host: &str) -> Result<()> {
+    let arch = match host {
+        "arm64" | "aarch64" => NSBundleExecutableArchitectureARM64,
+        "x86_64" => NSBundleExecutableArchitectureX86_64,
+        _ => bail!("unsupported macOS architecture: {host}"),
+    };
+    let path = NSString::from_str(app.to_str().context("invalid application path")?);
+    let slices = NSBundle::bundleWithPath(&path)
+        .and_then(|bundle| bundle.executableArchitectures())
+        .context("cannot read bundle architectures")?;
+    ensure!(
+        slices.containsObject(&NSNumber::new_u32(arch)),
+        "update does not support {host}"
+    );
+    Ok(())
 }
 
 fn exchange(app: &Path, staged: &Path) -> Result<()> {
@@ -281,7 +337,10 @@ fn exchange(app: &Path, staged: &Path) -> Result<()> {
 const RECOVERY_ENV: &str = "MXU_DMG_RECOVERY";
 
 #[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Recovery {
+    download_source: String,
+    sha256: Option<String>,
     version: String,
     image: PathBuf,
     restored: bool,
@@ -495,7 +554,14 @@ pub fn run_helper() -> Result<()> {
             }
             // The failed process may already have consumed both WebView storage keys.
             // The helper is the only process that knows if the swap actually happened.
+            // Do not expose the GitHub token or proxy in the recovery environment.
+            let (source, sha256) = match req.source {
+                Source::GitHub { .. } => ("github", None),
+                Source::MirrorChyan { sha256 } => ("mirrorchyan", Some(sha256)),
+            };
             let recovery = Recovery {
+                download_source: source.into(),
+                sha256,
                 version: req.version,
                 image: req.image,
                 restored: swapped,
@@ -606,6 +672,60 @@ pub async fn install_dmg(app: tauri::AppHandle, request: Request) -> Result<bool
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn mirror_verification_needs_only_the_digest_from_its_own_response() {
+        let project = Project {
+            name: "example".into(),
+            version: "1.0.0".into(),
+            github: None,
+            mirrorchyan_rid: Some("example".into()),
+        };
+        let digest = "ab".repeat(32);
+        let request = |hash: &str| {
+            serde_json::from_value::<Request>(json!({
+                "image":"/fixture/app.dmg","version":"2.0.0","skipStartupTasks":false,
+                "downloadSource":"mirrorchyan","sha256":hash
+            }))
+            .unwrap()
+        };
+        assert!(verify_release(&project, &request(&digest.to_uppercase()), &digest).is_ok());
+        for bad in ["", "abcd", &"ef".repeat(32)] {
+            assert!(verify_release(&project, &request(bad), &digest).is_err());
+        }
+    }
+
+    #[test]
+    fn use_the_host_slice_for_a_translated_client() -> Result<()> {
+        // A thin ARM64 image must be accepted for an Apple Silicon host
+        // independently of the architecture running the updater.
+        let temp = tempfile::tempdir()?;
+        let bundle = temp.path().join("Example.app");
+        let macos = bundle.join("Contents/MacOS");
+        fs::create_dir_all(&macos)?;
+        fs::write(
+            bundle.join("Contents/Info.plist"),
+            r#"<plist version="1.0"><dict><key>CFBundleExecutable</key><string>Example</string><key>CFBundleIdentifier</key><string>org.example.arch-test</string></dict></plist>"#,
+        )?;
+        let header = [
+            0xfeed_facfu32,
+            NSBundleExecutableArchitectureARM64,
+            0,
+            2,
+            0,
+            0,
+            0,
+            0,
+        ];
+        let mut contents: Vec<u8> = header.into_iter().flat_map(u32::to_le_bytes).collect();
+        contents.resize(4096, 0);
+        fs::write(macos.join("Example"), contents)?;
+        verify_architecture(&bundle, "arm64")?;
+        verify_architecture(&bundle, "aarch64")?;
+        assert!(verify_architecture(&bundle, "x86_64").is_err());
+        assert!(verify_architecture(&bundle, "unknown").is_err());
+        Ok(())
+    }
 
     #[test]
     fn only_github_project_urls_are_accepted() {

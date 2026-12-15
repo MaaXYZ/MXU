@@ -16,7 +16,7 @@ import * as semver from 'semver';
 import i18n from 'i18next';
 
 import { backupConfigBeforeUpdate } from './configService';
-import { downloadWithProxy } from './proxyService';
+import { downloadWithProxy, proxySettingsForUpdateDownload } from './proxyService';
 
 const log = loggers.app;
 
@@ -401,6 +401,7 @@ export async function checkUpdate(options: CheckUpdateOptions): Promise<UpdateIn
     fileSize: filesize,
     filename,
     downloadSource: downloadUrl ? 'mirrorchyan' : undefined,
+    sha256: downloadUrl ? data.data.sha256 : undefined,
   };
 }
 
@@ -912,6 +913,8 @@ export async function downloadUpdate(
     log.info(`下载完成 (session ${result.session_id})`);
     // 新的更新包下载完成，允许再次自动安装
     installFailedInSession = false;
+    const state = useAppStore.getState();
+    if (state.failedDmgVersion) state.setFailedDmgVersion(null);
     log.info(`实际保存路径: ${result.actual_save_path}`);
     if (result.detected_filename) {
       log.info(`检测到文件名: ${result.detected_filename}`);
@@ -1002,6 +1005,7 @@ export async function checkAndPrepareDownload(
         fileSize: githubDownload.size,
         filename: githubDownload.filename,
         downloadSource: 'github',
+        sha256: undefined,
       };
     }
 
@@ -1162,7 +1166,12 @@ export async function installUpdate(
       await backupConfigBeforeUpdate(dataPath, projectName);
       if (zipPath.toLowerCase().endsWith('.dmg') && useAppStore.getState().backendOS === 'macos') {
         const state = useAppStore.getState();
-        if (state.projectInterface?.github) {
+        const info = state.updateInfo;
+        const source = info?.versionName === newVersion ? info.downloadSource : undefined;
+        // 未知来源、旧缓存及缺少摘要的镜像沿用系统打开方式，不能拿其他源的摘要代替。
+        const github = source === 'github' && state.projectInterface?.github;
+        const mirror = source === 'mirrorchyan' && info?.sha256;
+        if (github || mirror) {
           if (
             state.instances.some((i) => i.isRunning) ||
             Object.values(state.instanceStarting).some((count) => count > 0)
@@ -1172,7 +1181,7 @@ export async function installUpdate(
           onProgress?.('preparingDmg');
           // 旧进程退出前写入待核对的版本。只有新进程实际加载目标版本才显示更新完成。
           saveUpdateCompleteInfo({
-            previousVersion: state.projectInterface.version || '',
+            previousVersion: state.projectInterface?.version || '',
             newVersion,
             releaseNote: state.updateInfo?.releaseNote ?? '',
             channel: state.updateInfo?.channel,
@@ -1188,8 +1197,17 @@ export async function installUpdate(
               request: {
                 image: zipPath,
                 version: newVersion,
-                githubPat: state.mirrorChyanSettings.githubPat || undefined,
-                proxy: state.proxySettings?.url,
+                ...(mirror
+                  ? { downloadSource: 'mirrorchyan', sha256: mirror }
+                  : {
+                      downloadSource: 'github',
+                      githubPat: state.mirrorChyanSettings.githubPat || undefined,
+                      proxy: proxySettingsForUpdateDownload(
+                        'github',
+                        state.proxySettings,
+                        state.mirrorChyanSettings.cdk,
+                      )?.url,
+                    }),
                 skipStartupTasks: state.autoTasksRanInSession,
               },
             });
@@ -1373,7 +1391,11 @@ export async function installUpdate(
       }
     }
   } catch (error) {
-    installFailedInSession = true;
+    if (zipPath.toLowerCase().endsWith('.dmg') && useAppStore.getState().backendOS === 'macos') {
+      suppressDmgAutoRetry(newVersion);
+    } else {
+      installFailedInSession = true;
+    }
     throw error;
   } finally {
     isInstalling = false;
@@ -1434,10 +1456,31 @@ export interface PendingUpdateInfo {
   fileSize?: number;
   updateType?: 'incremental' | 'full';
   downloadSource?: 'mirrorchyan' | 'github';
+  sha256?: string;
   timestamp: number;
 }
 
-function markDmgForRetry(image: string, version: string, reason: PendingUpdateInfo['dmgRetry']) {
+// 只保存与实际下载包一起返回的元数据，不持久化临时 URL、代理或凭据。
+export function saveDownloadedUpdate(info: UpdateInfo, path: string) {
+  savePendingUpdateInfo({
+    versionName: info.versionName,
+    releaseNote: info.releaseNote,
+    channel: info.channel,
+    downloadSavePath: path,
+    fileSize: info.fileSize,
+    updateType: info.updateType,
+    downloadSource: info.downloadSource,
+    sha256: info.downloadSource === 'mirrorchyan' ? info.sha256 : undefined,
+    timestamp: Date.now(),
+  });
+}
+
+function markDmgForRetry(
+  image: string,
+  version: string,
+  reason: PendingUpdateInfo['dmgRetry'],
+  recovery?: DmgRecovery,
+) {
   const info = useAppStore.getState().updateInfo;
   let previous: PendingUpdateInfo | undefined;
   try {
@@ -1456,11 +1499,16 @@ function markDmgForRetry(image: string, version: string, reason: PendingUpdateIn
           releaseNote: info?.releaseNote ?? '',
           timestamp: Date.now(),
         }),
+    downloadSource:
+      recovery?.downloadSource ?? (same ? previous?.downloadSource : info?.downloadSource),
+    sha256: recovery ? recovery.sha256 : same ? previous?.sha256 : info?.sha256,
     dmgRetry: reason,
   });
 }
 
 interface DmgRecovery {
+  downloadSource?: UpdateInfo['downloadSource'];
+  sha256?: string;
   image: string;
   version: string;
   restored: boolean;
@@ -1475,14 +1523,15 @@ export async function recoverDmgUpdate(): Promise<boolean> {
   });
   if (!report) return false;
   const reason = report.restored ? 'dmgRestored' : report.manual ? 'dmgManual' : 'dmgFailed';
-  markDmgForRetry(report.image, report.version, reason);
+  markDmgForRetry(report.image, report.version, reason, report);
   consumeUpdateCompleteInfo();
-  installFailedInSession = true;
+  suppressDmgAutoRetry(report.version);
   log.warn('DMG update recovery', report.version, reason);
   return true;
 }
 
-export function suppressDmgAutoRetry() {
+export function suppressDmgAutoRetry(version: string) {
+  useAppStore.getState().setFailedDmgVersion(version);
   installFailedInSession = true;
 }
 
