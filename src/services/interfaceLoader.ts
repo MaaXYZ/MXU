@@ -373,6 +373,7 @@ function getUnsupportedControllerTypes(
   // 非 Windows 系统不支持 Win32 和 Gamepad
   if (platform !== 'windows') {
     unsupported.add('Win32');
+    unsupported.add('Win32ChildSession');
     unsupported.add('Gamepad');
   }
   // 非 macOS 系统不支持原生 macOS 控制器和 PlayCover

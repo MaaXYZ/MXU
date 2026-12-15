@@ -421,13 +421,17 @@ test('PI controller configuration reaches the v6 native controller interfaces', 
   const fixedSocket = '/run/user/1000/wayland-1';
   for (const method of ['ExtImage', 'Weston']) {
     const fixed = linux(method, fixedSocket);
-    assert.equal(controllers.getLinuxDiscoveryNeeds(fixed).needWlrSocket, false);
+    assert.equal(controllers.getLinuxDiscoveryNeeds(fixed).needWlrSocket, method === 'Weston');
     for (const discovery of [{}, socket]) {
       const config = controllers.buildLinuxControllerConfig(fixed, discovery);
       assert.ok(config.type === 'Linux');
-      assert.equal(config.wlr_socket_path, fixedSocket);
-      assert.equal(config.weston_socket_path, method === 'Weston' ? fixedSocket : undefined);
-      assert.equal(controllers.getLinuxDeviceName(fixed, discovery), 'wayland-1');
+      const selected = 'wlrSocketPath' in discovery ? discovery.wlrSocketPath : undefined;
+      assert.equal(config.wlr_socket_path, method === 'Weston' ? selected : fixedSocket);
+      assert.equal(config.weston_socket_path, method === 'Weston' ? selected : undefined);
+      assert.equal(
+        controllers.getLinuxDeviceName(fixed, discovery),
+        method === 'Weston' ? selected || 'Linux' : 'wayland-1',
+      );
     }
   }
   const desktop = { name: 'Win32', type: 'Win32' as const };
@@ -443,4 +447,109 @@ test('PI controller configuration reaches the v6 native controller interfaces', 
   assert.ok(custom.type === 'Custom');
   assert.equal(custom.name, 'Device');
   assert.ok(!('library' in custom) && !('config' in custom));
+});
+
+test('PI v2.13 only allows deferred binding for an explicit, unfiltered Win32 declaration', () => {
+  const desktop = { name: 'desktop', type: 'Win32' as const, win32: { deferred_binding: true } };
+  assert.ok(controllers.connectsWithoutTarget(desktop));
+  assert.equal(controllers.buildProjectConnection(desktop)?.config.type, 'Win32Deferred');
+  for (const key of ['class_regex', 'window_regex']) {
+    assert.throws(
+      () =>
+        controllers.buildProjectConnection({ ...desktop, win32: { ...desktop.win32, [key]: '' } }),
+      /deferred_binding/,
+    );
+  }
+  assert.equal(controllers.buildProjectConnection({ name: 'desktop', type: 'Win32' }), null);
+  assert.equal(
+    controllers.buildProjectConnection({ name: 'desktop', type: 'Win32ChildSession' })?.config.type,
+    'Win32ChildSession',
+  );
+  assert.equal(controllers.requiresUnlockedWorkstation('Win32ChildSession'), false);
+  const mac = controllers.buildDesktopWindowControllerConfig(
+    { name: 'mac', type: 'MacOS', macos: { input: 'Gesture' } },
+    1,
+  );
+  assert.ok(mac?.type === 'MacOS' && mac.input_method === 4);
+});
+
+test('HDC matches both fields and Browser uses the declared connection on reconnect', () => {
+  const device = { name: 'phone', hdc_path: '/bin/hdc', hdc_serial: '123' };
+  const phone = controllers.buildProjectConnection({ name: 'system', type: 'HarmonyOS' }, device);
+  assert.equal(controllers.matchControllerTarget([device]), device);
+  assert.deepEqual(phone?.saved, {
+    harmonyos: { hdc_path: device.hdc_path, hdc_serial: device.hdc_serial },
+  });
+  for (const changed of [{ hdc_path: 'other' }, { hdc_serial: '456' }]) {
+    assert.equal(
+      controllers.matchControllerTarget([{ ...device, ...changed }], phone?.saved),
+      undefined,
+    );
+  }
+  const page = { title: 'Test', url: 'https://example.org', target_id: 'tab' };
+  const item = { type: 'Browser' as const, name: 'Web' };
+  const attach = controllers.buildProjectConnection(item, page, { executable: 'other' });
+  assert.equal(controllers.matchControllerTarget([page]), undefined);
+  assert.equal(controllers.matchControllerTarget([page], attach?.saved), page);
+  assert.ok(attach?.config.type === 'Browser' && !('executable' in attach.config));
+  assert.equal(
+    controllers.matchControllerTarget([{ ...page, target_id: 'new' }], attach.saved),
+    undefined,
+  );
+  const endpoint = controllers.buildProjectConnection(
+    { ...item, browser: { connection: 'Endpoint', endpoint: 'http://localhost:9222' } },
+    page,
+    { endpoint: 'http://other' },
+  );
+  assert.equal(endpoint?.saved?.browser?.endpoint, 'http://localhost:9222');
+  const launch = controllers.buildProjectConnection(
+    { ...item, browser: { connection: 'Launch', url: page.url } },
+    page,
+    { executable: 'chrome' },
+  );
+  assert.ok(
+    launch?.config.type === 'Browser' &&
+      launch.config.target_id === '' &&
+      launch.config.executable === 'chrome',
+  );
+});
+
+test('HarmonyOS uses Android single keys and browser and child desktop use Windows keys', () => {
+  const generate = (type: 'Browser' | 'Win32ChildSession' | 'HarmonyOS', combo: string) => {
+    const pi = {
+      ...project(),
+      controller: [{ name: 'Desktop', type }],
+      option: {
+        Parent: {
+          type: 'hotkey' as const,
+          hotkeys: [{ name: 'combo', default: combo }],
+          pipeline_override: { Node: { key: '{combo}' } },
+        },
+      },
+    };
+    const optionValues = helpers.initializeAllOptionValues(['Parent'], pi.option);
+    const task = { id: 't', taskName: 'Run', enabled: true, expanded: true, optionValues };
+    return JSON.parse(pipeline.generateTaskPipelineOverride(task, pi, 'Desktop', 'Base'))[0].Node
+      .key;
+  };
+  assert.equal(generate('HarmonyOS', 'A'), 29);
+  assert.throws(() => generate('HarmonyOS', 'Ctrl+A'), /HarmonyOS|鸿蒙|鴻蒙/);
+  assert.equal(generate('Win32ChildSession', 'A'), 65);
+  assert.equal(generate('Browser', 'A'), 65);
+});
+
+test('PI reports v2.13.0 and passes the declaration without local target data to agents', async () => {
+  const { buildPiEnvVars } = await server.ssrLoadModule('/src/utils/piEnv.ts');
+  for (const type of ['HarmonyOS', 'Win32ChildSession', 'Browser'] as const) {
+    const controller = { name: 'PI', type };
+    const projectInterface = { ...project(), controller: [controller] };
+    const env = buildPiEnvVars({
+      projectInterface,
+      controllerName: controller.name,
+      language: 'zh-CN',
+      maaVersion: 'v6.1.0-rc.1',
+    });
+    assert.equal(env.PI_INTERFACE_VERSION, 'v2.13.0');
+    assert.deepEqual(JSON.parse(env.PI_CONTROLLER), controller);
+  }
 });

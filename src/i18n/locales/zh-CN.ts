@@ -1,5 +1,6 @@
 export default {
   pi: {
+    harmonyModifiers: '鸿蒙设备不支持组合快捷键。',
     missingHotkeyKey: '快捷键“{{combo}}”缺少 {{placeholder}} 引用的按键。',
     PI_DISPLAY_OPTIONS_INVALID: '请只配置一种截图缩放模式，并使用正整数尺寸。',
     PI_DISPLAY_OPTIONS_UNSUPPORTED: '当前 MaaFramework 不支持此截图模式，请更新资源包。',
@@ -472,6 +473,14 @@ export default {
     frameworkVersionRequired: '此连接需要 MaaFramework {{version}} 或更高版本',
     methodInvalid: 'interface.json 中的 {{field}} 取值无效，请按 PI 协议指定一种支持的方式。',
     windowRegexInvalid: '请检查 interface.json 中的窗口匹配正则表达式。',
+    browserEndpoint: '请输入 CDP 地址',
+    browserExecutable: '浏览器可执行文件路径（可选）',
+    browserProfile: '浏览器用户数据目录（可选）',
+    childBusy: '正在连接 Windows 子桌面，请稍候。',
+    childFailed: '无法连接 Windows 子桌面，请检查系统授权。',
+    childSessionHint: '连接后，可在全屏预览中点击操作或退出应用。停止任务或断开连接不会关闭应用。',
+    childLaunchHint: '此程序在主桌面运行。要在子桌面启动应用，请使用项目提供的启动任务。',
+    childTerminateHint: '按名称结束进程也可能关闭主桌面的同名程序。建议使用项目提供的关闭任务。',
     customControllerNotDeclared: '当前项目未声明所选的自定义控制器。',
     customConfigInvalid: '请检查 interface.json 中自定义控制器的 library 和 config 字段。',
     customLibraryInvalid: '自定义控制器动态库必须是项目目录中可读取的文件。',

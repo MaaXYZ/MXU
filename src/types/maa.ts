@@ -85,7 +85,27 @@ export interface GamepadControllerConfig extends ControllerDisplayOptions {
 }
 
 /** 控制器配置 */
+export type ControllerTarget =
+  | { name: string; hdc_path: string; hdc_serial: string }
+  | { title: string; url: string; target_id: string };
+
 export type ControllerConfig =
+  | ({
+      type: 'HarmonyOS';
+      name: string;
+      hdc_path: string;
+      hdc_serial: string;
+    } & ControllerDisplayOptions)
+  | ({
+      type: 'Browser';
+      name: string;
+      target_id: string;
+      endpoint?: string;
+      executable?: string;
+      user_data_dir?: string;
+    } & ControllerDisplayOptions)
+  | ({ type: 'Win32ChildSession'; name: string } & ControllerDisplayOptions)
+  | ({ type: 'Win32Deferred'; name: string } & Omit<Win32ControllerConfig, 'type' | 'handle'>)
   | AdbControllerConfig
   | Win32ControllerConfig
   | MacOSControllerConfig
@@ -174,6 +194,7 @@ export const MacOSInputMethod = {
   None: 0n,
   GlobalEvent: 1n,
   PostToPid: 1n << 1n,
+  Gesture: 1n << 2n,
 } as const;
 
 /** macOS 截图方法名称映射 */
@@ -185,6 +206,7 @@ export const MacOSScreencapMethodNames: Record<string, bigint> = {
 export const MacOSInputMethodNames: Record<string, bigint> = {
   GlobalEvent: MacOSInputMethod.GlobalEvent,
   PostToPid: MacOSInputMethod.PostToPid,
+  Gesture: MacOSInputMethod.Gesture,
 };
 
 /** 解析 macOS 截图方法名称；协议未提供默认值时使用 ScreenCaptureKit */

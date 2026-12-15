@@ -549,6 +549,10 @@ export const useAppStore = create<AppState>()(
     },
 
     removeInstance: (id) => {
+      // Release the controller (including any owned browser or child desktop) on tab close.
+      void maaService
+        .destroyInstance(id)
+        .catch((err) => loggers.app.warn('销毁实例失败:', id, err));
       get().clearControllerRuntimeState(id);
 
       set((state) => {

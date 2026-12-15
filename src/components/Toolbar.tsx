@@ -42,6 +42,11 @@ import {
   buildDesktopWindowControllerConfig,
   buildLinuxControllerConfig,
   buildCustomControllerConfig,
+  buildProjectConnection,
+  connectsWithoutTarget,
+  needsControllerTarget,
+  matchControllerTarget,
+  targetName,
   getDesktopWindowFilters,
   findMatchingAdbDevice,
   getLinuxDeviceName,
@@ -98,7 +103,7 @@ async function discoverLinuxControllerConfig(
   let gamescopeInstance: GamescopeInstance | undefined;
 
   if (needs.needWlrSocket) {
-    const sockets = await maaService.findWlrootsSockets();
+    const sockets = await maaService.findWlrootsSockets(controller.linux?.screencap === 'Weston');
     const matched = savedDevice?.wlrSocketPath
       ? sockets.find((s) => s === savedDevice.wlrSocketPath)
       : sockets[0];
@@ -464,6 +469,13 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       if (!controller) {
         return failStart(t('errors.controllerNotFound'));
       }
+      if (
+        controller.type === 'Browser' &&
+        needsControllerTarget(controller) &&
+        !savedDevice?.browser?.target_id
+      ) {
+        return failStart(t('controller.selectDevice'));
+      }
 
       // 只有依赖 Windows 交互式桌面的实际控制器才受锁屏限制。
       // ADB、Linux 和 PlayCover 均可在锁屏时运行。
@@ -617,7 +629,8 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
             // 所有前置程序执行完毕后，等待设备/窗口就绪再连接
             if (needsReconnect) {
               const controllerType = controller.type;
-              const isWindowType = isDesktopWindowControllerType(controllerType);
+              const isWindowType =
+                !connectsWithoutTarget(controller) && isDesktopWindowControllerType(controllerType);
               log.info(`实例 ${targetInstance.name}: 等待${isWindowType ? '窗口' : '设备'}就绪...`);
               if (isWindowType) {
                 addLog(targetId, {
@@ -648,7 +661,14 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
                     } else {
                       deviceFound = devices.length > 0;
                     }
-                  } else if (isDesktopWindowControllerType(controllerType)) {
+                  } else if (needsControllerTarget(controller)) {
+                    const targets = await maaService.findControllerTargets(
+                      controller.name,
+                      controller.type,
+                      savedDevice?.browser,
+                    );
+                    deviceFound = !!matchControllerTarget(targets, savedDevice);
+                  } else if (isWindowType) {
                     const { classRegex, titleRegex } = getDesktopWindowFilters(controller);
                     const windows = await maaService.findWin32Windows(classRegex, titleRegex);
                     if (savedDevice?.windowName) {
@@ -660,6 +680,13 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
                     deviceFound = true;
                   }
                 } catch (searchErr) {
+                  if (
+                    /BROWSER_ENDPOINT_REQUIRED|PI_CONTROLLER_METHOD_INVALID|PI_CONTROLLER_NOT_DECLARED|CONTROLLER_MAAFW_VERSION_REQUIRED/.test(
+                      String(searchErr),
+                    )
+                  ) {
+                    return failStart(controllerErrorMessage(searchErr));
+                  }
                   log.warn(
                     `实例 ${targetInstance.name}: ${isWindowType ? '窗口' : '设备'}搜索出错:`,
                     searchErr,
@@ -695,7 +722,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
                           }),
                         });
                       }
-                    } else if (isDesktopWindowControllerType(controllerType)) {
+                    } else if (isWindowType) {
                       const { classRegex, titleRegex } = getDesktopWindowFilters(controller);
                       const windows = await maaService.findWin32Windows(classRegex, titleRegex);
                       if (windows.length > 0) {
@@ -776,10 +803,24 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
           });
 
           let config: ControllerConfig | null = null;
+          let connectedDevice: SavedDeviceInfo | undefined;
           let deviceName = '';
           let targetType: 'device' | 'window' = 'device';
 
-          if (controller?.type === 'IOS') {
+          if (needsControllerTarget(controller) || connectsWithoutTarget(controller)) {
+            const local = savedDevice?.browser;
+            const target = needsControllerTarget(controller)
+              ? matchControllerTarget(
+                  await maaService.findControllerTargets(controller.name, controller.type, local),
+                  savedDevice,
+                )
+              : undefined;
+            const connection = buildProjectConnection(controller, target, local);
+            if (!connection) return failStart(t('taskList.autoConnect.noDeviceFound'));
+            config = connection.config;
+            deviceName = target ? targetName(target) : controller.name;
+            connectedDevice = connection.saved;
+          } else if (controller?.type === 'IOS') {
             const udid =
               controller.ios?.udid ||
               savedDevice?.iosUdid ||
@@ -924,7 +965,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
 
           onPhaseChange?.('connecting');
 
-          const maxRetries = 3;
+          const maxRetries = config.type === 'Win32ChildSession' ? 1 : 3;
           let connectResult = false;
 
           for (let retry = 0; retry < maxRetries && !connectResult; retry++) {
@@ -947,9 +988,10 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
             // Only this globally unique action ID can complete this connection.
             connectResult = (await waitForCtrlResult(ctrlId)) === 'succeeded';
             if (connectResult) {
-              if (config.type === 'IOS')
-                useAppStore.getState().setInstanceSavedDevice(targetId, { iosUdid: config.udid });
               setInstanceConnectionStatus(targetId, 'Connected');
+              if (config.type === 'IOS') connectedDevice = { iosUdid: config.udid };
+              if (connectedDevice)
+                useAppStore.getState().setInstanceSavedDevice(targetId, connectedDevice);
             }
           }
 

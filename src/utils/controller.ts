@@ -1,6 +1,6 @@
 import { getControllerDisplayOptions } from '@/utils/controllerDisplay';
 import type { ControllerItem, ControllerType, SavedDeviceInfo } from '@/types/interface';
-import type { AdbDevice, ControllerConfig } from '@/types/maa';
+import type { AdbDevice, ControllerConfig, ControllerTarget } from '@/types/maa';
 import { hasValidUinputDimensions } from '@/utils/linuxUinput';
 import {
   LinuxInputMethod,
@@ -82,11 +82,19 @@ export function buildDesktopWindowControllerConfig(
   handle: number,
 ): ControllerConfig | null {
   if (controller?.type === 'Win32') {
-    if (!handle) return null;
+    const deferred = controller.win32?.deferred_binding === true;
+    if (
+      deferred &&
+      (controller.win32?.class_regex !== undefined || controller.win32?.window_regex !== undefined)
+    ) {
+      throw new Error('PI_CONTROLLER_METHOD_INVALID: win32.deferred_binding');
+    }
+    if (!deferred && !handle) return null;
     const { screencap = 'FramePool', mouse = 'Seize', keyboard = 'Seize' } = controller.win32 ?? {};
     return {
-      type: 'Win32',
-      handle,
+      ...(deferred
+        ? { type: 'Win32Deferred' as const, name: controller.name }
+        : { type: 'Win32' as const, handle }),
       screencap_method: parseWindowsMethod('win32.screencap', screencap),
       mouse_method: parseWindowsMethod('win32.mouse', mouse),
       keyboard_method: parseWindowsMethod('win32.keyboard', keyboard),
@@ -128,6 +136,9 @@ export function buildCustomControllerConfig(controller: ControllerItem): Control
 const WORKSTATION_UNLOCK_REQUIREMENT: Record<ControllerType, boolean> = {
   Adb: false,
   IOS: false,
+  Browser: false,
+  HarmonyOS: false,
+  Win32ChildSession: false,
   Win32: true,
   MacOS: false,
   Linux: false,
@@ -167,11 +178,11 @@ export function getLinuxDiscoveryNeeds(
 
   return {
     needWlrSocket:
-      !linux?.wlr_socket_path &&
-      (screencap === LinuxScreencapMethod.Weston ||
-        screencap === LinuxScreencapMethod.ExtImage ||
-        screencap === LinuxScreencapMethod.Wlr ||
-        input === LinuxInputMethod.Wlr),
+      screencap === LinuxScreencapMethod.Weston ||
+      (!linux?.wlr_socket_path &&
+        (screencap === LinuxScreencapMethod.ExtImage ||
+          screencap === LinuxScreencapMethod.Wlr ||
+          input === LinuxInputMethod.Wlr)),
     needGamescopeNode:
       screencap === LinuxScreencapMethod.PipeWire && pipewireSource === 'Gamescope',
     needEisSocket: input === LinuxInputMethod.Libei,
@@ -207,7 +218,10 @@ export function getLinuxDeviceName(
   const input = parseLinuxInputMethod(linux?.input);
   const pipewireSource = linux?.pipewire_source ?? 'Gamescope';
   const { gamescopeDisplayNo } = source;
-  const socket = linux?.wlr_socket_path || source.wlrSocketPath;
+  const socket =
+    screencap === LinuxScreencapMethod.Weston
+      ? source.wlrSocketPath
+      : linux?.wlr_socket_path || source.wlrSocketPath;
   const tokens: string[] = [];
 
   // 截图设备（在前）
@@ -282,7 +296,10 @@ export function buildLinuxControllerConfig(
     throw new Error(uinputDimensionsError);
   }
 
-  const socket = linux?.wlr_socket_path || discovery.wlrSocketPath;
+  const socket =
+    linux?.screencap === 'Weston'
+      ? discovery.wlrSocketPath
+      : linux?.wlr_socket_path || discovery.wlrSocketPath;
   return {
     type: 'Linux',
     screencap_method: parseLinuxScreencapMethod(linux?.screencap),
@@ -297,4 +314,76 @@ export function buildLinuxControllerConfig(
     use_win32_vk_code: linux?.use_win32_vk_code ?? false,
     ...getControllerDisplayOptions(controller),
   };
+}
+
+export function needsControllerTarget(controller: ControllerItem) {
+  return (
+    controller.type === 'HarmonyOS' ||
+    (controller.type === 'Browser' && controller.browser?.connection !== 'Launch')
+  );
+}
+
+export function connectsWithoutTarget(controller: ControllerItem) {
+  return (
+    controller.type === 'Win32ChildSession' ||
+    (controller.type === 'Win32' && controller.win32?.deferred_binding === true) ||
+    (controller.type === 'Browser' && controller.browser?.connection === 'Launch')
+  );
+}
+
+export function matchControllerTarget(targets: ControllerTarget[], saved?: SavedDeviceInfo) {
+  const match = targets.find((target) =>
+    'target_id' in target
+      ? target.target_id === saved?.browser?.target_id
+      : target.hdc_path === saved?.harmonyos?.hdc_path &&
+        target.hdc_serial === saved.harmonyos.hdc_serial,
+  );
+  if (match || saved?.harmonyos || saved?.browser?.target_id) return match;
+  // Browser Attach / Endpoint require an explicit page selection on first use.
+  return targets.length === 1 && 'hdc_serial' in targets[0] ? targets[0] : undefined;
+}
+
+export function targetName(target: ControllerTarget) {
+  return 'target_id' in target ? target.title || target.url : target.name || target.hdc_serial;
+}
+
+export function buildProjectConnection(
+  controller: ControllerItem,
+  target?: ControllerTarget,
+  local?: SavedDeviceInfo['browser'],
+): { config: ControllerConfig; saved?: SavedDeviceInfo } | null {
+  const { type, name } = controller;
+  const display = getControllerDisplayOptions(controller);
+  if (type === 'Win32ChildSession') return { config: { type, name, ...display } };
+  if (type === 'Win32' && controller.win32?.deferred_binding === true) {
+    const config = buildDesktopWindowControllerConfig(controller, 0);
+    return config && { config };
+  }
+  if (type === 'HarmonyOS' && target && 'hdc_serial' in target) {
+    const { hdc_path, hdc_serial } = target;
+    return {
+      config: { type, name, hdc_path, hdc_serial, ...display },
+      saved: { harmonyos: { hdc_path, hdc_serial } },
+    };
+  }
+  if (type === 'Browser') {
+    const options = controller.browser;
+    if (options?.connection === 'Launch') {
+      const browser = {
+        executable: local?.executable || undefined,
+        user_data_dir: local?.user_data_dir || undefined,
+      };
+      return { config: { type, name, target_id: '', ...browser, ...display }, saved: { browser } };
+    }
+    if (!target || !('target_id' in target)) return null;
+    const browser = {
+      target_id: target.target_id,
+      user_data_dir:
+        options?.connection !== 'Endpoint' ? local?.user_data_dir || undefined : undefined,
+      endpoint:
+        options?.connection === 'Endpoint' ? (options.endpoint ?? local?.endpoint) : undefined,
+    };
+    return { config: { type, name, ...browser, ...display }, saved: { browser } };
+  }
+  return null;
 }

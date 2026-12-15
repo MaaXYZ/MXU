@@ -279,7 +279,9 @@ mod tests {
             };
             subscribe("old-view");
             let old = state.screenshot_service.streams.lock().unwrap()["fixture"].clone();
-            destroy_instance_impl(&state, "fixture").unwrap();
+            destroy_instance_impl(state.clone(), "fixture".into())
+                .await
+                .unwrap();
             assert!(old.subscribers.lock().unwrap().is_empty());
             assert!(state.screenshot_service.streams.lock().unwrap().is_empty());
 

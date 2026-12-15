@@ -340,7 +340,7 @@ const HOTKEY_KEY_MAP: Record<string, Record<string, number>> = {
 const convertHotkeyKeyName = (keyName: string, controllerType?: string): number | null => {
   // MacOS 必须使用 CGKeyCode；即使映射表意外缺失，也不能退回 Win32 VK。
   const controllerMap =
-    HOTKEY_KEY_MAP[controllerType || ''] ??
+    HOTKEY_KEY_MAP[controllerType === 'HarmonyOS' ? 'Adb' : controllerType || ''] ??
     (controllerType === 'MacOS' ? undefined : HOTKEY_KEY_MAP.Win32);
   const normalized = keyName.trim().toUpperCase();
   const keyCode = controllerMap?.[normalized];
@@ -461,6 +461,8 @@ const collectOptionOverrides = (
       // 对应 ClickKey / KeyDown 等动作的 `key` 字段（要求 int，见流水线协议）
       if (optionDef.type === 'hotkey') {
         const { primary, modifiers } = splitHotkeyCombo(inputVal);
+        if (controllerType === 'HarmonyOS' && modifiers.length)
+          throw new Error(i18n.t('pi.harmonyModifiers'));
         const resolveKeyCode = (name: string): string => {
           const code = name ? convertHotkeyKeyName(name, controllerType) : null;
           return code !== null ? String(code) : '';

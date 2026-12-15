@@ -240,6 +240,10 @@ pub async fn start_web_server(
         // Maa 设备扫描
         .route("/maa/devices", get(handle_get_adb_devices))
         .route("/maa/ios-devices", get(handle_get_ios_devices))
+        .route(
+            "/maa/controller-targets",
+            axum::routing::post(handle_controller_targets),
+        )
         .route("/maa/windows", get(handle_get_win32_windows))
         .route("/maa/wlroots-sockets", get(handle_get_wlroots_sockets))
         .route(
@@ -633,7 +637,7 @@ async fn handle_put_config(
     Json(request): Json<ConfigSaveRequest>,
 ) -> impl IntoResponse {
     let client_id = request.client_id.clone();
-    match state.app_config.save_config(request) {
+    match state.app_config.save_web_config(request) {
         Ok(snapshot) => {
             emit_config_changed(&state.app_handle, &client_id, &snapshot.revision);
             Json(snapshot).into_response()
@@ -763,6 +767,39 @@ fn controller_origin_allowed(headers: &HeaderMap, dev: bool) -> bool {
     dev && source.port_u16() == Some(1420) && source.host().eq_ignore_ascii_case(target.host())
 }
 
+#[derive(serde::Deserialize)]
+struct TargetRequest {
+    name: String,
+    kind: String,
+    endpoint: Option<String>,
+}
+
+async fn handle_controller_targets(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    Json(request): Json<TargetRequest>,
+) -> impl IntoResponse {
+    if !controller_origin_allowed(&headers, cfg!(debug_assertions)) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    match crate::commands::pi_controller::find_targets(
+        state.app_config,
+        request.name,
+        request.kind,
+        request.endpoint,
+        None,
+    )
+    .await
+    {
+        Ok(targets) => Json(targets).into_response(),
+        Err(error) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": error })),
+        )
+            .into_response(),
+    }
+}
+
 async fn handle_get_ios_devices(
     headers: HeaderMap,
     axum::extract::Query(options): axum::extract::Query<crate::commands::ios::DiscoveryOptions>,
@@ -841,7 +878,7 @@ async fn handle_destroy_instance(
     State(state): State<WebState>,
     axum::extract::Path(instance_id): axum::extract::Path<String>,
 ) -> impl IntoResponse {
-    match destroy_instance_impl(&state.maa_state, &instance_id) {
+    match destroy_instance_impl(state.maa_state, instance_id).await {
         Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -868,8 +905,27 @@ async fn handle_connect_controller(
     axum::extract::Path(instance_id): axum::extract::Path<String>,
     Json(config): Json<ControllerConfig>,
 ) -> impl IntoResponse {
-    if matches!(config, ControllerConfig::Custom { .. })
-        && !controller_origin_allowed(&headers, cfg!(debug_assertions))
+    // A remote client must not choose a host executable or profile directory.
+    if matches!(
+        config,
+        ControllerConfig::Browser {
+            executable: Some(_),
+            ..
+        } | ControllerConfig::Browser {
+            user_data_dir: Some(_),
+            ..
+        }
+    ) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if matches!(
+        config,
+        ControllerConfig::Custom { .. }
+            | ControllerConfig::Win32ChildSession { .. }
+            | ControllerConfig::Win32Deferred { .. }
+            | ControllerConfig::Browser { .. }
+            | ControllerConfig::HarmonyOS { .. }
+    ) && !controller_origin_allowed(&headers, cfg!(debug_assertions))
     {
         return StatusCode::FORBIDDEN.into_response();
     }

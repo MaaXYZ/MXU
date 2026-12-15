@@ -212,6 +212,14 @@ export const getCurrentControllerAndResource = (
   return { controllerName, resourceName };
 };
 
+export const isWin32ChildSession = (state: AppState, instanceId: string) => {
+  const { controllerName } = getCurrentControllerAndResource(state, instanceId);
+  return (
+    state.projectInterface?.controller.find((c) => c.name === controllerName)?.type ===
+    'Win32ChildSession'
+  );
+};
+
 /** 检查任务是否与指定控制器/资源兼容 */
 export const isTaskCompatible = (
   taskDef: TaskItem | undefined | null,

@@ -4,6 +4,8 @@ import { createRoot } from 'react-dom/client';
 import { DashboardView } from '@/components/DashboardView';
 import { ConnectionPanel } from '@/components/ConnectionPanel';
 import { ScreenshotPanel } from '@/components/ScreenshotPanel';
+import { ActionItem } from '@/components/ActionItem';
+import { TaskItem } from '@/components/TaskItem';
 import { Toolbar } from '@/components/Toolbar';
 import { useAppStore } from '@/stores/appStore';
 import { maaService } from '@/services/maaService';
@@ -476,6 +478,244 @@ async function probeProjectConnections() {
   );
 
   render(null);
+  const originalFind = maaService.findControllerTargets;
+  const device = { name: 'Tablet', hdc_path: '/tools/hdc', hdc_serial: '123' };
+  const page = { title: 'PI', url: 'https://example.org', target_id: 'tab' };
+  maaService.findControllerTargets = async (_, kind) => [kind === 'Browser' ? page : device];
+  for (const [controller, saved, expected] of [
+    [{ name: 'child', type: 'Win32ChildSession' }, {}, 'Win32ChildSession'],
+    [
+      { name: 'cold', type: 'Win32', win32: { deferred_binding: true } },
+      { windowName: 'Endfield' },
+      'Win32Deferred',
+    ],
+    [{ name: 'hdc', type: 'HarmonyOS' }, { harmonyos: device }, 'HarmonyOS'],
+    [{ name: 'web', type: 'Browser' }, { browser: { target_id: 'tab' } }, 'Browser'],
+    [
+      { name: 'launch', type: 'Browser', browser: { connection: 'Launch', url: page.url } },
+      {},
+      'Browser',
+    ],
+  ]) {
+    const id = controller.name;
+    const count = connections.length;
+    useAppStore.setState({
+      activeInstanceId: id,
+      instances: [instance(controller, saved)],
+      projectInterface: { ...useAppStore.getState().projectInterface, controller: [controller] },
+      selectedController: { [id]: id },
+      instanceConnectionStatus: {},
+      instanceResourceLoaded: {},
+    });
+    render(<ConnectionPanel />);
+    await settle();
+    button('controller.connect')?.click();
+    await waitFor(() => connections.length > count);
+    const config = connections.at(-1);
+    check(
+      `PI selects ${id} without a Win32 search`,
+      searches.length === 2 &&
+        config?.type === expected &&
+        config.name === id &&
+        (id !== 'hdc' || (config.hdc_path === device.hdc_path && config.hdc_serial === '123')) &&
+        (id !== 'web' || config.target_id === 'tab') &&
+        (id !== 'launch' || config.target_id === ''),
+    );
+    render(null);
+  }
+  const child = { name: 'child', type: 'Win32ChildSession' };
+  useAppStore.setState({
+    activeInstanceId: child.name,
+    instances: [instance(child)],
+    projectInterface: {
+      ...useAppStore.getState().projectInterface,
+      controller: [desktop, child],
+      pretask: [{ exec: 'prepare.exe' }],
+    },
+    selectedController: { child: child.name },
+    instanceConnectionStatus: { child: 'Connected' },
+    instanceResourceLoaded: { child: true },
+    screenshotPanelExpanded: true,
+  });
+  const item = (taskName, optionValues = {}) => (
+    <TaskItem instanceId="child" task={{ id: taskName, taskName, enabled: true, optionValues }} />
+  );
+  const hints = (key) => document.body.textContent.split(i18n.t('controller.' + key)).length - 1;
+  render(
+    <>
+      <ConnectionPanel />
+      <ScreenshotPanel />
+      <ActionItem
+        instanceId="child"
+        action={{ id: 'pre', program: 'pre.exe' }}
+        index={0}
+        total={1}
+      />
+      {item('__MXU_PRETASK__prepare.exe')}
+      {item(task.name)}
+      {item('__MXU_LAUNCH__')}
+      {item('__MXU_KILLPROC__', { __MXU_KILLPROC_SELF_OPTION__: { type: 'switch', value: false } })}
+    </>,
+  );
+  await settle();
+  check(
+    'child session keeps the preview open and warns on host programs and termination by name',
+    useAppStore.getState().screenshotPanelExpanded &&
+      hints('childSessionHint') === 1 &&
+      hints('childLaunchHint') === 3 &&
+      hints('childTerminateHint') === 1,
+  );
+  useAppStore.setState({ screenshotPanelExpanded: false, instanceResourceLoaded: {} });
+  await settle();
+  useAppStore.setState({ instanceResourceLoaded: { child: true } });
+  await settle();
+  check(
+    'child session respects a manually folded preview',
+    !useAppStore.getState().screenshotPanelExpanded,
+  );
+  useAppStore.setState({
+    screenshotPanelExpanded: true,
+    selectedController: { child: desktop.name },
+  });
+  await settle();
+  check(
+    'switching to Win32 restores auto-fold and removes the child session hints',
+    !useAppStore.getState().screenshotPanelExpanded &&
+      !hints('childSessionHint') &&
+      !hints('childLaunchHint') &&
+      !hints('childTerminateHint'),
+  );
+  useAppStore.setState({ selectedController: { child: child.name } });
+  render(
+    item('__MXU_KILLPROC__', { __MXU_KILLPROC_SELF_OPTION__: { type: 'switch', value: true } }),
+  );
+  check('ending MXU itself needs no process name warning', !hints('childTerminateHint'));
+  render(null);
+
+  const mount = async (controller, saved) => {
+    const current = instance(controller, saved);
+    const { id } = current;
+    useAppStore.setState({
+      activeInstanceId: id,
+      instances: [current],
+      projectInterface: { ...useAppStore.getState().projectInterface, controller: [controller] },
+      selectedController: { [id]: id },
+      selectedResource: { [id]: 'Base' },
+      instanceConnectionStatus: { [id]: 'Disconnected' },
+      instanceResourceLoaded: { [id]: true },
+    });
+    render(
+      <>
+        <Toolbar showAddPanel={false} onToggleAddPanel={() => {}} />
+        <ConnectionPanel />
+      </>,
+    );
+    await settle();
+    return current;
+  };
+  const connect = maaService.connectController;
+  const first = await mount({ name: 'first-hdc', type: 'HarmonyOS' });
+  const count = connections.length;
+  maaService.connectController = async (...args) => {
+    await settle(100);
+    return connect(...args);
+  };
+  const firstStarted = await taskStartService.start(first);
+  await settle(150);
+  check(
+    'saving a newly connected HDC device does not trigger a second connection',
+    firstStarted &&
+      connections.length === count + 1 &&
+      useAppStore.getState().instances[0].savedDevice?.harmonyos?.hdc_serial === device.hdc_serial,
+  );
+  render(null);
+
+  const browser = { name: 'tabs', type: 'Browser' };
+  maaService.connectController = connect;
+  const fresh = await mount(browser);
+  const before = connections.length;
+  check(
+    'a sole page still requires user selection before task startup',
+    !(await taskStartService.start(fresh)) && connections.length === before,
+  );
+  render(null);
+
+  maaService.findControllerTargets = async () => [
+    page,
+    { ...page, title: 'Other', target_id: 'other' },
+  ];
+  await mount(browser, { browser: { target_id: page.target_id } });
+  await waitFor(() => useAppStore.getState().instanceConnectionStatus.tabs === 'Connected');
+  deviceButton()?.click();
+  await settle();
+  let attempted;
+  const destroyed = [];
+  maaService.destroyInstance = async (id) => destroyed.push(id);
+  maaService.connectController = async (_, config) => {
+    attempted = config.target_id;
+    throw new Error('BROWSER_PAGE_NOT_FOUND');
+  };
+  [...document.querySelectorAll('#connection-content .mxu-overlay-surface button')]
+    .find((el) => el.textContent.includes('Other'))
+    ?.click();
+  await settle();
+  check(
+    'a disappeared page cannot replace the last connected target',
+    attempted === 'other' &&
+      destroyed.pop() === browser.name &&
+      useAppStore.getState().instanceConnectionStatus.tabs === 'Disconnected' &&
+      useAppStore.getState().instances[0].savedDevice.browser.target_id === page.target_id,
+  );
+  render(null);
+
+  const local = { executable: '/local/chrome', user_data_dir: '/local/profile' };
+  const launch = await mount(
+    { name: 'owned', type: 'Browser', browser: { connection: 'Launch', url: page.url } },
+    { browser: local },
+  );
+  for (const success of [false, true]) {
+    if (success) maaService.connectController = connect;
+    button('controller.connect')?.click();
+    await settle();
+    const saved = useAppStore.getState().instances[0].savedDevice.browser;
+    check(
+      `Web Launch preserves desktop paths on ${success ? 'success' : 'failure'}`,
+      useAppStore.getState().instanceConnectionStatus.owned ===
+        (success ? 'Connected' : 'Disconnected') &&
+        saved.executable === local.executable &&
+        saved.user_data_dir === local.user_data_dir,
+    );
+  }
+  render(null);
+  useAppStore.setState({ instances: [launch, first] });
+  useAppStore.getState().startTabCloseAnimation(launch.id);
+  await settle(160);
+  check('closing a tab releases its backend instance', destroyed.join() === launch.id);
+
+  const invalid = await mount({ name: 'invalid', type: 'Browser' });
+  render(<Toolbar showAddPanel={false} onToggleAddPanel={() => {}} />);
+  await settle();
+  const { setPreActionStop, runAction } = maaService;
+  maaService.setPreActionStop = async () => {};
+  maaService.runAction = async () => 0;
+  let attempts = 0;
+  maaService.findControllerTargets = async () => {
+    attempts++;
+    throw new Error('PI_CONTROLLER_METHOD_INVALID: browser.regex');
+  };
+  const invalidStarted = await taskStartService.start({
+    ...invalid,
+    savedDevice: { browser: { target_id: page.target_id } },
+    preActions: [{ program: 'launch', enabled: true }],
+  });
+  check(
+    'invalid page filters fail immediately after pre-actions',
+    !invalidStarted && attempts === 1,
+  );
+  render(null);
+  Object.assign(maaService, { setPreActionStop, runAction });
+  maaService.findControllerTargets = originalFind;
+
   const custom = { name: 'custom', type: 'Custom', custom: { library: 'fixture' } };
   const other = { ...instance(custom), id: 'other' };
   for (const result of ['Succeeded', 'Failed']) {

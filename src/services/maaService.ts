@@ -8,6 +8,7 @@ import type {
   Win32Window,
   GamescopeInstance,
   ControllerConfig,
+  ControllerTarget,
   ConnectionStatus,
   TaskStatus,
   AgentConfig,
@@ -15,7 +16,7 @@ import type {
   ControllerTelemetryInfo,
   InstanceRuntimeInfo,
 } from '@/types/maa';
-import type { IOSConfig } from '@/types/interface';
+import type { IOSConfig, SavedDeviceInfo } from '@/types/interface';
 import { loggers } from '@/utils/logger';
 import { redactSecretsInText } from '@/utils/passwordOptionValues';
 import { localizeTaskError } from '@/utils/taskErrors';
@@ -52,6 +53,14 @@ export function localizeControllerError(error: unknown): unknown {
   }
 
   const controllerErrors = {
+    BROWSER_ENDPOINT_REQUIRED: 'controller.browserEndpoint',
+    BROWSER_PAGE_NOT_FOUND: 'controller.savedDeviceNotFound',
+    HARMONYOS_DEVICE_NOT_FOUND: 'controller.savedDeviceNotFound',
+    WIN32_CHILD_SESSION_BUSY: 'controller.childBusy',
+    WIN32_CHILD_SESSION_START_FAILED: 'controller.childFailed',
+    WIN32_CHILD_SESSION_CONNECT_TIMEOUT: 'controller.childFailed',
+    WIN32_CHILD_SESSION_UNSUPPORTED_PLATFORM: 'controller.childFailed',
+    PI_CONTROLLER_NOT_DECLARED: 'errors.controllerNotFound',
     WINDOW_REGEX_INVALID: 'controller.windowRegexInvalid',
     MAAFW_NOT_INITIALIZED: 'maa.notInitialized',
     CUSTOM_CONTROLLER_NOT_DECLARED: 'controller.customControllerNotDeclared',
@@ -274,6 +283,20 @@ export const maaService = {
     return result;
   },
 
+  async findControllerTargets(
+    name: string,
+    kind: string,
+    browser?: SavedDeviceInfo['browser'],
+  ): Promise<ControllerTarget[]> {
+    const args = { name, kind, endpoint: browser?.endpoint };
+    if (isTauri())
+      return invoke('maa_find_controller_targets', {
+        ...args,
+        userDataDir: browser?.user_data_dir || undefined,
+      });
+    return apiPost('/maa/controller-targets', args);
+  },
+
   async findIosDevices(ios?: IOSConfig): Promise<{ udid: string; name: string }[]> {
     const options = {
       connection: ios?.connection ?? 'Auto',
@@ -344,7 +367,8 @@ export const maaService = {
   /**
    * 查找 WlRoots 可用的 Wayland socket
    */
-  async findWlrootsSockets(): Promise<string[]> {
+  async findWlrootsSockets(weston = false): Promise<string[]> {
+    if (weston) return (await this.findWin32Windows()).map((w) => w.class_name).filter(Boolean);
     log.info('搜索 WlRoots socket...');
     const sockets = isTauri()
       ? await invoke<string[]>('maa_find_wlroots_sockets')
@@ -411,14 +435,16 @@ export const maaService = {
    */
   async connectController(instanceId: string, config: ControllerConfig): Promise<number> {
     log.info('连接控制器, 实例:', instanceId, '类型:', config.type);
-    log.debug('控制器配置:', config);
+    if (config.type !== 'Browser') log.debug('控制器配置:', config);
 
     try {
       if (!isTauri()) {
         log.info('浏览器环境，调用 HTTP API 连接控制器');
         const result = await apiPost<{ connId: number }>(
           `/maa/instances/${instanceId}/connect`,
-          config,
+          config.type === 'Browser'
+            ? { ...config, executable: undefined, user_data_dir: undefined }
+            : config,
         );
         return result.connId;
       }
