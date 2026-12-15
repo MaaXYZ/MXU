@@ -457,6 +457,16 @@ pub fn run() {
     let final_exit_code = requested_exit_code.clone();
 
     let on_event = move |_app_handle: &tauri::AppHandle, event: tauri::RunEvent| {
+        // 关闭到托盘后主窗口仍在，点击 Dock 图标时复用托盘的恢复逻辑。
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen {
+            has_visible_windows: false,
+            ..
+        } = &event
+        {
+            tray::show_main_window(_app_handle);
+        }
+
         if let tauri::RunEvent::ExitRequested { code, .. } = &event {
             log::info!("[exit] Exit requested, code={:?}", code);
             #[cfg(windows)]
