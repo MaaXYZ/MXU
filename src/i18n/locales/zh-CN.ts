@@ -633,6 +633,7 @@ export default {
     importFromClipboard: '从剪贴板导入',
     importTaskSuccess: '已导入 {{count}} 个任务',
     importTaskFailed: '导入失败：格式无效',
+    importClipboardReadFailed: '导入失败：无法读取剪贴板，请检查访问权限',
     importTaskNotFound: '导入失败：任务「{{taskName}}」不存在',
     importIsTabConfig: '导入失败：这是整份配置，请使用「导入配置」',
     ungroupedTasks: '其他',

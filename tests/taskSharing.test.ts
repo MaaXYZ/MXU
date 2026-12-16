@@ -10,7 +10,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { buildTaskSharingText, importTasksFromText } from '../src/utils/taskSharing.ts';
+import {
+  buildTaskSharingText,
+  importTasksFromClipboard,
+  importTasksFromText,
+} from '../src/utils/taskSharing.ts';
 import { importTabConfigFromText, packWirePayload } from '../src/utils/tabExportImport.ts';
 import type { OptionDefinition, SelectedTask } from '../src/types/interface.ts';
 
@@ -81,6 +85,13 @@ test('整份配置的分享串抛出 is_tab_config', async () => {
   await assert.rejects(
     () => importTasksFromText('MAA', '[MXU] MAA\nMAA://tab-sharing/v1/配置名/abc\nfooter'),
     (err: unknown) => errorTypeOf(err) === 'is_tab_config',
+  );
+});
+
+test('剪贴板 API 不可用时抛出 clipboard_read_failed', async () => {
+  await assert.rejects(
+    () => importTasksFromClipboard('MAA'),
+    (err: unknown) => errorTypeOf(err) === 'clipboard_read_failed',
   );
 });
 

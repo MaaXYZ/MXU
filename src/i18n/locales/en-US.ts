@@ -666,6 +666,8 @@ export default {
     importFromClipboard: 'Import from Clipboard',
     importTaskSuccess: 'Imported {{count}} task(s)',
     importTaskFailed: 'Import failed: invalid format',
+    importClipboardReadFailed:
+      'Import failed: unable to read the clipboard. Check clipboard permissions.',
     importTaskNotFound: 'Import failed: task "{{taskName}}" does not exist',
     importIsTabConfig: 'Import failed: this is a full config, please use "Import Config"',
     specialTasks: 'Special Tasks',

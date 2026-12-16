@@ -649,6 +649,8 @@ export default {
     importFromClipboard: '클립보드에서 가져오기',
     importTaskSuccess: '작업 {{count}}개를 가져왔습니다',
     importTaskFailed: '가져오기 실패: 잘못된 형식',
+    importClipboardReadFailed:
+      '가져오기 실패: 클립보드를 읽을 수 없습니다. 접근 권한을 확인해 주세요.',
     importTaskNotFound: '가져오기 실패: 작업 「{{taskName}}」이(가) 없습니다',
     importIsTabConfig: '가져오기 실패: 전체 설정입니다. 「설정 가져오기」를 사용해 주세요',
     specialTasks: '특수 작업',

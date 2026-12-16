@@ -435,7 +435,9 @@ export function AddTaskPanel() {
       imported = await importTasksFromClipboard(projectName);
     } catch (err) {
       const errorType = getImportErrorType(err);
-      if (errorType === 'is_tab_config') {
+      if (errorType === 'clipboard_read_failed') {
+        toast.error(t('addTaskPanel.importClipboardReadFailed'));
+      } else if (errorType === 'is_tab_config') {
         toast.error(t('addTaskPanel.importIsTabConfig'));
       } else if (errorType === 'project_mismatch') {
         toast.error(t('preset.importProjectMismatch'));

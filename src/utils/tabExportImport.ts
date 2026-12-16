@@ -21,6 +21,7 @@ export interface TabImportResult {
 }
 
 export type ImportError =
+  | 'clipboard_read_failed'
   | 'invalid_format'
   | 'project_mismatch'
   | 'unsupported_version'

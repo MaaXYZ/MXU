@@ -631,6 +631,7 @@ export default {
     importFromClipboard: '從剪貼簿匯入',
     importTaskSuccess: '已匯入 {{count}} 個任務',
     importTaskFailed: '匯入失敗：格式無效',
+    importClipboardReadFailed: '匯入失敗：無法讀取剪貼簿，請檢查存取權限',
     importTaskNotFound: '匯入失敗：任務「{{taskName}}」不存在',
     importIsTabConfig: '匯入失敗：這是整份設定，請使用「匯入設定」',
     ungroupedTasks: '其他',

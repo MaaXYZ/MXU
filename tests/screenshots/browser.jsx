@@ -971,6 +971,22 @@ async function probeClipboardTaskImport() {
     'hidden Webhook tasks cause the whole clipboard import to be rejected',
     document.body.textContent.includes(error) && selected() === before && queued === 0,
   );
+
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: {
+      readText: async () => {
+        throw new DOMException('Access denied', 'NotAllowedError');
+      },
+    },
+  });
+  importButton().click();
+  const clipboardError = i18n.t('addTaskPanel.importClipboardReadFailed');
+  await waitFor(() => document.body.textContent.includes(clipboardError));
+  check(
+    'denied clipboard access shows a dedicated error without changing the configuration',
+    selected() === before,
+  );
 }
 
 probe()

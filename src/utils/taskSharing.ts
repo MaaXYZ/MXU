@@ -152,6 +152,11 @@ export async function importTasksFromText(
 }
 
 export async function importTasksFromClipboard(projectName: string): Promise<TaskSharingImport> {
-  const rawText = await navigator.clipboard.readText();
+  let rawText: string;
+  try {
+    rawText = await navigator.clipboard.readText();
+  } catch {
+    throw createImportError('clipboard_read_failed');
+  }
   return importTasksFromText(projectName, rawText);
 }

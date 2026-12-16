@@ -666,6 +666,8 @@ export default {
     importFromClipboard: 'クリップボードからインポート',
     importTaskSuccess: '{{count}} 件のタスクをインポートしました',
     importTaskFailed: 'インポート失敗：無効な形式',
+    importClipboardReadFailed:
+      'インポート失敗：クリップボードを読み取れません。アクセス権限を確認してください',
     importTaskNotFound: 'インポート失敗：タスク「{{taskName}}」が存在しません',
     importIsTabConfig: 'インポート失敗：これは設定全体です。「設定をインポート」を使用してください',
     ungroupedTasks: 'その他',
