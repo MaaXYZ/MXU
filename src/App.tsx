@@ -114,6 +114,15 @@ interface AutoStartRequest {
   quit_after_run: boolean;
 }
 
+// 自动安装可能先排队、后挂载弹窗，也可能直接进入 installing。
+function installBlocksStartup(state: ReturnType<typeof useAppStore.getState>) {
+  return (
+    ('autoInstallPending' in state && state.autoInstallPending === true) ||
+    state.installStatus === 'installing' ||
+    (state.showInstallConfirmModal && state.downloadStatus === 'completed')
+  );
+}
+
 function selectStartupInstance(name: string | null, autostart: boolean) {
   const { instances, autoStartInstanceId, setActiveInstance } = useAppStore.getState();
   const selected = name ? instances.find((i) => i.name === name) : undefined;
@@ -509,6 +518,8 @@ function AppContent() {
   const downloadStartedRef = useRef(false);
   const pendingAutoTasksRef = useRef(false);
   const quitAfterRunRef = useRef(false);
+  const [login, setLogin] = useState<AutoStartRequest | null>(null);
+  const installing = useAppStore(installBlocksStartup);
   // 自动任务已分发但尚未完成启动时，也要阻止下载完成触发自动安装。
   // 否则小体积更新可能在 500ms 的任务分发延迟或连接准备期间先完成下载。
   const autoTaskLaunchPendingRef = useRef(false);
@@ -530,6 +541,16 @@ function AppContent() {
     state.setAutoInstallPending(true);
     state.setShowInstallConfirmModal(true);
   }, []);
+
+  // 等待工具栏注册启动监听；延迟期间阻止下载完成触发自动安装。
+  const startPendingTasks = useCallback(() => {
+    autoTaskLaunchPendingRef.current = true;
+    const settled = () => {
+      autoTaskLaunchPendingRef.current = false;
+      tryAutoInstallUpdate();
+    };
+    setTimeout(() => dispatchAutoStartTasks(settled, quitAfterRunRef.current), 500);
+  }, [tryAutoInstallUpdate]);
 
   // 监听任务结束 或 下载完成 后自动安装更新
   useEffect(() => {
@@ -782,6 +803,7 @@ function AppContent() {
     setLoadingState('loading');
     setErrorMessage('');
     let acceptLogin = false;
+    let autoStartTasksPending = false;
 
     try {
       log.info('加载 interface.json...');
@@ -1057,23 +1079,13 @@ function AppContent() {
         }
       }, 0);
 
-      // 检查是否为开机自启动，若配置了自动执行的实例则激活并启动任务
-      // 或者手动启动时，如果勾选了"手动启动时也自动执行"，也自动执行
-      // 任务分发延迟到更新检查之后；仅检测到已下载待安装包时阻塞任务执行。
-      // 新版本下载在后台进行，不影响本次任务启动。
-      let autoStartTasksPending = false;
-      let isAutoRunOnLaunchMode = false;
+      // 开机、手动自动执行和转交的登录请求只选一种。
       if (isTauri()) {
         try {
-          const { autoRunOnLaunch } = useAppStore.getState();
-          const skip =
-            !isAutoStart &&
-            (result.backendOS === 'macos' || autoRunOnLaunch) &&
-            (await invoke<boolean>('should_skip_startup_tasks'));
-          if (isAutoStart || (autoRunOnLaunch && !skip)) {
+          const skip = !isAutoStart && (await invoke<boolean>('should_skip_startup_tasks'));
+          if (!skip && (isAutoStart || useAppStore.getState().autoRunOnLaunch)) {
             const name = isAutoStart ? await invoke<string | null>('get_start_instance') : null;
             if (selectStartupInstance(name, isAutoStart)) {
-              isAutoRunOnLaunchMode = !isAutoStart;
               quitAfterRunRef.current = await invoke<boolean>('has_quit_after_run_flag');
               autoStartTasksPending = true;
             }
@@ -1085,28 +1097,12 @@ function AppContent() {
         }
       }
 
-      const dispatchPendingAutoStartTasks = () => {
-        if (!autoStartTasksPending) return;
-        autoStartTasksPending = false;
-        autoTaskLaunchPendingRef.current = true;
-        setTimeout(() => {
-          dispatchAutoStartTasks(() => {
-            autoTaskLaunchPendingRef.current = false;
-            // 启动失败时任务不会产生 running -> idle 状态变化，需要在这里补一次安装检查；
-            // 启动成功时仍处于运行态，本次检查会直接返回，并在任务结束后再次触发。
-            tryAutoInstallUpdate();
-          }, quitAfterRunRef.current);
-        }, 500);
-      };
-
       // 检查是否刚更新完成（重启后）
       const isAutoStartModeNow = useAppStore.getState().isAutoStartMode;
       const updateCompleteInfo = consumeUpdateCompleteInfo();
-      if (updateCompleteInfo?.autoTasksAlreadyRan) acceptLogin = false;
-      if (updateCompleteInfo?.autoTasksAlreadyRan && autoStartTasksPending) {
-        // 更新前本次进程已执行过自动任务（任务结束后才自动安装并重启），
-        // 重启沿用原命令行参数会再次进入自动执行，这里跳过以避免重复执行
-        log.info('更新重启：更新前已执行过自动任务，跳过本次自动执行');
+      if (updateCompleteInfo?.autoTasksAlreadyRan) {
+        // 更新重启不重复分发启动任务。
+        acceptLogin = false;
         autoStartTasksPending = false;
       }
       if (updateCompleteInfo) {
@@ -1140,9 +1136,6 @@ function AppContent() {
               log.info('自启动模式，跳过更新完成弹窗');
             } else {
               showUpdateCompletedUI();
-              if (isAutoRunOnLaunchMode) {
-                dispatchPendingAutoStartTasks();
-              }
               return;
             }
           } else {
@@ -1156,9 +1149,6 @@ function AppContent() {
             log.info('自启动模式，跳过更新完成弹窗');
           } else {
             showUpdateCompletedUI();
-            if (isAutoRunOnLaunchMode) {
-              dispatchPendingAutoStartTasks();
-            }
             return;
           }
         }
@@ -1206,12 +1196,8 @@ function AppContent() {
           await checkForAutoUpdate(result.interface);
         }
       }
-
-      // 更新检查完毕，分发挂起的自动任务。
-      // 自动下载在后台进行，不阻塞本次任务；仅上面的待安装包分支会保留挂起状态。
-      dispatchPendingAutoStartTasks();
     } catch (err) {
-      acceptLogin = false;
+      autoStartTasksPending = acceptLogin = false;
       log.error('加载 interface.json 失败:', err);
       setErrorMessage(err instanceof Error ? err.message : '加载失败');
       setLoadingState('error');
@@ -1220,23 +1206,12 @@ function AppContent() {
       // 加载失败也要显示窗口（展示错误界面）
       showWindow();
     } finally {
-      if (acceptLogin) {
+      if (autoStartTasksPending && !pendingAutoTasksRef.current) {
+        startPendingTasks();
+      } else if (acceptLogin) {
         // 系统可能先恢复普通窗口，稍后才收到 LaunchAgent 的启动请求。
         void invoke<AutoStartRequest | null>('wait_for_macos_autostart')
-          .then((request) => {
-            const state = useAppStore.getState();
-            if (
-              !request ||
-              state.autoTasksRanInSession ||
-              state.installStatus !== 'idle' ||
-              isAnyInstanceBusy(state)
-            ) {
-              return;
-            }
-            if (selectStartupInstance(request.instance, true)) {
-              dispatchAutoStartTasks(undefined, request.quit_after_run);
-            }
-          })
+          .then(setLogin)
           .catch((error) => log.warn('接收重复启动请求失败:', error));
       }
     }
@@ -1643,27 +1618,22 @@ function AppContent() {
     }
   }, [downloadStatus, setShowInstallConfirmModal]);
 
-  // 下载失败或取消时，如果有挂起的自动任务，立即分发
+  // 安装排队时弹窗可能尚未挂载。登录请求保留到安装取消或失败弹窗关闭。
   useEffect(() => {
-    if (pendingAutoTasksRef.current && (downloadStatus === 'failed' || downloadStatus === 'idle')) {
+    if (installing || (!login && !pendingAutoTasksRef.current)) return;
+    const state = useAppStore.getState();
+    if (installBlocksStartup(state)) return;
+    if (login) {
+      setLogin(null);
+      if (state.autoTasksRanInSession || isAnyInstanceBusy(state)) return;
+      if (selectStartupInstance(login.instance, true)) {
+        dispatchAutoStartTasks(undefined, login.quit_after_run);
+      }
+    } else {
       pendingAutoTasksRef.current = false;
-      log.info('下载失败或取消，分发挂起的自动任务');
-      setTimeout(() => {
-        dispatchAutoStartTasks(undefined, quitAfterRunRef.current);
-      }, 500);
+      startPendingTasks();
     }
-  }, [downloadStatus]);
-
-  // 弹窗关闭后，如果有挂起的自动任务（autoRunOnLaunch 场景），立即分发
-  useEffect(() => {
-    if (pendingAutoTasksRef.current && !showInstallConfirmModal) {
-      pendingAutoTasksRef.current = false;
-      log.info('弹窗关闭，分发挂起的自动任务');
-      setTimeout(() => {
-        dispatchAutoStartTasks(undefined, quitAfterRunRef.current);
-      }, 500);
-    }
-  }, [showInstallConfirmModal]);
+  }, [installing, login, startPendingTasks]);
 
   // 监听窗口大小和位置变化
   useEffect(() => {

@@ -604,7 +604,7 @@ fn is_corrupt_content(content: &str) -> bool {
 }
 
 /// 判断 JSON 是否是结构上可用的 MXU 配置（与前端 `isValidMxuConfig` 保持一致）
-fn is_valid_mxu_config(value: &serde_json::Value) -> bool {
+pub(super) fn is_valid_mxu_config(value: &serde_json::Value) -> bool {
     value.get("version").and_then(|v| v.as_str()).is_some()
         && value.get("instances").and_then(|v| v.as_array()).is_some()
         && value.get("settings").and_then(|v| v.as_object()).is_some()
