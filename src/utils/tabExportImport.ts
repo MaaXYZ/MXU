@@ -20,7 +20,12 @@ export interface TabImportResult {
   payload: TabExportPayload;
 }
 
-export type ImportError = 'invalid_format' | 'project_mismatch' | 'unsupported_version';
+export type ImportError =
+  | 'invalid_format'
+  | 'project_mismatch'
+  | 'unsupported_version'
+  /** 剪贴板内容是整份配置分享串，应改用「导入配置」 */
+  | 'is_tab_config';
 
 // ── v1 短 key 内部序列化结构 ─────────────────────────────────────────────────
 // 仅在 wire 格式中使用，不对外暴露
@@ -32,7 +37,7 @@ type WireOptionValue =
   | { t: 'in'; v: Record<string, string>; ev?: Record<string, string> } // input: values + encryptedValues
   | { t: 'hk'; v: Record<string, string> };
 
-interface WireTask {
+export interface WireTask {
   i: string; // id
   tn: string; // taskName
   cn?: string; // customName
@@ -83,7 +88,7 @@ function encodeOptionValue(v: OptionValue): WireOptionValue {
   }
 }
 
-function encodeTask(task: SavedTask): WireTask {
+export function encodeTask(task: SavedTask): WireTask {
   const wire: WireTask = {
     i: task.id,
     tn: task.taskName,
@@ -144,7 +149,7 @@ function decodeOptionValue(w: WireOptionValue): OptionValue {
   }
 }
 
-function decodeTask(w: WireTask): SavedTask {
+export function decodeTask(w: WireTask): SavedTask {
   return {
     id: w.i,
     taskName: w.tn,
@@ -247,6 +252,18 @@ function fromBase64Url(str: string): Uint8Array {
   return bytes;
 }
 
+// ── wire 结构 ↔ base64url(deflate-raw(JSON)) ────────────────────────────────
+
+/** wire 结构 → base64url(deflate-raw(JSON)) */
+export async function packWirePayload(wire: unknown): Promise<string> {
+  return toBase64Url(await compress(JSON.stringify(wire)));
+}
+
+/** base64url(deflate-raw(JSON)) → wire 结构 */
+export async function unpackWirePayload<T>(data: string): Promise<T> {
+  return JSON.parse(await decompress(fromBase64Url(data))) as T;
+}
+
 // ── 公开 API ──────────────────────────────────────────────────────────────────
 
 /**
@@ -284,9 +301,7 @@ export async function buildTabConfigExportText(
   };
 
   const wire = encodePayload(payload);
-  const jsonStr = JSON.stringify(wire);
-  const compressed = await compress(jsonStr);
-  const base64 = toBase64Url(compressed);
+  const base64 = await packWirePayload(wire);
   const tabNameEncoded = encodeURIComponent(instance.name);
 
   const dataLine = `${projectName}://${PROTOCOL_SEGMENT}/${CURRENT_VERSION}/${tabNameEncoded}/${base64}`;
@@ -392,9 +407,7 @@ export async function importTabConfigFromText(
 
   let payload: TabExportPayload;
   try {
-    const compressed = fromBase64Url(base64Data);
-    const jsonStr = await decompress(compressed);
-    const wire: WirePayload = JSON.parse(jsonStr);
+    const wire = await unpackWirePayload<WirePayload>(base64Data);
     payload = decodePayload(wire);
   } catch {
     throw createImportError('invalid_format');
@@ -452,7 +465,7 @@ export async function importTabConfigFromFile(
   return importTabConfigFromText(projectName, content);
 }
 
-function createImportError(type: ImportError): Error {
+export function createImportError(type: ImportError): Error {
   const err = new Error(type);
   (err as Error & { importErrorType: ImportError }).importErrorType = type;
   return err;
