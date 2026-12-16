@@ -241,6 +241,37 @@ function resolveTaskEnabledForController(
   return task.enabled;
 }
 
+function resolveTransferredTaskController(
+  task: SelectedTask,
+  pi: ProjectInterface | null,
+  sourceControllerName: string | undefined,
+  targetControllerName: string | undefined,
+): SelectedTask {
+  const enabledByController = cacheTaskEnabledForController(
+    task.enabledByController,
+    sourceControllerName,
+    task.enabled,
+  );
+  if (!targetControllerName) return { ...task, enabledByController };
+
+  const enabled = resolveTaskEnabledForController(
+    task,
+    resolveCompatTaskDef(pi, task.taskName),
+    sourceControllerName,
+    targetControllerName,
+    enabledByController ?? {},
+  );
+  return {
+    ...task,
+    enabled,
+    enabledByController: cacheTaskEnabledForController(
+      enabledByController,
+      targetControllerName,
+      enabled,
+    ),
+  };
+}
+
 function forwardLogToStdout(message: string) {
   const plain = message.replace(/<[^>]*>/g, '').trim();
   if (!plain) return;
@@ -694,11 +725,19 @@ export const useAppStore = create<AppState>()(
       return newTask;
     },
 
-    importTasksToInstance: (instanceId, tasks) => {
+    importTasksToInstance: (instanceId, tasks, sourceControllerName) => {
       const state = get();
       if (tasks.length === 0 || !state.instances.some((i) => i.id === instanceId)) return false;
 
-      const imported = tasks.map((task) => ({ ...task, id: generateId() }));
+      const { controllerName } = getCurrentControllerAndResource(state, instanceId);
+      const imported = tasks.map((task) =>
+        resolveTransferredTaskController(
+          { ...task, id: generateId() },
+          state.projectInterface,
+          sourceControllerName,
+          controllerName,
+        ),
+      );
       const pretasks = imported.filter((task) => isPretaskName(task.taskName));
       const regularTasks = imported.filter((task) => !isPretaskName(task.taskName));
       set({
@@ -1252,15 +1291,25 @@ export const useAppStore = create<AppState>()(
       const originalTask = source.selectedTasks.find((t) => t.id === taskId);
       if (!originalTask) return false;
 
-      const newTask: SelectedTask = {
-        ...originalTask,
-        id: generateId(),
-        runOnce: false,
-        enabledByController: originalTask.enabledByController
-          ? { ...originalTask.enabledByController }
-          : undefined,
-        optionValues: { ...originalTask.optionValues },
-      };
+      const { controllerName: sourceControllerName } = getCurrentControllerAndResource(
+        state,
+        sourceInstanceId,
+      );
+      const { controllerName: targetControllerName } = getCurrentControllerAndResource(
+        state,
+        targetInstanceId,
+      );
+      const newTask = resolveTransferredTaskController(
+        {
+          ...originalTask,
+          id: generateId(),
+          runOnce: false,
+          optionValues: { ...originalTask.optionValues },
+        },
+        state.projectInterface,
+        sourceControllerName,
+        targetControllerName,
+      );
 
       const prepend = isPretaskName(originalTask.taskName);
 

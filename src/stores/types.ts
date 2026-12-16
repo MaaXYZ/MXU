@@ -181,7 +181,11 @@ export interface AppState {
     task: { name: string; option?: string[]; description?: string },
     options?: { prepend?: boolean },
   ) => SelectedTask | undefined;
-  importTasksToInstance: (instanceId: string, tasks: Omit<SelectedTask, 'id'>[]) => boolean;
+  importTasksToInstance: (
+    instanceId: string,
+    tasks: Omit<SelectedTask, 'id'>[],
+    sourceControllerName?: string,
+  ) => boolean;
   /** v2.3.0: 应用预设配置到实例 */
   applyPreset: (instanceId: string, presetName: string) => void;
   /** v2.3.0: 跳过预设选择（本次会话内该实例不再显示预设选择界面） */

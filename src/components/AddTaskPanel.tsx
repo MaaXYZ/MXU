@@ -32,7 +32,6 @@ import type {
   PretaskItem,
   SelectedTask,
 } from '@/types/interface';
-import type { SavedTask } from '@/types/config';
 import type { MxuSpecialTaskDefinition } from '@/types/specialTasks';
 import {
   getAllMxuSpecialTasks,
@@ -46,7 +45,7 @@ import { generateId, initializeAllOptionValues, sanitizeOptionValues } from '@/s
 import { getProcessNameFromPath } from '@/utils/paths';
 import { decryptPasswordOptionValues } from '@/utils/passwordOptionValues';
 import { getImportErrorType } from '@/utils/tabExportImport';
-import { importTasksFromClipboard } from '@/utils/taskSharing';
+import { importTasksFromClipboard, type TaskSharingImport } from '@/utils/taskSharing';
 import { toast } from 'sonner';
 import { buildTaskSearchIndex, searchTasks } from '@/utils/taskSearch';
 import clsx from 'clsx';
@@ -431,9 +430,9 @@ export function AddTaskPanel() {
     const projectName = projectInterface.name;
     if (!projectName) return;
 
-    let savedTasks: SavedTask[];
+    let imported: TaskSharingImport;
     try {
-      savedTasks = await importTasksFromClipboard(projectName);
+      imported = await importTasksFromClipboard(projectName);
     } catch (err) {
       const errorType = getImportErrorType(err);
       if (errorType === 'is_tab_config') {
@@ -456,7 +455,7 @@ export function AddTaskPanel() {
     const mergedOptions = { ...projectInterface.option, ...getAllMxuSpecialTasksOptions() };
     const preparedTasks: Omit<SelectedTask, 'id'>[] = [];
 
-    for (const saved of savedTasks) {
+    for (const saved of imported.tasks) {
       const taskDef = mergedDefs.find((def) => def.name === saved.taskName);
       if (!taskDef || saved.taskName === MXU_WEBHOOK_TASK_NAME) {
         toast.error(t('addTaskPanel.importTaskNotFound', { taskName: saved.taskName }));
@@ -482,7 +481,7 @@ export function AddTaskPanel() {
       });
     }
 
-    if (importTasksToInstance(instance.id, preparedTasks)) {
+    if (importTasksToInstance(instance.id, preparedTasks, imported.sourceControllerName)) {
       toast.success(t('addTaskPanel.importTaskSuccess', { count: preparedTasks.length }));
     }
   };

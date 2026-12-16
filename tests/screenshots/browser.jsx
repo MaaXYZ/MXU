@@ -838,6 +838,8 @@ async function probeDashboardQueue() {
 
 async function probeClipboardTaskImport() {
   const instanceId = 'clipboard-import';
+  const sourceId = 'clipboard-source';
+  const copyTargetId = 'copy-target';
   const makeTask = (taskName, enabled = true) => ({
     id: taskName,
     taskName,
@@ -846,7 +848,10 @@ async function probeClipboardTaskImport() {
   });
   const project = {
     name: 'Clipboard fixture',
-    controller: [{ name: 'android', type: 'Adb' }],
+    controller: [
+      { name: 'android', type: 'Adb' },
+      { name: 'windows', type: 'Win32' },
+    ],
     resource: [{ name: 'Base' }],
     task: [
       { name: 'Normal', entry: 'Normal' },
@@ -856,15 +861,33 @@ async function probeClipboardTaskImport() {
     ],
   };
   const original = makeTask('Normal');
+  const sourceTask = { ...original, enabledByController: { windows: false, android: false } };
   useAppStore.setState({
     activeInstanceId: instanceId,
-    instances: [{ id: instanceId, name: 'Clipboard', isRunning: false, selectedTasks: [original] }],
+    instances: [
+      { id: instanceId, name: 'Clipboard', isRunning: false, selectedTasks: [original] },
+      { id: sourceId, name: 'Source', isRunning: false, selectedTasks: [sourceTask] },
+      { id: copyTargetId, name: 'Copy target', isRunning: false, selectedTasks: [] },
+    ],
     projectInterface: project,
+    selectedController: { [sourceId]: 'windows', [copyTargetId]: 'android' },
   });
+  const store = useAppStore.getState();
+  check(
+    'cross-config copy resolves the target state and keeps the live source state',
+    store.copyTaskToInstance(sourceId, sourceTask.id, copyTargetId) &&
+      useAppStore
+        .getState()
+        .instances.find((instance) => instance.id === copyTargetId)
+        .selectedTasks.some(
+          (task) => !task.enabled && task.enabledByController?.windows === true,
+        ) &&
+      sourceTask.enabledByController.windows === false,
+  );
   let queued = 0;
   maaService.runTask = async () => ++queued;
   const tasks = [
-    makeTask('Normal'),
+    sourceTask,
     makeTask('Disabled', false),
     makeTask('OtherController'),
     makeTask('OtherResource'),
@@ -887,7 +910,14 @@ async function probeClipboardTaskImport() {
     [...document.querySelectorAll('button')].find(
       (el) => el.getAttribute('aria-label') === i18n.t('addTaskPanel.importFromClipboard'),
     );
-  const text = await buildTaskSharingText(tasks, project.name);
+  const text = await buildTaskSharingText(
+    tasks,
+    project.name,
+    undefined,
+    undefined,
+    undefined,
+    'windows',
+  );
   importButton().click();
   useAppStore.getState().updateInstance(instanceId, { isRunning: true });
   read.resolve(text);
@@ -901,6 +931,12 @@ async function probeClipboardTaskImport() {
         .map(({ taskName }) => taskName)
         .join() === tasks.map(({ taskName }) => taskName).join() &&
       selected()[2]?.enabled === false,
+  );
+  check(
+    'clipboard import resolves the target state, keeps the source state, and disables incompatible tasks',
+    selected()[1]?.enabled === false &&
+      selected()[1]?.enabledByController?.windows === true &&
+      selected()[3]?.enabled === false,
   );
 
   clipboard = await buildTaskSharingText([makeTask('Normal')], project.name);

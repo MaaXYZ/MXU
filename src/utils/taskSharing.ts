@@ -15,7 +15,13 @@ const CURRENT_VERSION = 'v1';
 const TAB_PROTOCOL_SEGMENT = 'tab-sharing';
 
 interface WireTaskPayload {
+  cn?: string;
   t: WireTask[];
+}
+
+export interface TaskSharingImport {
+  sourceControllerName?: string;
+  tasks: SavedTask[];
 }
 
 /** 导出前转换为持久化结构，密码类选项加密后写入，剪贴板中不出现明文。 */
@@ -49,8 +55,10 @@ export async function buildTaskSharingText(
   hint?: string,
   footer?: string,
   allOptions?: Record<string, OptionDefinition>,
+  sourceControllerName?: string,
 ): Promise<string> {
   const wire: WireTaskPayload = {
+    cn: sourceControllerName,
     t: tasks.map((task) => encodeTask(toSavedTask(task, projectName, allOptions))),
   };
 
@@ -65,8 +73,16 @@ export async function exportTasksToClipboard(
   hint?: string,
   footer?: string,
   allOptions?: Record<string, OptionDefinition>,
+  sourceControllerName?: string,
 ): Promise<void> {
-  const lines = await buildTaskSharingText(tasks, projectName, hint, footer, allOptions);
+  const lines = await buildTaskSharingText(
+    tasks,
+    projectName,
+    hint,
+    footer,
+    allOptions,
+    sourceControllerName,
+  );
   await navigator.clipboard.writeText(lines);
 }
 
@@ -77,7 +93,7 @@ export async function exportTasksToClipboard(
 export async function importTasksFromText(
   projectName: string,
   rawText: string,
-): Promise<SavedTask[]> {
+): Promise<TaskSharingImport> {
   const raw = rawText.trim();
 
   const escapedSegment = PROTOCOL_SEGMENT.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -122,13 +138,13 @@ export async function importTasksFromText(
   }
 
   try {
-    return wire.t.map(decodeTask);
+    return { sourceControllerName: wire.cn, tasks: wire.t.map(decodeTask) };
   } catch {
     throw createImportError('invalid_format');
   }
 }
 
-export async function importTasksFromClipboard(projectName: string): Promise<SavedTask[]> {
+export async function importTasksFromClipboard(projectName: string): Promise<TaskSharingImport> {
   const rawText = await navigator.clipboard.readText();
   return importTasksFromText(projectName, rawText);
 }

@@ -19,6 +19,7 @@ import {
   ClipboardCopy,
 } from 'lucide-react';
 import { useAppStore, type TaskRunStatus } from '@/stores/appStore';
+import { getCurrentControllerAndResource } from '@/stores/helpers';
 import { maaService } from '@/services/maaService';
 import { useResolvedContent } from '@/services/contentResolver';
 import { generateTaskPipelineOverride } from '@/utils';
@@ -915,18 +916,23 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
     const taskName = task.customName || resolveI18nText(taskDef?.label, langKey) || task.taskName;
 
     try {
+      const { controllerName } = getCurrentControllerAndResource(
+        useAppStore.getState(),
+        instanceId,
+      );
       await exportTasksToClipboard(
         [task],
         projectName,
         t('contextMenu.copyTaskShareHint', { projectName, taskName }),
         t('contextMenu.copyTaskShareFooter', { projectName }),
         allOptions,
+        controllerName,
       );
       toast.success(t('contextMenu.copyTaskToClipboardSuccess'));
     } catch {
       toast.error(t('contextMenu.copyTaskToClipboardFailed'));
     }
-  }, [projectInterface, task, taskDef, langKey, resolveI18nText, t]);
+  }, [projectInterface, instanceId, task, taskDef, langKey, resolveI18nText, t]);
 
   // 右键菜单处理
   const handleContextMenu = useCallback(

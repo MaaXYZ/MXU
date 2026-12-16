@@ -43,14 +43,18 @@ test('往返：任务字段与选项值原样保留', async () => {
     },
   });
 
-  const text = await buildTaskSharingText([task], 'MAA', 'hint', 'footer');
+  const text = await buildTaskSharingText([task], 'MAA', 'hint', 'footer', undefined, 'Win32');
   const lines = text.split('\n');
   assert.equal(lines.length, 3);
   assert.equal(lines[0], 'hint');
   assert.equal(lines[2], 'footer');
   assert.ok(lines[1].startsWith('MAA://task-sharing/v1/'));
 
-  const [parsed] = await importTasksFromText('MAA', text);
+  const {
+    tasks: [parsed],
+    sourceControllerName,
+  } = await importTasksFromText('MAA', text);
+  assert.equal(sourceControllerName, 'Win32');
   assert.equal(parsed.taskName, task.taskName);
   assert.equal(parsed.customName, task.customName);
   assert.equal(parsed.enabled, true);
@@ -93,8 +97,12 @@ test('按解压后的 UTF-8 字节数限制任务与配置导入', async () => {
   const padding = limit - Buffer.byteLength(JSON.stringify(wire));
   wire.t[0].cn = '任'.repeat(Math.floor(padding / 3)) + 'x'.repeat(padding % 3);
   const atLimit = await packWirePayload(wire);
-  const [task] = await importTasksFromText('MAA', `MAA://task-sharing/v1/${atLimit}`);
+  const {
+    tasks: [task],
+    sourceControllerName,
+  } = await importTasksFromText('MAA', `MAA://task-sharing/v1/${atLimit}`);
   assert.equal(task.customName, wire.t[0].cn);
+  assert.equal(sourceControllerName, undefined);
 
   wire.t[0].cn += 'x';
   const overLimit = await packWirePayload(wire);
@@ -131,7 +139,9 @@ test('密码类选项不会以明文进入剪贴板', async () => {
   const text = await buildTaskSharingText([task], 'MAA', undefined, undefined, allOptions);
   assert.ok(!text.includes('hunter2'));
 
-  const [parsed] = await importTasksFromText('MAA', text);
+  const {
+    tasks: [parsed],
+  } = await importTasksFromText('MAA', text);
   const value = parsed.optionValues.account;
   assert.equal(value.type, 'input');
   assert.equal(value.type === 'input' && value.values.pwd, '');
