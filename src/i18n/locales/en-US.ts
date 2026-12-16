@@ -663,6 +663,13 @@ export default {
     noResults: 'No matching tasks found',
     alreadyAdded: 'Already added',
     collapse: 'Collapse panel',
+    importFromClipboard: 'Import from Clipboard',
+    importTaskSuccess: 'Imported {{count}} task(s)',
+    importTaskFailed: 'Import failed: invalid format',
+    importClipboardReadFailed:
+      'Import failed: unable to read the clipboard. Check clipboard permissions.',
+    importTaskNotFound: 'Import failed: task "{{taskName}}" does not exist',
+    importIsTabConfig: 'Import failed: this is a full config, please use "Import Config"',
     specialTasks: 'Special Tasks',
     pretasks: 'Pre-tasks',
     allSpecialTasksAdded: 'All added',
@@ -994,7 +1001,16 @@ export default {
 
     // Task context menu
     addTask: 'Add Task',
-    duplicateTask: 'Duplicate Task',
+    copyTaskTo: 'Copy Task To…',
+    createTaskCopy: 'Create Copy',
+    copyTaskToClipboard: 'Copy to Clipboard',
+    copyTaskToSuccess: 'Copied to "{{tabName}}"',
+    copyTaskToFailed: 'Copy failed',
+    copyTaskToClipboardSuccess: 'Task copied to clipboard',
+    copyTaskToClipboardFailed: 'Copy failed: unable to write to clipboard',
+    copyTaskShareHint: 'Sharing my {{projectName}} task "{{taskName}}" with you~',
+    copyTaskShareFooter:
+      '👆 Copy this message, open {{projectName}}, and tap "Import from Clipboard" in the Add Task panel to use it instantly',
     deleteTask: 'Delete Task',
     renameTask: 'Rename Task',
     enableTask: 'Enable Task',

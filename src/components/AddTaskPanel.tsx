@@ -12,6 +12,7 @@ import {
   ChevronDown,
   ChevronRight,
   GripHorizontal,
+  ClipboardPaste,
 } from 'lucide-react';
 import { useAppStore } from '@/stores/appStore';
 import { maaService } from '@/services/maaService';
@@ -24,17 +25,28 @@ import {
   addTaskPanelResizeStep,
 } from '@/types/config';
 import { Tooltip } from './ui/Tooltip';
-import type { TaskItem, ActionConfig, GroupItem, PretaskItem } from '@/types/interface';
+import type {
+  TaskItem,
+  ActionConfig,
+  GroupItem,
+  PretaskItem,
+  SelectedTask,
+} from '@/types/interface';
 import type { MxuSpecialTaskDefinition } from '@/types/specialTasks';
 import {
   getAllMxuSpecialTasks,
+  getAllMxuSpecialTasksOptions,
   MXU_LAUNCH_TASK_NAME,
   MXU_KILLPROC_TASK_NAME,
   MXU_WEBHOOK_TASK_NAME,
 } from '@/types/specialTasks';
 import { getPretaskItems, pretaskName, pretaskItemId, buildPretaskDef } from '@/types/pretasks';
-import { generateId } from '@/stores/helpers';
+import { generateId, initializeAllOptionValues, sanitizeOptionValues } from '@/stores/helpers';
 import { getProcessNameFromPath } from '@/utils/paths';
+import { decryptPasswordOptionValues } from '@/utils/passwordOptionValues';
+import { getImportErrorType } from '@/utils/tabExportImport';
+import { importTasksFromClipboard, type TaskSharingImport } from '@/utils/taskSharing';
+import { toast } from 'sonner';
 import { buildTaskSearchIndex, searchTasks } from '@/utils/taskSearch';
 import clsx from 'clsx';
 
@@ -181,6 +193,7 @@ export function AddTaskPanel() {
     projectInterface,
     getActiveInstance,
     addTaskToInstance,
+    importTasksToInstance,
     addMxuSpecialTask,
     resolveI18nText,
     interfaceTranslations,
@@ -408,6 +421,71 @@ export function AddTaskPanel() {
       },
       { prepend: true },
     );
+  };
+
+  // 从剪贴板导入任务分享串，追加到当前配置
+  const handleImportFromClipboard = async () => {
+    if (!instance || !projectInterface) return;
+
+    const projectName = projectInterface.name;
+    if (!projectName) return;
+
+    let imported: TaskSharingImport;
+    try {
+      imported = await importTasksFromClipboard(projectName);
+    } catch (err) {
+      const errorType = getImportErrorType(err);
+      if (errorType === 'clipboard_read_failed') {
+        toast.error(t('addTaskPanel.importClipboardReadFailed'));
+      } else if (errorType === 'is_tab_config') {
+        toast.error(t('addTaskPanel.importIsTabConfig'));
+      } else if (errorType === 'project_mismatch') {
+        toast.error(t('preset.importProjectMismatch'));
+      } else if (errorType === 'unsupported_version') {
+        toast.error(t('preset.importVersionUnsupported', { projectName }));
+      } else {
+        toast.error(t('addTaskPanel.importTaskFailed'));
+      }
+      return;
+    }
+
+    const mergedDefs = [
+      ...projectInterface.task,
+      ...pretasks.map(buildPretaskDef),
+      ...specialTasks.map((specialTask) => specialTask.taskDef),
+    ];
+    const mergedOptions = { ...projectInterface.option, ...getAllMxuSpecialTasksOptions() };
+    const preparedTasks: Omit<SelectedTask, 'id'>[] = [];
+
+    for (const saved of imported.tasks) {
+      const taskDef = mergedDefs.find((def) => def.name === saved.taskName);
+      if (!taskDef || saved.taskName === MXU_WEBHOOK_TASK_NAME) {
+        toast.error(t('addTaskPanel.importTaskNotFound', { taskName: saved.taskName }));
+        return;
+      }
+
+      const defaultValues = taskDef.option
+        ? initializeAllOptionValues(taskDef.option, mergedOptions)
+        : {};
+      const cleanedValues = decryptPasswordOptionValues(
+        sanitizeOptionValues(saved.optionValues, mergedOptions),
+        mergedOptions,
+        projectName,
+      );
+
+      preparedTasks.push({
+        taskName: saved.taskName,
+        customName: saved.customName,
+        enabled: saved.enabled,
+        enabledByController: saved.enabledByController,
+        optionValues: { ...defaultValues, ...cleanedValues },
+        expanded: !!taskDef.option?.length || !!taskDef.description,
+      });
+    }
+
+    if (importTasksToInstance(instance.id, preparedTasks, imported.sourceControllerName)) {
+      toast.success(t('addTaskPanel.importTaskSuccess', { count: preparedTasks.length }));
+    }
   };
 
   // v2.4.0: 按 group 分组任务
@@ -739,6 +817,15 @@ export function AddTaskPanel() {
               )}
             />
           </div>
+          <Tooltip content={t('addTaskPanel.importFromClipboard')} side="top">
+            <button
+              onClick={() => void handleImportFromClipboard()}
+              className="shrink-0 p-2 rounded-md text-text-muted hover:text-text-primary hover:bg-bg-hover transition-colors"
+              aria-label={t('addTaskPanel.importFromClipboard')}
+            >
+              <ClipboardPaste className="w-4 h-4" />
+            </button>
+          </Tooltip>
           <button
             onClick={() => setShowAddTaskPanel(false)}
             className="shrink-0 p-2 rounded-md text-text-muted hover:text-text-primary hover:bg-bg-hover transition-colors"

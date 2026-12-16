@@ -51,12 +51,12 @@ export const sanitizeOptionValue = (
   allOptions: Record<string, OptionDefinition>,
   warn?: OptionValueSanitizeLogger,
 ): OptionValue | null => {
-  const optionDef = allOptions[optionKey];
-  if (!optionDef) {
+  if (!Object.prototype.hasOwnProperty.call(allOptions, optionKey)) {
     warn?.(`选项 "${optionKey}" 已不存在，已丢弃保存值`);
     return null;
   }
 
+  const optionDef = allOptions[optionKey];
   const expectedType = optionDef.type || 'select';
   if (value.type !== expectedType) {
     warn?.(

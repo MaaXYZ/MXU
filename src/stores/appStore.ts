@@ -241,6 +241,37 @@ function resolveTaskEnabledForController(
   return task.enabled;
 }
 
+function resolveTransferredTaskController(
+  task: SelectedTask,
+  pi: ProjectInterface | null,
+  sourceControllerName: string | undefined,
+  targetControllerName: string | undefined,
+): SelectedTask {
+  const enabledByController = cacheTaskEnabledForController(
+    task.enabledByController,
+    sourceControllerName,
+    task.enabled,
+  );
+  if (!targetControllerName) return { ...task, enabledByController };
+
+  const enabled = resolveTaskEnabledForController(
+    task,
+    resolveCompatTaskDef(pi, task.taskName),
+    sourceControllerName,
+    targetControllerName,
+    enabledByController ?? {},
+  );
+  return {
+    ...task,
+    enabled,
+    enabledByController: cacheTaskEnabledForController(
+      enabledByController,
+      targetControllerName,
+      enabled,
+    ),
+  };
+}
+
 function forwardLogToStdout(message: string) {
   const plain = message.replace(/<[^>]*>/g, '').trim();
   if (!plain) return;
@@ -661,16 +692,14 @@ export const useAppStore = create<AppState>()(
       // 判断新任务是否有选项或描述（用于决定是否展开）
       const hasOptions = !!(task.option && task.option.length > 0);
       const hasDescription = !!task.description;
-      const shouldExpand = hasOptions || hasDescription;
 
       const newTask: SelectedTask = {
         id: generateId(),
         taskName: task.name,
         enabled: true,
         optionValues,
-        expanded: shouldExpand, // 有选项或描述的任务自动展开
+        expanded: hasOptions || hasDescription,
       };
-
       const state = get();
       if (
         state.instances.find((i) => i.id === instanceId)?.isRunning &&
@@ -694,6 +723,33 @@ export const useAppStore = create<AppState>()(
         animatingTaskIds: [...state.animatingTaskIds, newTask.id], // 加入动画列表
       }));
       return newTask;
+    },
+
+    importTasksToInstance: (instanceId, tasks, sourceControllerName) => {
+      const state = get();
+      if (tasks.length === 0 || !state.instances.some((i) => i.id === instanceId)) return false;
+
+      const { controllerName } = getCurrentControllerAndResource(state, instanceId);
+      const imported = tasks.map((task) =>
+        resolveTransferredTaskController(
+          { ...task, id: generateId() },
+          state.projectInterface,
+          sourceControllerName,
+          controllerName,
+        ),
+      );
+      const pretasks = imported.filter((task) => isPretaskName(task.taskName));
+      const regularTasks = imported.filter((task) => !isPretaskName(task.taskName));
+      set({
+        instances: state.instances.map((i) =>
+          i.id === instanceId
+            ? { ...i, selectedTasks: [...pretasks, ...i.selectedTasks, ...regularTasks] }
+            : i,
+        ),
+        lastAddedTaskId: imported[imported.length - 1].id,
+        animatingTaskIds: [...state.animatingTaskIds, ...imported.map((task) => task.id)],
+      });
+      return true;
     },
 
     // v2.3.0: 应用预设配置到实例
@@ -1223,6 +1279,53 @@ export const useAppStore = create<AppState>()(
           i.id === instanceId ? { ...i, selectedTasks: tasks } : i,
         ),
       });
+    },
+
+    // 复制任务到其他配置：保留原名，追加到目标配置末尾，前置任务置顶
+    copyTaskToInstance: (sourceInstanceId, taskId, targetInstanceId) => {
+      const state = get();
+      const source = state.instances.find((i) => i.id === sourceInstanceId);
+      const target = state.instances.find((i) => i.id === targetInstanceId);
+      if (!source || !target || target.isRunning) return false;
+
+      const originalTask = source.selectedTasks.find((t) => t.id === taskId);
+      if (!originalTask) return false;
+
+      const { controllerName: sourceControllerName } = getCurrentControllerAndResource(
+        state,
+        sourceInstanceId,
+      );
+      const { controllerName: targetControllerName } = getCurrentControllerAndResource(
+        state,
+        targetInstanceId,
+      );
+      const newTask = resolveTransferredTaskController(
+        {
+          ...originalTask,
+          id: generateId(),
+          runOnce: false,
+          optionValues: { ...originalTask.optionValues },
+        },
+        state.projectInterface,
+        sourceControllerName,
+        targetControllerName,
+      );
+
+      const prepend = isPretaskName(originalTask.taskName);
+
+      set((state) => ({
+        instances: state.instances.map((i) =>
+          i.id === targetInstanceId
+            ? {
+                ...i,
+                selectedTasks: prepend
+                  ? [newTask, ...i.selectedTasks]
+                  : [...i.selectedTasks, newTask],
+              }
+            : i,
+        ),
+      }));
+      return true;
     },
 
     // 上移任务
