@@ -662,22 +662,13 @@ export const useAppStore = create<AppState>()(
       const hasOptions = !!(task.option && task.option.length > 0);
       const hasDescription = !!task.description;
 
-      return get().addPreparedTaskToInstance(
-        instanceId,
-        {
-          taskName: task.name,
-          enabled: true,
-          optionValues,
-          expanded: hasOptions || hasDescription, // 有选项或描述的任务自动展开
-        },
-        options,
-      );
-    },
-
-    // 追加已构造好的任务（导入等场景），运行中需通过队列校验
-    addPreparedTaskToInstance: (instanceId, task, options) => {
-      const newTask: SelectedTask = { ...task, id: generateId() };
-
+      const newTask: SelectedTask = {
+        id: generateId(),
+        taskName: task.name,
+        enabled: true,
+        optionValues,
+        expanded: hasOptions || hasDescription,
+      };
       const state = get();
       if (
         state.instances.find((i) => i.id === instanceId)?.isRunning &&
@@ -701,6 +692,25 @@ export const useAppStore = create<AppState>()(
         animatingTaskIds: [...state.animatingTaskIds, newTask.id], // 加入动画列表
       }));
       return newTask;
+    },
+
+    importTasksToInstance: (instanceId, tasks) => {
+      const state = get();
+      if (tasks.length === 0 || !state.instances.some((i) => i.id === instanceId)) return false;
+
+      const imported = tasks.map((task) => ({ ...task, id: generateId() }));
+      const pretasks = imported.filter((task) => isPretaskName(task.taskName));
+      const regularTasks = imported.filter((task) => !isPretaskName(task.taskName));
+      set({
+        instances: state.instances.map((i) =>
+          i.id === instanceId
+            ? { ...i, selectedTasks: [...pretasks, ...i.selectedTasks, ...regularTasks] }
+            : i,
+        ),
+        lastAddedTaskId: imported[imported.length - 1].id,
+        animatingTaskIds: [...state.animatingTaskIds, ...imported.map((task) => task.id)],
+      });
+      return true;
     },
 
     // v2.3.0: 应用预设配置到实例

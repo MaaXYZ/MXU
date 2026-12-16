@@ -1,6 +1,9 @@
 import React from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
+import { Provider as TooltipProvider } from '@radix-ui/react-tooltip';
+import { Toaster } from 'sonner';
+import { AddTaskPanel } from '@/components/AddTaskPanel';
 import { DashboardView } from '@/components/DashboardView';
 import { ConnectionPanel } from '@/components/ConnectionPanel';
 import { ScreenshotPanel } from '@/components/ScreenshotPanel';
@@ -10,6 +13,8 @@ import { Toolbar } from '@/components/Toolbar';
 import { useAppStore } from '@/stores/appStore';
 import { maaService } from '@/services/maaService';
 import { taskStartService } from '@/services/taskStartService';
+import { MXU_LAUNCH_TASK_NAME, MXU_WEBHOOK_TASK_NAME } from '@/types/specialTasks';
+import { buildTaskSharingText } from '@/utils/taskSharing';
 import i18n from '@/i18n';
 
 const id = 'dashboard-fixture';
@@ -831,9 +836,99 @@ async function probeDashboardQueue() {
   );
 }
 
+async function probeClipboardTaskImport() {
+  const instanceId = 'clipboard-import';
+  const makeTask = (taskName, enabled = true) => ({
+    id: taskName,
+    taskName,
+    enabled,
+    optionValues: {},
+  });
+  const project = {
+    name: 'Clipboard fixture',
+    controller: [{ name: 'android', type: 'Adb' }],
+    resource: [{ name: 'Base' }],
+    task: [
+      { name: 'Normal', entry: 'Normal' },
+      { name: 'Disabled', entry: 'Disabled' },
+      { name: 'OtherController', entry: 'OtherController', controller: ['windows'] },
+      { name: 'OtherResource', entry: 'OtherResource', resource: ['Other'] },
+    ],
+  };
+  const original = makeTask('Normal');
+  useAppStore.setState({
+    activeInstanceId: instanceId,
+    instances: [{ id: instanceId, name: 'Clipboard', isRunning: false, selectedTasks: [original] }],
+    projectInterface: project,
+  });
+  let queued = 0;
+  maaService.runTask = async () => ++queued;
+  const tasks = [
+    makeTask('Normal'),
+    makeTask('Disabled', false),
+    makeTask('OtherController'),
+    makeTask('OtherResource'),
+    makeTask(MXU_LAUNCH_TASK_NAME),
+  ];
+  const selected = () => useAppStore.getState().instances[0].selectedTasks;
+  const read = deferred();
+  let clipboard = read.promise;
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { readText: () => clipboard },
+  });
+  render(
+    <TooltipProvider>
+      <AddTaskPanel />
+      <Toaster />
+    </TooltipProvider>,
+  );
+  const importButton = () =>
+    [...document.querySelectorAll('button')].find(
+      (el) => el.getAttribute('aria-label') === i18n.t('addTaskPanel.importFromClipboard'),
+    );
+  const text = await buildTaskSharingText(tasks, project.name);
+  importButton().click();
+  useAppStore.getState().updateInstance(instanceId, { isRunning: true });
+  read.resolve(text);
+  await waitFor(() => selected().length === 6);
+  check(
+    'clipboard imports only update configuration when a run starts during clipboard access',
+    queued === 0 &&
+      selected()[0] === original &&
+      selected()
+        .slice(1)
+        .map(({ taskName }) => taskName)
+        .join() === tasks.map(({ taskName }) => taskName).join() &&
+      selected()[2]?.enabled === false,
+  );
+
+  clipboard = await buildTaskSharingText([makeTask('Normal')], project.name);
+  importButton().click();
+  await waitFor(() => selected().length === 7);
+  check(
+    'clipboard import does not enqueue into an already running instance',
+    queued === 0 && selected().length === 7,
+  );
+
+  const before = selected();
+  clipboard = await buildTaskSharingText(
+    [makeTask('Normal'), makeTask(MXU_WEBHOOK_TASK_NAME)],
+    project.name,
+  );
+  importButton().click();
+  const error = i18n.t('addTaskPanel.importTaskNotFound', { taskName: MXU_WEBHOOK_TASK_NAME });
+  await waitFor(() => document.body.textContent.includes(error));
+  check(
+    'hidden Webhook tasks cause the whole clipboard import to be rejected',
+    document.body.textContent.includes(error) && selected() === before && queued === 0,
+  );
+}
+
 probe()
   .then(probeProjectConnections)
   .then(probeDashboardQueue)
+  .then(probeClipboardTaskImport)
   .catch((error) => results.push({ name: String(error.stack || error), passed: false }))
   .finally(() => {
     root.unmount();

@@ -41,13 +41,7 @@ import {
   MXU_KILLPROC_TASK_NAME,
   MXU_WEBHOOK_TASK_NAME,
 } from '@/types/specialTasks';
-import {
-  getPretaskItems,
-  pretaskName,
-  pretaskItemId,
-  buildPretaskDef,
-  isPretaskName,
-} from '@/types/pretasks';
+import { getPretaskItems, pretaskName, pretaskItemId, buildPretaskDef } from '@/types/pretasks';
 import { generateId, initializeAllOptionValues, sanitizeOptionValues } from '@/stores/helpers';
 import { getProcessNameFromPath } from '@/utils/paths';
 import { decryptPasswordOptionValues } from '@/utils/passwordOptionValues';
@@ -200,7 +194,7 @@ export function AddTaskPanel() {
     projectInterface,
     getActiveInstance,
     addTaskToInstance,
-    addPreparedTaskToInstance,
+    importTasksToInstance,
     addMxuSpecialTask,
     resolveI18nText,
     interfaceTranslations,
@@ -456,21 +450,15 @@ export function AddTaskPanel() {
 
     const mergedDefs = [
       ...projectInterface.task,
-      ...getPretaskItems(projectInterface).map(buildPretaskDef),
-      ...getAllMxuSpecialTasks().map((specialTask) => specialTask.taskDef),
+      ...pretasks.map(buildPretaskDef),
+      ...specialTasks.map((specialTask) => specialTask.taskDef),
     ];
     const mergedOptions = { ...projectInterface.option, ...getAllMxuSpecialTasksOptions() };
-
-    // 先整体校验，任一任务在当前 Project Interface 中不存在就整次失败
-    const preparedTasks: {
-      task: Omit<SelectedTask, 'id'>;
-      entry: string;
-      displayName: string;
-    }[] = [];
+    const preparedTasks: Omit<SelectedTask, 'id'>[] = [];
 
     for (const saved of savedTasks) {
       const taskDef = mergedDefs.find((def) => def.name === saved.taskName);
-      if (!taskDef) {
+      if (!taskDef || saved.taskName === MXU_WEBHOOK_TASK_NAME) {
         toast.error(t('addTaskPanel.importTaskNotFound', { taskName: saved.taskName }));
         return;
       }
@@ -485,58 +473,18 @@ export function AddTaskPanel() {
       );
 
       preparedTasks.push({
-        task: {
-          taskName: saved.taskName,
-          customName: saved.customName,
-          enabled: saved.enabled,
-          enabledByController: saved.enabledByController,
-          optionValues: { ...defaultValues, ...cleanedValues },
-          expanded: !!taskDef.option?.length || !!taskDef.description,
-        },
-        entry: taskDef.entry,
-        displayName: saved.customName || resolveI18nText(taskDef.label, langKey) || saved.taskName,
+        taskName: saved.taskName,
+        customName: saved.customName,
+        enabled: saved.enabled,
+        enabledByController: saved.enabledByController,
+        optionValues: { ...defaultValues, ...cleanedValues },
+        expanded: !!taskDef.option?.length || !!taskDef.description,
       });
     }
 
-    let importedCount = 0;
-
-    for (const prepared of preparedTasks) {
-      const isPretask = isPretaskName(prepared.task.taskName);
-      const addedTask = addPreparedTaskToInstance(instance.id, prepared.task, {
-        prepend: isPretask,
-      });
-      // 运行中校验未通过时已由校验逻辑提示
-      if (!addedTask) return;
-      importedCount++;
-
-      // 运行中导入的任务需同步追加到执行队列，前置任务不进队列
-      if (instance.isRunning && !isPretask) {
-        try {
-          const pipelineOverride = generateTaskPipelineOverride(
-            addedTask,
-            projectInterface,
-            selectedControllerName,
-            selectedResourceName,
-            useAppStore.getState().globalOptionValues,
-          );
-
-          log.info('运行中导入任务:', prepared.entry, ', pipelineOverride:', pipelineOverride);
-
-          const maaTaskId = await maaService.runTask(
-            instance.id,
-            prepared.entry,
-            pipelineOverride,
-            addedTask.id,
-          );
-
-          registerTaskIdName(maaTaskId, prepared.displayName);
-        } catch (err) {
-          log.error('导入任务追加失败:', err);
-        }
-      }
+    if (importTasksToInstance(instance.id, preparedTasks)) {
+      toast.success(t('addTaskPanel.importTaskSuccess', { count: preparedTasks.length }));
     }
-
-    toast.success(t('addTaskPanel.importTaskSuccess', { count: importedCount }));
   };
 
   // v2.4.0: 按 group 分组任务

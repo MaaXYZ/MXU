@@ -181,12 +181,7 @@ export interface AppState {
     task: { name: string; option?: string[]; description?: string },
     options?: { prepend?: boolean },
   ) => SelectedTask | undefined;
-  /** 追加已构造好的任务（导入等场景），运行中需通过队列校验 */
-  addPreparedTaskToInstance: (
-    instanceId: string,
-    task: Omit<SelectedTask, 'id'>,
-    options?: { prepend?: boolean },
-  ) => SelectedTask | undefined;
+  importTasksToInstance: (instanceId: string, tasks: Omit<SelectedTask, 'id'>[]) => boolean;
   /** v2.3.0: 应用预设配置到实例 */
   applyPreset: (instanceId: string, presetName: string) => void;
   /** v2.3.0: 跳过预设选择（本次会话内该实例不再显示预设选择界面） */
