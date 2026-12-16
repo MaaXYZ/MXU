@@ -108,6 +108,7 @@ export function RecentlyClosedPanel({ onClose, anchorRef }: RecentlyClosedPanelP
   const {
     recentlyClosed,
     reopenRecentlyClosed,
+    openInstance,
     removeFromRecentlyClosed,
     clearRecentlyClosed,
     confirmBeforeDelete,
@@ -148,7 +149,7 @@ export function RecentlyClosedPanel({ onClose, anchorRef }: RecentlyClosedPanelP
   }, [onClose]);
 
   const handleReopen = (id: string) => {
-    reopenRecentlyClosed(id);
+    openInstance(reopenRecentlyClosed(id));
     onClose();
   };
 

@@ -1503,8 +1503,9 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
         notifySettled(false);
         return;
       }
-      const currentInstance = useAppStore.getState().getActiveInstance();
-      if (!currentInstance) {
+      const state = useAppStore.getState();
+      const currentInstance = state.getActiveInstance();
+      if (!currentInstance || state.instanceStarting[currentInstance.id]) {
         notifySettled(false);
         return;
       }
@@ -1594,6 +1595,9 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [instance?.id, instance?.isRunning, isStopping]);
+
+  // 中控台和设置只需要上面的事件与调度监听，不渲染工作区控件。
+  if (currentPage !== 'main') return null;
 
   // canRun 只检查是否有启用的任务；运行中时按钮用于停止，不应禁用
   const isDisabled = (tasks.length === 0 || !canRun) && !isStartStopRunning;
@@ -1697,7 +1701,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
 
       {/* 右侧执行按钮组 */}
       <div className="flex items-center gap-2 relative">
-        {currentPage === 'main' && <BuiltinSkinCompanion />}
+        <BuiltinSkinCompanion />
         {/* 定时执行按钮和状态气泡 */}
         <ScheduleButton
           enabledCount={instance?.schedulePolicies?.filter((p) => p.enabled).length || 0}
