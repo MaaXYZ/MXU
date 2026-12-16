@@ -47,21 +47,30 @@ test('往返：任务字段与选项值原样保留', async () => {
     },
   });
 
-  const text = await buildTaskSharingText([task], 'MAA', 'hint', 'footer', undefined, 'Win32');
+  const disabled = makeTask({ id: 'disabled', enabled: false });
+  const text = await buildTaskSharingText(
+    [task, disabled],
+    'MAA',
+    'hint',
+    'footer',
+    undefined,
+    'Win32',
+  );
   const lines = text.split('\n');
   assert.equal(lines.length, 3);
   assert.equal(lines[0], 'hint');
   assert.equal(lines[2], 'footer');
   assert.ok(lines[1].startsWith('MAA://task-sharing/v1/'));
 
-  const {
-    tasks: [parsed],
-    sourceControllerName,
-  } = await importTasksFromText('MAA', text);
+  const { tasks, sourceControllerName } = await importTasksFromText('MAA', text);
+  const [parsed] = tasks;
   assert.equal(sourceControllerName, 'Win32');
   assert.equal(parsed.taskName, task.taskName);
   assert.equal(parsed.customName, task.customName);
-  assert.equal(parsed.enabled, true);
+  assert.deepEqual(
+    tasks.map(({ enabled }) => enabled),
+    [task.enabled, disabled.enabled],
+  );
   assert.deepEqual(parsed.enabledByController, task.enabledByController);
   assert.deepEqual(parsed.optionValues, task.optionValues);
 });
