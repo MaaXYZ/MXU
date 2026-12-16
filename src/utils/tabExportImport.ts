@@ -128,6 +128,50 @@ function encodePayload(payload: TabExportPayload): WirePayload {
 
 // ── 反序列化：短 key wire 格式 → 业务结构 ───────────────────────────────────
 
+function isWireRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isWireStringRecord(value: unknown): value is Record<string, string> {
+  return isWireRecord(value) && Object.values(value).every((field) => typeof field === 'string');
+}
+
+function isWireOptionValue(value: unknown): value is WireOptionValue {
+  if (!isWireRecord(value)) return false;
+
+  switch (value.t) {
+    case 's':
+      return typeof value.c === 'string';
+    case 'cb':
+      return Array.isArray(value.c) && value.c.every((entry) => typeof entry === 'string');
+    case 'sw':
+      return typeof value.v === 'boolean';
+    case 'in':
+      return (
+        isWireStringRecord(value.v) && (value.ev === undefined || isWireStringRecord(value.ev))
+      );
+    case 'hk':
+      return isWireStringRecord(value.v);
+    default:
+      return false;
+  }
+}
+
+export function isWireTask(value: unknown): value is WireTask {
+  return (
+    isWireRecord(value) &&
+    typeof value.i === 'string' &&
+    typeof value.tn === 'string' &&
+    (value.cn === undefined || typeof value.cn === 'string') &&
+    typeof value.e === 'boolean' &&
+    (value.ec === undefined ||
+      (isWireRecord(value.ec) &&
+        Object.values(value.ec).every((enabled) => typeof enabled === 'boolean'))) &&
+    isWireRecord(value.ov) &&
+    Object.values(value.ov).every(isWireOptionValue)
+  );
+}
+
 function decodeOptionValue(w: WireOptionValue): OptionValue {
   switch (w.t) {
     case 's':

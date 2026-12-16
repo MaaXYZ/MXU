@@ -5,6 +5,7 @@ import {
   createImportError,
   decodeTask,
   encodeTask,
+  isWireTask,
   packWirePayload,
   unpackWirePayload,
   type WireTask,
@@ -126,22 +127,28 @@ export async function importTasksFromText(
 
   const base64Data = parts.slice(1).join('/');
 
-  let wire: WireTaskPayload;
+  let wire: unknown;
   try {
-    wire = await unpackWirePayload<WireTaskPayload>(base64Data);
+    wire = await unpackWirePayload<unknown>(base64Data);
   } catch {
     throw createImportError('invalid_format');
   }
 
-  if (!wire || !Array.isArray(wire.t) || wire.t.length === 0) {
+  if (typeof wire !== 'object' || wire === null || !('t' in wire)) {
+    throw createImportError('invalid_format');
+  }
+  const { t: tasks } = wire;
+  const sourceControllerName = 'cn' in wire ? wire.cn : undefined;
+  if (
+    (sourceControllerName !== undefined && typeof sourceControllerName !== 'string') ||
+    !Array.isArray(tasks) ||
+    tasks.length === 0 ||
+    !tasks.every(isWireTask)
+  ) {
     throw createImportError('invalid_format');
   }
 
-  try {
-    return { sourceControllerName: wire.cn, tasks: wire.t.map(decodeTask) };
-  } catch {
-    throw createImportError('invalid_format');
-  }
+  return { sourceControllerName, tasks: tasks.map(decodeTask) };
 }
 
 export async function importTasksFromClipboard(projectName: string): Promise<TaskSharingImport> {

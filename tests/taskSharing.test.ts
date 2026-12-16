@@ -123,6 +123,49 @@ test('无效的压缩流会正常返回格式错误', async () => {
   );
 });
 
+test('任务分享批次拒绝格式不正确的任务或选项字段', async (t) => {
+  const valid = { i: 'task', tn: 'StartExpedition', e: false, ov: {} };
+  const cases = {
+    '缺少任务 ID': { ...valid, i: undefined },
+    任务名称不是字符串: { ...valid, tn: false },
+    自定义名称不是字符串: { ...valid, cn: [] },
+    启用状态不是布尔值: { ...valid, e: 'false' },
+    控制器状态不是对象: { ...valid, ec: [true] },
+    单个控制器状态不是布尔值: { ...valid, ec: { Adb: 0 } },
+    选项集合不是对象: { ...valid, ov: [] },
+    单选值不是字符串: { ...valid, ov: { stage: { t: 's', c: 1 } } },
+    多选值不是数组: { ...valid, ov: { drops: { t: 'cb', c: '30011' } } },
+    多选项不是字符串: { ...valid, ov: { drops: { t: 'cb', c: [30011] } } },
+    开关值不是布尔值: { ...valid, ov: { auto: { t: 'sw', v: 'false' } } },
+    输入值不是对象: { ...valid, ov: { count: { t: 'in', v: null } } },
+    输入字段不是字符串: { ...valid, ov: { count: { t: 'in', v: { times: 3 } } } },
+    加密输入字段不是字符串: { ...valid, ov: { count: { t: 'in', v: {}, ev: { times: 3 } } } },
+    快捷键字段不是字符串: { ...valid, ov: { key: { t: 'hk', v: { key: 3 } } } },
+    未知的选项种类: { ...valid, ov: { key: { t: 'unknown' } } },
+  };
+
+  for (const [name, invalid] of Object.entries(cases)) {
+    await t.test(name, async () => {
+      const data = await packWirePayload({ t: [valid, invalid] });
+      await assert.rejects(
+        () => importTasksFromText('MAA', `MAA://task-sharing/v1/${data}`),
+        (err: unknown) => errorTypeOf(err) === 'invalid_format',
+      );
+    });
+  }
+});
+
+test('任务分享拒绝非字符串的来源控制器', async () => {
+  const data = await packWirePayload({
+    cn: false,
+    t: [{ i: 'task', tn: 'StartExpedition', e: true, ov: {} }],
+  });
+  await assert.rejects(
+    () => importTasksFromText('MAA', `MAA://task-sharing/v1/${data}`),
+    (err: unknown) => errorTypeOf(err) === 'invalid_format',
+  );
+});
+
 test('密码类选项不会以明文进入剪贴板', async () => {
   const allOptions = {
     account: {

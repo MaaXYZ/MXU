@@ -15,6 +15,7 @@ import { maaService } from '@/services/maaService';
 import { taskStartService } from '@/services/taskStartService';
 import { MXU_LAUNCH_TASK_NAME, MXU_WEBHOOK_TASK_NAME } from '@/types/specialTasks';
 import { buildTaskSharingText } from '@/utils/taskSharing';
+import { packWirePayload } from '@/utils/tabExportImport';
 import i18n from '@/i18n';
 
 const id = 'dashboard-fixture';
@@ -948,6 +949,17 @@ async function probeClipboardTaskImport() {
   );
 
   const before = selected();
+  const validWireTask = { i: 'wire-task', tn: 'Normal', e: true, ov: {} };
+  const data = await packWirePayload({ t: [validWireTask, { ...validWireTask, e: 'false' }] });
+  clipboard = `${project.name}://task-sharing/v1/${data}`;
+  importButton().click();
+  const formatError = i18n.t('addTaskPanel.importTaskFailed');
+  await waitFor(() => document.body.textContent.includes(formatError));
+  check(
+    'malformed clipboard tasks show a format error without a partial import',
+    selected() === before,
+  );
+
   clipboard = await buildTaskSharingText(
     [makeTask('Normal'), makeTask(MXU_WEBHOOK_TASK_NAME)],
     project.name,
