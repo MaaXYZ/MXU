@@ -994,7 +994,16 @@ export default {
 
     // Task context menu
     addTask: 'Add Task',
-    duplicateTask: 'Duplicate Task',
+    copyTaskTo: 'Copy Task To…',
+    createTaskCopy: 'Create Copy',
+    copyTaskToClipboard: 'Copy to Clipboard',
+    copyTaskToSuccess: 'Copied to "{{tabName}}"',
+    copyTaskToFailed: 'Copy failed',
+    copyTaskToClipboardSuccess: 'Task copied to clipboard',
+    copyTaskToClipboardFailed: 'Copy failed: unable to write to clipboard',
+    copyTaskShareHint: 'Sharing my {{projectName}} task "{{taskName}}" with you~',
+    copyTaskShareFooter:
+      '👆 Copy this message, open {{projectName}}, and tap "Import from Clipboard" in the Add Task panel to use it instantly',
     deleteTask: 'Delete Task',
     renameTask: 'Rename Task',
     enableTask: 'Enable Task',

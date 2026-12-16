@@ -15,6 +15,8 @@ import {
   AlertCircle,
   Play,
   CircleDot,
+  Copy,
+  ClipboardCopy,
 } from 'lucide-react';
 import { useAppStore, type TaskRunStatus } from '@/stores/appStore';
 import { maaService } from '@/services/maaService';
@@ -37,6 +39,7 @@ import {
   isMxuSpecialTask,
   getMxuSpecialTask,
   findMxuOptionByKey,
+  getAllMxuSpecialTasksOptions,
   MXU_LAUNCH_TASK_NAME,
   MXU_KILLPROC_TASK_NAME,
 } from '@/types/specialTasks';
@@ -45,6 +48,8 @@ import { getInterfaceLangKey } from '@/i18n';
 import clsx from 'clsx';
 import { loggers } from '@/utils/logger';
 import { isPasswordInput } from '@/utils/passwordOptionValues';
+import { exportTasksToClipboard } from '@/utils/taskSharing';
+import { toast } from 'sonner';
 
 /** 选项预览标签组件 */
 function OptionPreviewTag({
@@ -466,6 +471,7 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
     confirmBeforeDelete,
     renameTask,
     duplicateTask,
+    copyTaskToInstance,
     moveTaskUp,
     moveTaskDown,
     moveTaskToTop,
@@ -897,6 +903,31 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
     setEditName('');
   };
 
+  // 复制任务到剪贴板
+  const handleCopyToClipboard = useCallback(async () => {
+    const projectName = projectInterface?.name;
+    if (!projectName) return;
+
+    const allOptions = {
+      ...(projectInterface?.option ?? {}),
+      ...getAllMxuSpecialTasksOptions(),
+    };
+    const taskName = task.customName || resolveI18nText(taskDef?.label, langKey) || task.taskName;
+
+    try {
+      await exportTasksToClipboard(
+        [task],
+        projectName,
+        t('contextMenu.copyTaskShareHint', { projectName, taskName }),
+        t('contextMenu.copyTaskShareFooter', { projectName }),
+        allOptions,
+      );
+      toast.success(t('contextMenu.copyTaskToClipboardSuccess'));
+    } catch {
+      toast.error(t('contextMenu.copyTaskToClipboardFailed'));
+    }
+  }, [projectInterface, task, taskDef, langKey, resolveI18nText, t]);
+
   // 右键菜单处理
   const handleContextMenu = useCallback(
     (e: React.MouseEvent) => {
@@ -908,6 +939,40 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
 
       const tasks = instance.selectedTasks;
       const taskIndex = tasks.findIndex((t) => t.id === task.id);
+
+      const otherInstances = instances.filter((i) => i.id !== instanceId);
+      const copyToChildren: MenuItem[] = [
+        {
+          id: 'copy-to-current',
+          label: t('contextMenu.createTaskCopy'),
+          icon: Copy,
+          onClick: () => duplicateTask(instanceId, task.id),
+        },
+        ...(otherInstances.length > 0
+          ? [
+              { id: 'divider-copy-instances', label: '', divider: true },
+              ...otherInstances.map((target) => ({
+                id: `copy-to-${target.id}`,
+                label: target.name,
+                disabled: target.isRunning,
+                onClick: () => {
+                  if (copyTaskToInstance(instanceId, task.id, target.id)) {
+                    toast.success(t('contextMenu.copyTaskToSuccess', { tabName: target.name }));
+                  } else {
+                    toast.error(t('contextMenu.copyTaskToFailed'));
+                  }
+                },
+              })),
+            ]
+          : []),
+        { id: 'divider-copy-clipboard', label: '', divider: true },
+        {
+          id: 'copy-to-clipboard',
+          label: t('contextMenu.copyTaskToClipboard'),
+          icon: ClipboardCopy,
+          onClick: () => void handleCopyToClipboard(),
+        },
+      ];
 
       const menuItems: MenuItem[] = [
         {
@@ -927,7 +992,6 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
         { id: 'divider-run', label: '', divider: true },
         ...buildListItemMenuItems({
           labels: {
-            duplicate: t('contextMenu.duplicateTask'),
             rename: t('contextMenu.renameTask'),
             enable: t('contextMenu.enableTask'),
             disable: t('contextMenu.disableTask'),
@@ -945,7 +1009,13 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
           isFirst: taskIndex === 0,
           isLast: taskIndex === tasks.length - 1,
           isLocked: isInstanceRunning,
-          onDuplicate: () => duplicateTask(instanceId, task.id),
+          duplicateItem: {
+            id: 'copy-task-to',
+            label: t('contextMenu.copyTaskTo'),
+            icon: Copy,
+            disabled: isInstanceRunning,
+            children: copyToChildren,
+          },
           onRename: () => {
             setEditName(task.customName || '');
             setIsEditing(true);
@@ -974,7 +1044,10 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
       instanceId,
       canExpand,
       getActiveInstance,
+      instances,
       duplicateTask,
+      copyTaskToInstance,
+      handleCopyToClipboard,
       toggleTaskEnabled,
       toggleTaskExpanded,
       moveTaskUp,

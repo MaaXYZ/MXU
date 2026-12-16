@@ -976,7 +976,16 @@ export default {
 
     // 작업 컨텍스트 메뉴
     addTask: '작업 추가',
-    duplicateTask: '작업 복제',
+    copyTaskTo: '작업 복사…',
+    createTaskCopy: '사본 만들기',
+    copyTaskToClipboard: '클립보드에 복사',
+    copyTaskToSuccess: '「{{tabName}}」에 복사되었습니다',
+    copyTaskToFailed: '복사 실패',
+    copyTaskToClipboardSuccess: '작업이 클립보드에 복사되었습니다',
+    copyTaskToClipboardFailed: '복사 실패: 클립보드에 쓸 수 없습니다',
+    copyTaskShareHint: '{{projectName}} 의 「{{taskName}}」 작업 공유해요~',
+    copyTaskShareFooter:
+      '👆 이 메시지를 복사해서 {{projectName}} 의 작업 추가 패널에서 「클립보드에서 가져오기」를 누르면 바로 사용할 수 있어요',
     deleteTask: '작업 삭제',
     renameTask: '작업 이름 변경',
     enableTask: '작업 활성화',

@@ -955,7 +955,16 @@ export default {
 
     // 任务右键菜单
     addTask: '添加任务',
-    duplicateTask: '复制任务',
+    copyTaskTo: '复制任务到…',
+    createTaskCopy: '创建副本',
+    copyTaskToClipboard: '复制到剪贴板',
+    copyTaskToSuccess: '已复制到「{{tabName}}」',
+    copyTaskToFailed: '复制失败',
+    copyTaskToClipboardSuccess: '任务已复制到剪贴板',
+    copyTaskToClipboardFailed: '复制失败：无法写入剪贴板',
+    copyTaskShareHint: '「{{taskName}}」的 {{projectName}} 任务，发给你啦~',
+    copyTaskShareFooter:
+      '👆 复制这段文字，在 {{projectName}} 的添加任务面板点「从剪贴板导入」就能直接用',
     deleteTask: '删除任务',
     renameTask: '重命名任务',
     enableTask: '启用任务',

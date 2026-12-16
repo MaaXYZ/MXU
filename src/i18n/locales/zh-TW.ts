@@ -942,7 +942,16 @@ export default {
 
     // 任務右鍵選單
     addTask: '新增任務',
-    duplicateTask: '複製任務',
+    copyTaskTo: '複製任務到…',
+    createTaskCopy: '建立副本',
+    copyTaskToClipboard: '複製到剪貼簿',
+    copyTaskToSuccess: '已複製到「{{tabName}}」',
+    copyTaskToFailed: '複製失敗',
+    copyTaskToClipboardSuccess: '任務已複製到剪貼簿',
+    copyTaskToClipboardFailed: '複製失敗：無法寫入剪貼簿',
+    copyTaskShareHint: '「{{taskName}}」的 {{projectName}} 任務，分享給你囉~',
+    copyTaskShareFooter:
+      '👆 複製這段文字，在 {{projectName}} 的新增任務面板點「從剪貼簿匯入」就能直接用',
     deleteTask: '刪除任務',
     renameTask: '重新命名任務',
     enableTask: '啟用任務',

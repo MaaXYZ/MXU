@@ -995,7 +995,16 @@ export default {
 
     // タスクのコンテキストメニュー
     addTask: 'タスクを追加',
-    duplicateTask: 'タスクを複製',
+    copyTaskTo: 'タスクをコピー…',
+    createTaskCopy: 'コピーを作成',
+    copyTaskToClipboard: 'クリップボードにコピー',
+    copyTaskToSuccess: '「{{tabName}}」にコピーしました',
+    copyTaskToFailed: 'コピー失敗',
+    copyTaskToClipboardSuccess: 'タスクをクリップボードにコピーしました',
+    copyTaskToClipboardFailed: 'コピー失敗：クリップボードに書き込めません',
+    copyTaskShareHint: '{{projectName}} の「{{taskName}}」タスクをシェアするよ～',
+    copyTaskShareFooter:
+      '👆 このメッセージをコピーして、{{projectName}} のタスク追加パネルで「クリップボードからインポート」を押すだけでOK',
     deleteTask: 'タスクを削除',
     renameTask: 'タスク名を変更',
     enableTask: 'タスクを有効化',

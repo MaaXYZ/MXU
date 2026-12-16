@@ -144,7 +144,12 @@ function MenuItemComponent({
         {Icon && <Icon className="w-4 h-4 flex-shrink-0" />}
 
         {/* 标签 */}
-        <span className="flex-1">{item.label}</span>
+        <span
+          className={clsx('flex-1', depth > 0 && 'truncate')}
+          title={depth > 0 ? item.label : undefined}
+        >
+          {item.label}
+        </span>
 
         {/* 快捷键 */}
         {item.shortcut && <span className="text-xs text-text-muted ml-4">{item.shortcut}</span>}
@@ -159,6 +164,7 @@ function MenuItemComponent({
           className={clsx(
             'hidden group-hover/menu-item:block group-focus-within/menu-item:block',
             'absolute top-0 min-w-[180px] max-w-[280px]',
+            'max-h-[min(60vh,24rem)] overflow-y-auto',
             'bg-bg-secondary border border-border rounded-lg shadow-lg',
             'py-1 px-1',
             // 负边距盖住父菜单的 px-1 间隙，否则移向子菜单时会离开 group hover 并收起
