@@ -209,26 +209,35 @@ async function compress(str: string): Promise<Uint8Array> {
   return result;
 }
 
-async function decompress(bytes: Uint8Array): Promise<string> {
-  const ds = new DecompressionStream('deflate-raw');
-  const writer = ds.writable.getWriter();
-  writer.write(bytes as Uint8Array<ArrayBuffer>);
-  writer.close();
-  const chunks: Uint8Array[] = [];
-  const reader = ds.readable.getReader();
+const MAX_DECOMPRESSED_SHARE_BYTES = 8 * 1024 * 1024;
+
+async function decompress(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
+  let offset = 0;
+  // A single write can inflate synchronously before the reader can enforce the limit.
+  const input = new ReadableStream<Uint8Array<ArrayBuffer>>({
+    pull(controller) {
+      const end = Math.min(offset + 4096, bytes.length);
+      controller.enqueue(bytes.subarray(offset, end));
+      offset = end;
+      if (offset === bytes.length) controller.close();
+    },
+  });
+  const reader = input.pipeThrough(new DecompressionStream('deflate-raw')).getReader();
+  const decoder = new TextDecoder();
+  const chunks: string[] = [];
+  let total = 0;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
-    chunks.push(value);
+    total += value.byteLength;
+    if (total > MAX_DECOMPRESSED_SHARE_BYTES) {
+      await reader.cancel();
+      throw new Error('Decompressed share exceeds the size limit');
+    }
+    chunks.push(decoder.decode(value, { stream: true }));
   }
-  const total = chunks.reduce((sum, c) => sum + c.length, 0);
-  const result = new Uint8Array(total);
-  let offset = 0;
-  for (const c of chunks) {
-    result.set(c, offset);
-    offset += c.length;
-  }
-  return new TextDecoder().decode(result);
+  chunks.push(decoder.decode());
+  return chunks.join('');
 }
 
 function toBase64Url(bytes: Uint8Array): string {
@@ -240,7 +249,7 @@ function toBase64Url(bytes: Uint8Array): string {
   return btoa(chunks.join('')).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-function fromBase64Url(str: string): Uint8Array {
+function fromBase64Url(str: string): Uint8Array<ArrayBuffer> {
   const padded = str.replace(/-/g, '+').replace(/_/g, '/');
   const padding = (4 - (padded.length % 4)) % 4;
   const base64 = padded + '='.repeat(padding);

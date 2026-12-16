@@ -11,6 +11,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { buildTaskSharingText, importTasksFromText } from '../src/utils/taskSharing.ts';
+import { importTabConfigFromText, packWirePayload } from '../src/utils/tabExportImport.ts';
 import type { OptionDefinition, SelectedTask } from '../src/types/interface.ts';
 
 function makeTask(overrides: Partial<SelectedTask> = {}): SelectedTask {
@@ -82,6 +83,34 @@ test('整份配置的分享串抛出 is_tab_config', async () => {
 test('无法解析的内容抛出 invalid_format', async () => {
   await assert.rejects(
     () => importTasksFromText('MAA', '随便一段文字'),
+    (err: unknown) => errorTypeOf(err) === 'invalid_format',
+  );
+});
+
+test('按解压后的 UTF-8 字节数限制任务与配置导入', async () => {
+  const limit = 8 * 1024 * 1024;
+  const wire = { t: [{ i: 'task', tn: 'StartExpedition', e: true, ov: {}, cn: '' }] };
+  const padding = limit - Buffer.byteLength(JSON.stringify(wire));
+  wire.t[0].cn = '任'.repeat(Math.floor(padding / 3)) + 'x'.repeat(padding % 3);
+  const atLimit = await packWirePayload(wire);
+  const [task] = await importTasksFromText('MAA', `MAA://task-sharing/v1/${atLimit}`);
+  assert.equal(task.customName, wire.t[0].cn);
+
+  wire.t[0].cn += 'x';
+  const overLimit = await packWirePayload(wire);
+  await assert.rejects(
+    () => importTasksFromText('MAA', `MAA://task-sharing/v1/${overLimit}`),
+    (err: unknown) => errorTypeOf(err) === 'invalid_format',
+  );
+  await assert.rejects(
+    () => importTabConfigFromText('MAA', `MAA://tab-sharing/v1/Tab/${overLimit}`),
+    (err: unknown) => errorTypeOf(err) === 'invalid_format',
+  );
+});
+
+test('无效的压缩流会正常返回格式错误', async () => {
+  await assert.rejects(
+    () => importTasksFromText('MAA', 'MAA://task-sharing/v1/AAAA'),
     (err: unknown) => errorTypeOf(err) === 'invalid_format',
   );
 });
