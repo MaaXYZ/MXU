@@ -661,15 +661,22 @@ export const useAppStore = create<AppState>()(
       // 判断新任务是否有选项或描述（用于决定是否展开）
       const hasOptions = !!(task.option && task.option.length > 0);
       const hasDescription = !!task.description;
-      const shouldExpand = hasOptions || hasDescription;
 
-      const newTask: SelectedTask = {
-        id: generateId(),
-        taskName: task.name,
-        enabled: true,
-        optionValues,
-        expanded: shouldExpand, // 有选项或描述的任务自动展开
-      };
+      return get().addPreparedTaskToInstance(
+        instanceId,
+        {
+          taskName: task.name,
+          enabled: true,
+          optionValues,
+          expanded: hasOptions || hasDescription, // 有选项或描述的任务自动展开
+        },
+        options,
+      );
+    },
+
+    // 追加已构造好的任务（导入等场景），运行中需通过队列校验
+    addPreparedTaskToInstance: (instanceId, task, options) => {
+      const newTask: SelectedTask = { ...task, id: generateId() };
 
       const state = get();
       if (
@@ -1223,6 +1230,43 @@ export const useAppStore = create<AppState>()(
           i.id === instanceId ? { ...i, selectedTasks: tasks } : i,
         ),
       });
+    },
+
+    // 复制任务到其他配置：保留原名，追加到目标配置末尾，前置任务置顶
+    copyTaskToInstance: (sourceInstanceId, taskId, targetInstanceId) => {
+      const state = get();
+      const source = state.instances.find((i) => i.id === sourceInstanceId);
+      const target = state.instances.find((i) => i.id === targetInstanceId);
+      if (!source || !target || target.isRunning) return false;
+
+      const originalTask = source.selectedTasks.find((t) => t.id === taskId);
+      if (!originalTask) return false;
+
+      const newTask: SelectedTask = {
+        ...originalTask,
+        id: generateId(),
+        runOnce: false,
+        enabledByController: originalTask.enabledByController
+          ? { ...originalTask.enabledByController }
+          : undefined,
+        optionValues: { ...originalTask.optionValues },
+      };
+
+      const prepend = isPretaskName(originalTask.taskName);
+
+      set((state) => ({
+        instances: state.instances.map((i) =>
+          i.id === targetInstanceId
+            ? {
+                ...i,
+                selectedTasks: prepend
+                  ? [newTask, ...i.selectedTasks]
+                  : [...i.selectedTasks, newTask],
+              }
+            : i,
+        ),
+      }));
+      return true;
     },
 
     // 上移任务
