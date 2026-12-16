@@ -2,6 +2,7 @@
 //! helper, so projects do not have to ship a second binary in their DMGs.
 use super::{app_config::parse_jsonc, utils, MaaState};
 use anyhow::{bail, ensure, Context, Result};
+use objc2::rc::Retained;
 use objc2_app_kit::NSRunningApplication;
 use objc2_foundation::{
     NSBundle, NSBundleExecutableArchitectureARM64, NSBundleExecutableArchitectureX86_64, NSDate,
@@ -57,21 +58,15 @@ enum Source {
 }
 
 #[derive(Deserialize)]
-struct Bundle {
-    #[serde(rename = "CFBundleIdentifier")]
-    id: String,
-    #[serde(rename = "CFBundleExecutable")]
-    executable: String,
-    #[serde(rename = "CFBundleVersion")]
-    build: String,
-}
-
-#[derive(Deserialize)]
 struct Project {
     name: String,
     version: String,
     github: Option<String>,
     mirrorchyan_rid: Option<String>,
+}
+
+fn data_dir() -> Result<PathBuf> {
+    utils::get_app_data_dir().map_err(anyhow::Error::msg)
 }
 
 fn version(raw: &str) -> Result<Version> {
@@ -91,29 +86,41 @@ fn repository(url: &str) -> Option<(&str, &str)> {
     (valid(owner) && valid(repo)).then_some((owner, repo))
 }
 
-fn read_bundle(app: &Path) -> Result<(Bundle, Project)> {
+// Read both application bundles with the same macOS APIs used to inspect their CPU slices.
+struct Bundle {
+    info: Retained<NSBundle>,
+    executable: PathBuf,
+    project: Project,
+}
+
+fn read_bundle(app: &Path) -> Result<Bundle> {
     ensure!(app.symlink_metadata()?.is_dir(), "invalid bundle");
-    let contents = app.join("Contents");
-    let info: Bundle = plist::from_file(contents.join("Info.plist"))?;
-    ensure!(
-        !info.id.is_empty()
-            && !info.build.is_empty()
-            && Path::new(&info.executable).file_name() == Some(info.executable.as_ref()),
-        "invalid Info.plist"
-    );
-    let macos = contents.join("MacOS");
-    let exe = macos.join(&info.executable);
-    ensure!(
-        exe.canonicalize()? == exe && exe.is_file(),
-        "invalid executable"
-    );
+    let path = NSString::from_str(app.to_str().context("invalid application path")?);
+    let info = NSBundle::bundleWithPath(&path).context("invalid application bundle")?;
+    let field = |key| {
+        info.objectForInfoDictionaryKey(&NSString::from_str(key))
+            .and_then(|v| v.downcast::<NSString>().ok())
+            .filter(|s| !s.is_empty())
+            .with_context(|| format!("invalid {key}"))
+    };
+    field("CFBundleIdentifier")?;
+    field("CFBundleVersion")?;
+    let macos = app.join("Contents/MacOS");
+    let executable = macos.join(field("CFBundleExecutable")?.to_string());
     let pi = macos.join("interface.json");
     ensure!(
-        pi.canonicalize()?.starts_with(app),
-        "external interface.json"
+        executable.parent() == Some(&macos)
+            && executable.is_file()
+            && executable.canonicalize()? == executable
+            && pi.canonicalize()?.starts_with(app),
+        "external bundle resources"
     );
     let project = serde_json::from_value(parse_jsonc(&fs::read_to_string(pi)?)?)?;
-    Ok((info, project))
+    Ok(Bundle {
+        info,
+        executable,
+        project,
+    })
 }
 
 // Each channel has its own release metadata. Never look up a mirror asset on GitHub.
@@ -124,10 +131,10 @@ fn check_digest(release: &serde_json::Value, tag: &str, digest: &str) -> Result<
     );
     let assets = release["assets"].as_array().context("missing assets")?;
     let matches = assets.iter().any(|asset| {
-        asset["name"]
-            .as_str()
-            .is_some_and(|name| name.to_ascii_lowercase().ends_with(".dmg"))
-            && asset["digest"] == digest
+        asset["digest"] == digest
+            && asset["name"]
+                .as_str()
+                .is_some_and(|name| name.to_ascii_lowercase().ends_with(".dmg"))
     });
     ensure!(matches, "release digest missing or mismatched");
     Ok(())
@@ -135,6 +142,7 @@ fn check_digest(release: &serde_json::Value, tag: &str, digest: &str) -> Result<
 
 fn verify_release(project: &Project, req: &Request, digest: &str) -> Result<()> {
     let (proxy, github_pat) = match &req.source {
+        Source::GitHub { proxy, github_pat } => (proxy, github_pat),
         Source::MirrorChyan { sha256 } => {
             ensure!(
                 project
@@ -143,16 +151,13 @@ fn verify_release(project: &Project, req: &Request, digest: &str) -> Result<()> 
                     .is_some_and(|id| !id.is_empty()),
                 "missing MirrorChyan resource"
             );
-            let expected = sha256.strip_prefix("sha256:").unwrap_or(sha256);
+            // digest was computed from the staged DMG, so equality also checks length and hex encoding.
             ensure!(
-                expected.len() == 64
-                    && expected.bytes().all(|b| b.is_ascii_hexdigit())
-                    && digest.eq_ignore_ascii_case(expected),
+                digest.eq_ignore_ascii_case(sha256.strip_prefix("sha256:").unwrap_or(sha256)),
                 "MirrorChyan digest mismatch"
             );
             return Ok(());
         }
-        Source::GitHub { proxy, github_pat } => (proxy, github_pat),
     };
     let repo = project
         .github
@@ -189,55 +194,67 @@ fn verify_release(project: &Project, req: &Request, digest: &str) -> Result<()> 
     bail!("release not found")
 }
 
-fn run(cmd: &mut Command) -> Result<()> {
+fn run(cmd: &mut Command) -> Result<String> {
     let output = cmd.stdin(Stdio::null()).output()?;
-    ensure!(
-        output.status.success(),
-        "{:?} failed: {}",
-        cmd.get_program(),
+    let log = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    Ok(())
+    ensure!(
+        output.status.success(),
+        "{:?} failed: {log}",
+        cmd.get_program()
+    );
+    Ok(log)
 }
 
 fn verify_signature(current: &Path, next: &Path) -> Result<()> {
+    let signature = run(Command::new("/usr/bin/codesign")
+        .args(["-d", "-r-"])
+        .arg(current))?;
     let mut verify = Command::new("/usr/bin/codesign");
     verify.args(["--verify", "--deep", "--strict"]);
-    let info = Command::new("/usr/bin/codesign")
-        .args(["-d", "-r-"])
-        .arg(current)
-        .output()?;
-    ensure!(info.status.success(), "cannot identify installed signature");
-    let signature = format!(
-        "{}\n{}",
-        String::from_utf8_lossy(&info.stdout),
-        String::from_utf8_lossy(&info.stderr)
-    );
-    // Ad-hoc bundles have a synthetic cdhash requirement that changes each build.
+    // An ad-hoc signature has only a per-build cdhash, not a stable signer.
+    let rule = signature
+        .lines()
+        .find_map(|line| line.trim_start_matches("# ").strip_prefix("designated => "))
+        .context("missing designated requirement")?;
     if !signature
         .lines()
         .any(|line| line.starts_with("# designated => cdhash "))
     {
-        let requirement = signature
-            .lines()
-            .find_map(|line| line.trim_start_matches("# ").strip_prefix("designated => "))
-            .context("missing designated requirement")?;
-        verify.arg(format!("-R={requirement}"));
+        verify.arg(format!("-R={rule}"));
     }
-    run(verify.arg(next))
+    run(verify.arg(next))?;
+    Ok(())
 }
 
-fn stage(app: &Path, req: &Request, work: &Path) -> Result<PathBuf> {
-    let (installed, project) = read_bundle(app)?;
+fn copy_application(mount: &Path, dest: &Path) -> Result<()> {
+    let mut app = None;
+    for entry in fs::read_dir(mount)? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|s| s == "app") {
+            ensure!(
+                app.is_none() && path.symlink_metadata()?.is_dir(),
+                "ambiguous DMG"
+            );
+            app = Some(path);
+        }
+    }
+    let src = app.context("no application in DMG")?;
+    run(Command::new("/usr/bin/ditto").arg(src).arg(dest))?;
+    Ok(())
+}
+
+fn stage(app: &Path, installed: &Bundle, req: &Request, work: &Path) -> Result<PathBuf> {
+    let project = &installed.project;
     let target = version(&req.version)?;
     ensure!(
         target.cmp_precedence(&version(&project.version)?).is_gt(),
         "not an upgrade"
     );
-    let cache = utils::get_app_data_dir()
-        .map_err(anyhow::Error::msg)?
-        .join("cache")
-        .canonicalize()?;
+    let cache = data_dir()?.join("cache").canonicalize()?;
     let source = req.image.canonicalize()?;
     ensure!(
         source.parent() == Some(&cache)
@@ -252,45 +269,27 @@ fn stage(app: &Path, req: &Request, work: &Path) -> Result<PathBuf> {
     fs::copy(&source, &copy)?;
     let mut hash = Sha256::new();
     io::copy(&mut fs::File::open(&copy)?, &mut hash)?;
-    verify_release(&project, req, &format!("{:x}", hash.finalize()))?;
+    verify_release(project, req, &format!("{:x}", hash.finalize()))?;
     let mount = tempfile::tempdir()?;
-    run(Command::new("/usr/bin/hdiutil")
-        .args([
-            "attach",
-            "-readonly",
-            "-nobrowse",
-            "-noautoopen",
-            "-mountpoint",
-        ])
-        .arg(mount.path())
-        .arg(&copy))?;
+    let mut disk = Command::new("/usr/bin/hdiutil");
+    disk.args(["attach", "-readonly", "-nobrowse", "-noautoopen"]);
+    run(disk.arg("-mountpoint").arg(mount.path()).arg(&copy))?;
     let staged = work.join("next.app");
-    let copied = (|| -> Result<()> {
-        let mut apps = fs::read_dir(mount.path())?
-            .collect::<io::Result<Vec<_>>>()?
-            .into_iter()
-            .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|s| s == "app"));
-        let src = apps.next().context("no application in DMG")?;
-        ensure!(
-            apps.next().is_none() && src.symlink_metadata()?.is_dir(),
-            "ambiguous DMG"
-        );
-        run(Command::new("/usr/bin/ditto").arg(src).arg(&staged))
-    })();
-    let detached = run(Command::new("/usr/bin/hdiutil")
+    let copied = copy_application(mount.path(), &staged);
+    if let Err(error) = run(Command::new("/usr/bin/hdiutil")
         .arg("detach")
-        .arg(mount.path()));
-    if detached.is_err() {
-        let _ = mount.keep();
+        .arg(mount.path()))
+    {
+        let _ = mount.keep(); // Never recursively remove a still-mounted directory.
+        return Err(error);
     }
-    detached?;
     copied?;
     fs::remove_file(copy)?;
-    let (next, pi) = read_bundle(&staged)?;
+    let next = read_bundle(&staged)?;
+    let pi = next.project;
     ensure!(
-        installed.id == next.id
-            && installed.executable == next.executable
+        installed.info.bundleIdentifier() == next.info.bundleIdentifier()
+            && installed.executable.file_name() == next.executable.file_name()
             && pi.name == project.name
             && pi.github.as_deref().and_then(repository)
                 == project.github.as_deref().and_then(repository)
@@ -300,21 +299,20 @@ fn stage(app: &Path, req: &Request, work: &Path) -> Result<PathBuf> {
         "project, bundle or version mismatch"
     );
     verify_signature(app, &staged)?;
-    verify_architecture(&staged, &super::system::get_arch())?;
+    verify_architecture(&next.info, &super::system::get_arch())?;
     Ok(staged)
 }
 
 // Use the same host architecture as the downloader. Under Rosetta, invoking
 // lipo can itself fail when the installed developer tools are arm64-only.
-fn verify_architecture(app: &Path, host: &str) -> Result<()> {
+fn verify_architecture(app: &NSBundle, host: &str) -> Result<()> {
     let arch = match host {
         "arm64" | "aarch64" => NSBundleExecutableArchitectureARM64,
         "x86_64" => NSBundleExecutableArchitectureX86_64,
         _ => bail!("unsupported macOS architecture: {host}"),
     };
-    let path = NSString::from_str(app.to_str().context("invalid application path")?);
-    let slices = NSBundle::bundleWithPath(&path)
-        .and_then(|bundle| bundle.executableArchitectures())
+    let slices = app
+        .executableArchitectures()
         .context("cannot read bundle architectures")?;
     ensure!(
         slices.containsObject(&NSNumber::new_u32(arch)),
@@ -339,24 +337,19 @@ const RECOVERY_ENV: &str = "MXU_DMG_RECOVERY";
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Recovery {
+    version_name: String,
+    download_save_path: PathBuf,
     download_source: String,
     sha256: Option<String>,
-    version: String,
-    image: PathBuf,
-    restored: bool,
-    manual: bool,
+    dmg_retry: String,
 }
 
-// Only a relaunched old binary can receive this result. Never accept an
-// installation directory or credentials from the environment.
 #[tauri::command]
 pub fn dmg_recovery() -> Option<Recovery> {
     let report: Recovery = serde_json::from_str(&env::var(RECOVERY_ENV).ok()?).ok()?;
-    let cache = utils::get_app_data_dir().ok()?.join("cache");
-    if report.image.parent() != Some(cache.as_path()) || version(&report.version).is_err() {
-        return None;
-    }
-    Some(report)
+    let cache = data_dir().ok()?.join("cache");
+    (report.download_save_path.parent() == Some(&cache) && version(&report.version_name).is_ok())
+        .then_some(report)
 }
 
 fn needs_manual_install(error: &io::Error) -> bool {
@@ -367,11 +360,7 @@ fn needs_manual_install(error: &io::Error) -> bool {
 }
 
 fn read_config(path: &Path) -> io::Result<Option<Vec<u8>>> {
-    match fs::read(path) {
-        Ok(data) => Ok(Some(data)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
-    }
+    path.try_exists()?.then(|| fs::read(path)).transpose()
 }
 
 fn restore_config(path: &Path, original: Option<&[u8]>) -> Result<()> {
@@ -380,27 +369,25 @@ fn restore_config(path: &Path, original: Option<&[u8]>) -> Result<()> {
             tempfile::NamedTempFile::new_in(path.parent().context("no config directory")?)?;
         temp.write_all(data)?;
         temp.persist(path)?;
-    } else if let Err(e) = fs::remove_file(path) {
-        if e.kind() != io::ErrorKind::NotFound {
-            return Err(e.into());
-        }
+    } else if path.try_exists()? {
+        fs::remove_file(path)?;
     }
     Ok(())
 }
 
-fn launch_command(exe: &Path, args: &[String]) -> Result<Command> {
+fn launch(exe: &Path, args: &[String], recovery: Option<Recovery>) -> Result<Child> {
     let mut cmd = Command::new(exe);
-    cmd.args(args)
-        .env_remove(RECOVERY_ENV)
+    cmd.env_remove(RECOVERY_ENV);
+    if let Some(report) = recovery {
+        cmd.env(RECOVERY_ENV, serde_json::to_string(&report)?);
+    }
+    Ok(cmd
+        .args(args)
         .current_dir(exe.parent().context("no parent")?)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    Ok(cmd)
-}
-
-fn launch(exe: &Path, args: &[String]) -> Result<Child> {
-    Ok(launch_command(exe, args)?.spawn()?)
+        .stderr(Stdio::null())
+        .spawn()?)
 }
 
 fn restart_args(mut args: Vec<String>, skip: bool) -> Vec<String> {
@@ -410,9 +397,10 @@ fn restart_args(mut args: Vec<String>, skip: bool) -> Vec<String> {
     args
 }
 
-fn confirm_launch(child: &mut Child, quit_after_run: bool) -> Result<()> {
+fn confirm_launch(mut child: Child, quit_after_run: bool) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(60);
-    while Instant::now() < deadline {
+    let mut launched = false;
+    loop {
         if let Some(status) = child.try_wait()? {
             ensure!(
                 quit_after_run && status.success(),
@@ -420,42 +408,47 @@ fn confirm_launch(child: &mut Child, quit_after_run: bool) -> Result<()> {
             );
             return Ok(());
         }
-        if NSRunningApplication::runningApplicationWithProcessIdentifier(child.id() as i32)
-            .is_some_and(|app| app.isFinishedLaunching())
-        {
-            std::thread::sleep(Duration::from_secs(3));
-            if let Some(status) = child.try_wait()? {
-                ensure!(quit_after_run && status.success(), "early exit: {status}");
-            }
+        if launched {
             return Ok(());
         }
-        NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.25));
+        if Instant::now() >= deadline {
+            child.kill()?;
+            child.wait()?;
+            bail!("launch timeout");
+        }
+        launched = NSRunningApplication::runningApplicationWithProcessIdentifier(child.id() as i32)
+            .is_some_and(|app| app.isFinishedLaunching());
+        if launched {
+            // Catch a crash immediately after the application finishes launching.
+            std::thread::sleep(Duration::from_secs(3));
+        } else {
+            NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.25));
+        }
     }
-    bail!("launch timeout")
 }
 
 fn replace(
     app: &Path,
     staged: &Path,
     mut work: TempDir,
+    config: &Path,
     start: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
+    let saved = read_config(config)?;
     exchange(app, staged)?;
     // The staging directory now holds the only copy of the old application.
     // Preserve it even on unwinding until launch or rollback is confirmed.
     work.disable_cleanup(true);
-    if let Err(error) = start() {
-        if let Err(rollback) = exchange(app, staged) {
-            bail!(
-                "rollback failed: {rollback}, original kept at {:?}",
-                work.keep()
-            );
+    let result = start();
+    if result.is_err() {
+        exchange(app, staged)
+            .with_context(|| format!("rollback failed, original kept at {:?}", work.path()))?;
+        if let Err(e) = restore_config(config, saved.as_deref()) {
+            eprintln!("Could not restore config: {e}");
         }
-        work.disable_cleanup(false);
-        return Err(error);
     }
     work.disable_cleanup(false);
-    Ok(())
+    result
 }
 
 // Run on the helper's main thread before Tauri creates windows or starts any
@@ -464,18 +457,13 @@ pub fn run_helper() -> Result<()> {
     let parent = std::os::unix::process::parent_id();
     let exe = env::current_exe()?.canonicalize()?;
     let app = utils::macos_app_bundle(&exe).context("not a bundle")?;
-    let (info, project) = read_bundle(&app)?;
-    ensure!(
-        app.join("Contents/MacOS").join(info.executable) == exe,
-        "not the main executable"
-    );
+    let installed = read_bundle(&app)?;
+    ensure!(installed.executable == exe, "not the main executable");
     let original = app.metadata()?.ino();
-    let config_dir = utils::get_app_data_dir()
-        .map_err(anyhow::Error::msg)?
-        .join("config");
+    let config_dir = data_dir()?.join("config");
     let config = config_dir.join(super::app_config::config_filename(
         &config_dir,
-        Some(&project.name),
+        Some(&installed.project.name),
     ));
     let mut line = String::new();
     io::stdin().read_line(&mut line)?;
@@ -498,7 +486,7 @@ pub fn run_helper() -> Result<()> {
         Err(e) => return Err(e.into()),
     };
     let input_id = req.image.symlink_metadata()?.ino();
-    let staged = stage(&app, &req, work.path())?;
+    let staged = stage(&app, &installed, &req, work.path())?;
     // Ensure we can read the user's current configuration before requesting shutdown.
     if config.try_exists()? {
         fs::File::open(&config)?;
@@ -525,56 +513,36 @@ pub fn run_helper() -> Result<()> {
         .any(|s| matches!(s.as_str(), "-q" | "--quit-after-run"))
         && !args.iter().any(|s| s == "--skip-startup-tasks");
     let mut swapped = false;
-    let saved = read_config(&config);
-    let result = saved
-        .as_ref()
-        .map_err(|e| anyhow::anyhow!("cannot snapshot config: {e}"))
-        .and_then(|_| {
-            replace(&app, &staged, work, || {
-                swapped = true;
-                let mut child = launch(&exe, &args)?;
-                if let Err(e) = confirm_launch(&mut child, quit_after_run) {
-                    if child.try_wait()?.is_none() {
-                        child.kill()?;
-                        child.wait()?;
-                    }
-                    return Err(e);
-                }
-                Ok(())
-            })
-        });
+    let result = replace(&app, &staged, work, &config, || {
+        swapped = true;
+        confirm_launch(launch(&exe, &args, None)?, quit_after_run)
+    });
     if let Err(error) = result {
         if app.metadata()?.ino() == original {
-            if swapped {
-                if let Ok(snapshot) = saved {
-                    if let Err(e) = restore_config(&config, snapshot.as_deref()) {
-                        eprintln!("Could not restore config: {e}");
-                    }
-                }
-            }
-            // The failed process may already have consumed both WebView storage keys.
-            // The helper is the only process that knows if the swap actually happened.
-            // Do not expose the GitHub token or proxy in the recovery environment.
+            // The new process may already have cleared both WebView records.
+            // Pass only package metadata, never credentials.
             let (source, sha256) = match req.source {
                 Source::GitHub { .. } => ("github", None),
                 Source::MirrorChyan { sha256 } => ("mirrorchyan", Some(sha256)),
             };
-            let recovery = Recovery {
+            let reason = if swapped {
+                "dmgRestored"
+            } else if error
+                .downcast_ref::<io::Error>()
+                .is_some_and(needs_manual_install)
+            {
+                "dmgManual"
+            } else {
+                "dmgFailed"
+            };
+            let report = Recovery {
                 download_source: source.into(),
                 sha256,
-                version: req.version,
-                image: req.image,
-                restored: swapped,
-                manual: !swapped
-                    && error
-                        .downcast_ref::<io::Error>()
-                        .is_some_and(needs_manual_install),
+                version_name: req.version,
+                download_save_path: req.image,
+                dmg_retry: reason.into(),
             };
-            let report = serde_json::to_string(&recovery)?;
-            let args = restart_args(args, true);
-            launch_command(&exe, &args)?
-                .env(RECOVERY_ENV, report)
-                .spawn()?;
+            launch(&exe, &restart_args(args, true), Some(report))?;
         }
         return Err(error);
     }
@@ -619,11 +587,10 @@ fn install(app: tauri::AppHandle, request: Request) -> Result<bool> {
         return Ok(false);
     }
     check_idle(&app, false)?;
-    let log = fs::OpenOptions::new().create(true).append(true).open(
-        utils::get_app_data_dir()
-            .map_err(anyhow::Error::msg)?
-            .join("dmg-update.log"),
-    )?;
+    let log = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(data_dir()?.join("dmg-update.log"))?;
     let mut child = Command::new(&exe)
         .env_remove(RECOVERY_ENV)
         .arg("--mxu-dmg-helper")
@@ -638,20 +605,18 @@ fn install(app: tauri::AppHandle, request: Request) -> Result<bool> {
     input.write_all(b"\n")?;
     let mut answer = String::new();
     BufReader::new(child.stdout.take().unwrap()).read_line(&mut answer)?;
-    if answer.trim() != "ready" {
-        drop(input);
-        let _ = child.wait();
-        ensure!(answer.trim() != "busy", "busy");
-        ensure!(answer.trim() != "manual", "manual");
-        bail!("DMG staging failed")
-    }
-    let commit = check_idle(&app, true).and_then(|_| {
-        input.write_all(b"commit\n").map_err(|error| {
-            COMMITTING.store(false, Ordering::SeqCst);
-            error.into()
-        })
-    });
-    if let Err(error) = commit {
+    let result = match answer.trim() {
+        "ready" => check_idle(&app, true).and_then(|_| {
+            input.write_all(b"commit\n").map_err(|error| {
+                COMMITTING.store(false, Ordering::SeqCst);
+                error.into()
+            })
+        }),
+        "busy" => Err(anyhow::anyhow!("busy")),
+        "manual" => Err(anyhow::anyhow!("manual")),
+        _ => Err(anyhow::anyhow!("DMG staging failed")),
+    };
+    if let Err(error) = result {
         drop(input);
         let _ = child.wait();
         return Err(error);
@@ -707,19 +672,13 @@ mod tests {
             bundle.join("Contents/Info.plist"),
             r#"<plist version="1.0"><dict><key>CFBundleExecutable</key><string>Example</string><key>CFBundleIdentifier</key><string>org.example.arch-test</string></dict></plist>"#,
         )?;
-        let header = [
-            0xfeed_facfu32,
-            NSBundleExecutableArchitectureARM64,
-            0,
-            2,
-            0,
-            0,
-            0,
-            0,
-        ];
+        let arm = NSBundleExecutableArchitectureARM64;
+        let header = [0xfeed_facfu32, arm, 0, 2, 0, 0, 0, 0];
         let mut contents: Vec<u8> = header.into_iter().flat_map(u32::to_le_bytes).collect();
         contents.resize(4096, 0);
         fs::write(macos.join("Example"), contents)?;
+        let bundle =
+            NSBundle::bundleWithPath(&NSString::from_str(bundle.to_str().unwrap())).unwrap();
         verify_architecture(&bundle, "arm64")?;
         verify_architecture(&bundle, "aarch64")?;
         assert!(verify_architecture(&bundle, "x86_64").is_err());
@@ -762,46 +721,36 @@ mod tests {
     }
 
     #[test]
-    fn rollback_when_replacement_exits_during_startup() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let app = dir.path().join("Test Project.app");
-        fs::create_dir(&app)?;
-        let original = app.metadata()?.ino();
-        let work = tempfile::tempdir_in(dir.path())?;
-        let staged = work.path().join("next.app");
-        fs::create_dir(&staged)?;
-        let new = staged.metadata()?.ino();
-        let result = replace(&app, &staged, work, || {
-            assert_eq!(app.metadata()?.ino(), new);
-            assert_eq!(staged.metadata()?.ino(), original);
-            confirm_launch(&mut launch(Path::new("/usr/bin/false"), &[])?, false)
-        });
-        assert!(result.is_err());
-        assert_eq!(app.metadata()?.ino(), original);
-        assert!(!staged.exists());
+    fn replace_commits_only_after_launch_and_rolls_back_on_failure() -> Result<()> {
+        for success in [false, true] {
+            let dir = tempfile::tempdir()?;
+            let app = dir.path().join("Test Project.app");
+            let work = tempfile::tempdir_in(dir.path())?;
+            let staged = work.path().join("next.app");
+            fs::create_dir(&app)?;
+            fs::create_dir(&staged)?;
+            let old = app.metadata()?.ino();
+            let new = staged.metadata()?.ino();
+            let mut started = false;
+            let config = dir.path().join("config.json");
+            let result = replace(&app, &staged, work, &config, || {
+                started = true;
+                fs::write(&config, b"new")?;
+                assert_eq!(app.metadata()?.ino(), new);
+                assert_eq!(staged.metadata()?.ino(), old);
+                if !success {
+                    bail!("failed launch");
+                }
+                Ok(())
+            });
+            assert!(started && !staged.exists());
+            assert_eq!(config.exists(), success);
+            assert_eq!(result.is_ok(), success);
+            assert_eq!(app.metadata()?.ino(), if success { new } else { old });
+        }
         Ok(())
     }
 
-    #[test]
-    fn successful_launch_keeps_new_bundle_and_cleans_staging() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let app = dir.path().join("Host.app");
-        fs::create_dir(&app)?;
-        let work = tempfile::tempdir_in(dir.path())?;
-        let staged = work.path().join("next.app");
-        fs::create_dir(&staged)?;
-        let new = staged.metadata()?.ino();
-        let mut started = false;
-        replace(&app, &staged, work, || {
-            assert_eq!(app.metadata()?.ino(), new);
-            started = true;
-            Ok(())
-        })?;
-        assert!(started);
-        assert_eq!(app.metadata()?.ino(), new);
-        assert!(!staged.exists());
-        Ok(())
-    }
     #[test]
     fn skip_preserves_launch_options_and_parses_once() {
         use clap::Parser;
@@ -822,24 +771,17 @@ mod tests {
 
     #[test]
     fn successful_one_shot_is_not_a_crash() -> Result<()> {
-        let mut done = launch(Path::new("/usr/bin/true"), &[])?;
-        done.wait()?;
-        confirm_launch(&mut done, true)?;
-        assert!(confirm_launch(&mut done, false).is_err());
-        let mut failed = launch(Path::new("/usr/bin/false"), &[])?;
-        failed.wait()?;
-        assert!(confirm_launch(&mut failed, true).is_err());
+        let run = |tool, once| confirm_launch(launch(Path::new(tool), &[], None)?, once);
+        run("/usr/bin/true", true)?;
+        assert!(run("/usr/bin/true", false).is_err());
+        assert!(run("/usr/bin/false", true).is_err());
         Ok(())
     }
 
     #[test]
-    fn rollback_restores_the_original_config_or_its_absence() -> Result<()> {
+    fn rollback_restores_the_original_config() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let config = dir.path().join("mxu.json");
-        let absent = read_config(&config)?;
-        fs::write(&config, b"new")?;
-        restore_config(&config, absent.as_deref())?;
-        assert!(!config.exists());
         fs::write(&config, b"old")?;
         let saved = read_config(&config)?;
         fs::write(&config, b"new")?;
@@ -851,14 +793,8 @@ mod tests {
 
     #[test]
     fn read_only_locations_offer_manual_installation() {
-        assert!(needs_manual_install(&io::Error::from_raw_os_error(
-            libc::EACCES
-        )));
-        assert!(needs_manual_install(&io::Error::from_raw_os_error(
-            libc::EROFS
-        )));
-        assert!(!needs_manual_install(&io::Error::from_raw_os_error(
-            libc::ENOSPC
-        )));
+        let manual = |errno| needs_manual_install(&io::Error::from_raw_os_error(errno));
+        assert!(manual(libc::EACCES) && manual(libc::EROFS));
+        assert!(!manual(libc::ENOSPC));
     }
 }

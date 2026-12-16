@@ -1,9 +1,9 @@
 // MirrorChyan 更新检查服务
 // API 文档: https://github.com/MirrorChyan/docs
 
-import type { DownloadProgress, UpdateInfo } from '@/stores/appStore';
+import type { UpdateInfo } from '@/stores/appStore';
 import { useAppStore } from '@/stores/appStore';
-import type { ProxySettings, UpdateChannel } from '@/types/config';
+import type { UpdateChannel } from '@/types/config';
 import { loggers } from '@/utils/logger';
 import { isPendingUpdateObsolete } from '@/utils/pendingUpdateVersion';
 import { getCacheDir, joinPath } from '@/utils/paths';
@@ -20,20 +20,23 @@ import { downloadWithProxy, proxySettingsForUpdateDownload } from './proxyServic
 
 const log = loggers.app;
 
-// 下载状态标志，防止重复检查或下载
-let isDownloading = false;
-// 下载是否被用户主动取消
-let downloadCancelled = false;
+// 切换来源时，旧请求的进度、结果和清理不能影响新下载。
+interface ActiveDownload {
+  path?: string;
+}
+let activeDownload: ActiveDownload | null = null;
 // 安装互斥锁，防止并发 installUpdate 导致目录竞争
 let isInstalling = false;
-// 本次运行中是否有安装失败过：失败后不再自动重试，手动安装和下次启动不受影响
-let installFailedInSession = false;
 
 /**
- * 本次运行中是否有安装失败过（用于阻止自动安装反复重试）
+ * 是否有实例正在运行或处于启动流程中（pretask、连接、加载资源期间 isRunning 尚未置位）。
+ * 自动安装更新会替换程序文件，两种状态下都不能进行。
  */
-export function hasInstallFailedInSession(): boolean {
-  return installFailedInSession;
+export function isAnyInstanceBusy(state: ReturnType<typeof useAppStore.getState>): boolean {
+  return (
+    state.instances.some((i) => i.isRunning) ||
+    Object.values(state.instanceStarting).some((count) => count > 0)
+  );
 }
 
 /**
@@ -52,7 +55,7 @@ async function moveUpdatePackageToOld(filePath: string): Promise<void> {
  * 检查当前是否正在下载
  */
 export function getIsDownloading(): boolean {
-  return isDownloading;
+  return activeDownload !== null;
 }
 
 /**
@@ -60,25 +63,14 @@ export function getIsDownloading(): boolean {
  * @returns 是否成功取消（如果没有正在进行的下载则返回 false）
  */
 export async function cancelDownload(): Promise<boolean> {
-  if (!isDownloading || !currentDownloadPath) {
-    return false;
+  const download = activeDownload;
+  if (!download) return false;
+  activeDownload = null;
+  if (download.path) {
+    await invoke('cancel_download', { savePath: download.path }).catch((error) =>
+      log.warn('取消下载失败:', error),
+    );
   }
-
-  log.info('取消下载...');
-
-  // 标记为用户主动取消，让 downloadUpdate 知道不需要再重置状态
-  downloadCancelled = true;
-
-  try {
-    // 调用 Rust 后端设置取消标志
-    await invoke('cancel_download', { savePath: currentDownloadPath });
-  } catch (error) {
-    log.warn('取消下载失败:', error);
-  }
-
-  // 立即重置状态，允许新的下载开始
-  isDownloading = false;
-  currentDownloadPath = null;
   return true;
 }
 
@@ -281,7 +273,7 @@ async function fetchUpdateFromBase(
  */
 export async function checkUpdate(options: CheckUpdateOptions): Promise<UpdateInfo | null> {
   // 正在下载时不允许检查更新
-  if (isDownloading) {
+  if (activeDownload) {
     log.info('正在下载更新，跳过检查更新');
     return null;
   }
@@ -806,17 +798,6 @@ export async function getGitHubDownloadUrl(
   return null;
 }
 
-interface DownloadUpdateOptions {
-  url: string;
-  savePath: string;
-  totalSize?: number;
-  onProgress?: (progress: DownloadProgress) => void;
-  proxySettings?: ProxySettings; // 代理设置
-}
-
-// 当前下载的保存路径，用于取消时清理临时文件
-let currentDownloadPath: string | null = null;
-
 // 进度事件数据。Rust 侧 DownloadProgressEvent 走 serde 默认命名，
 // 字段是 snake_case，不能直接套用前端 camelCase 的 DownloadProgress
 interface DownloadProgressEventPayload {
@@ -827,122 +808,63 @@ interface DownloadProgressEventPayload {
   progress: number;
 }
 
-/**
- * 下载更新结果（discriminated union）
- * - success: true 时保证有 actualSavePath
- * - success: false 时没有路径信息
- */
-export type DownloadUpdateResult =
-  | {
-      success: true;
-      /** 实际保存的文件路径（可能与请求路径不同，如果检测到正确的文件名） */
-      actualSavePath: string;
-      /** 检测到的文件名（如果有） */
-      detectedFilename?: string;
-    }
-  | { success: false };
-
-/**
- * 下载更新包（使用 Rust 后端流式下载）
- *
- * 相比 JavaScript 下载，Rust 后端实现具有以下优势：
- * - 流式写入磁盘，不占用大量内存
- * - 更高的下载速度（直接写入文件，无需 JS 中转）
- * - 更稳定的大文件下载支持
- * - 自动从 302 重定向后的 URL 或 Content-Disposition 提取正确的文件名
- *
- * @returns 下载结果，包含实际保存路径
- */
-export async function downloadUpdate(
-  options: DownloadUpdateOptions,
-): Promise<DownloadUpdateResult> {
-  // 已经在下载中，不允许重复下载
-  if (isDownloading) {
-    log.info('已有下载任务进行中，跳过本次下载请求');
-    return { success: false };
-  }
-
-  const { url, savePath, totalSize, onProgress, proxySettings } = options;
-
-  log.info(`开始下载更新: ${url}`);
-  log.info(`保存路径: ${savePath}`);
-
-  isDownloading = true;
-  downloadCancelled = false;
-  currentDownloadPath = savePath;
-
-  // 设置进度监听器
-  let unlisten: (() => void) | null = null;
-  // 当前下载的 session ID，用于过滤旧下载的进度事件
-  let currentSessionId: number | null = null;
-
+// 三个下载入口共用同一份来源、进度和安装记录。完成状态会触发 App 的自动安装订阅。
+export async function downloadUpdate(info: UpdateInfo, from?: 'settings'): Promise<void> {
+  if (!info.downloadUrl || activeDownload) return;
+  const state = useAppStore.getState();
+  const download: ActiveDownload = {};
+  activeDownload = download;
+  state.setDownloadStatus('downloading');
+  state.setDownloadProgress({
+    downloadedSize: 0,
+    totalSize: info.fileSize || 0,
+    speed: 0,
+    progress: 0,
+  });
+  let unlisten: (() => void) | undefined;
   try {
-    // 使用统一的代理下载接口（内部已包含日志记录）
-    const downloadPromise = downloadWithProxy(url, savePath, {
-      totalSize,
-      proxyUrl: proxySettings?.url,
-    });
-
-    // 监听 Rust 后端发送的下载进度事件
-    if (onProgress) {
-      const { listen } = await import('@tauri-apps/api/event');
-      unlisten = await listen<DownloadProgressEventPayload>('download-progress', (event) => {
-        // 只处理当前 session 的进度事件，忽略旧下载的事件
-        if (currentSessionId !== null && event.payload.session_id !== currentSessionId) {
-          return;
-        }
-        // 记录第一个收到的 session_id
-        if (currentSessionId === null) {
-          currentSessionId = event.payload.session_id;
-        }
-        // 如果已被取消，忽略进度更新
-        if (downloadCancelled) return;
-        onProgress({
-          downloadedSize: event.payload.downloaded_size,
-          totalSize: event.payload.total_size,
-          speed: event.payload.speed,
-          progress: event.payload.progress,
-        });
+    const savePath = await getUpdateSavePath(info.filename);
+    if (activeDownload !== download) return;
+    state.setDownloadSavePath(savePath);
+    const { listen } = await import('@tauri-apps/api/event');
+    let session: number | undefined;
+    unlisten = await listen<DownloadProgressEventPayload>('download-progress', ({ payload }) => {
+      if (activeDownload !== download) return;
+      session ??= payload.session_id;
+      if (payload.session_id !== session) return;
+      state.setDownloadProgress({
+        downloadedSize: payload.downloaded_size,
+        totalSize: payload.total_size,
+        speed: payload.speed,
+        progress: payload.progress,
       });
+    });
+    if (activeDownload !== download) return;
+    download.path = savePath;
+    const proxy = proxySettingsForUpdateDownload(
+      info.downloadSource,
+      state.proxySettings,
+      state.mirrorChyanSettings.cdk,
+    );
+    const { actual_save_path: path } = await downloadWithProxy(info.downloadUrl, savePath, {
+      totalSize: info.fileSize,
+      proxyUrl: proxy?.url,
+    });
+    if (activeDownload !== download) return;
+    // 设置页原先只在当前会话安装，DMG 必须支持重启后重试。
+    if (from !== 'settings' || path.toLowerCase().endsWith('.dmg')) {
+      saveDownloadedUpdate(info, path);
     }
-
-    // 等待下载完成，返回下载结果
-    const result = await downloadPromise;
-    currentSessionId = result.session_id;
-
-    log.info(`下载完成 (session ${result.session_id})`);
-    // 新的更新包下载完成，允许再次自动安装
-    installFailedInSession = false;
-    const state = useAppStore.getState();
-    if (state.failedDmgVersion) state.setFailedDmgVersion(null);
-    log.info(`实际保存路径: ${result.actual_save_path}`);
-    if (result.detected_filename) {
-      log.info(`检测到文件名: ${result.detected_filename}`);
-    }
-
-    return {
-      success: true,
-      actualSavePath: result.actual_save_path,
-      detectedFilename: result.detected_filename ?? undefined,
-    };
+    state.setFailedInstall(null);
+    state.setDownloadSavePath(path);
+    state.setDownloadStatus('completed');
   } catch (error) {
-    // 如果是用户主动取消，不记录为错误
-    if (downloadCancelled) {
-      log.info('下载已被用户取消');
-    } else {
-      log.error('下载失败:', error);
-    }
-    return { success: false };
+    if (activeDownload !== download) return;
+    log.error('下载失败:', error);
+    state.setDownloadStatus('failed');
   } finally {
-    // 清理事件监听器
-    if (unlisten) {
-      unlisten();
-    }
-    // 只有在未被取消时才重置状态（取消时 cancelDownload 已经重置了）
-    if (!downloadCancelled) {
-      isDownloading = false;
-      currentDownloadPath = null;
-    }
+    if (activeDownload === download) activeDownload = null;
+    unlisten?.();
   }
 }
 
@@ -961,7 +883,7 @@ export async function checkAndPrepareDownload(
   options: CheckAndDownloadOptions,
 ): Promise<UpdateInfo | null> {
   // 正在下载时不允许检查更新
-  if (isDownloading) {
+  if (activeDownload) {
     log.info('正在下载更新，跳过检查更新');
     return null;
   }
@@ -1126,6 +1048,65 @@ function discardPendingPackage(): void {
   useAppStore.getState().resetDownloadState();
 }
 
+// 返回 false 时沿用系统打开流程。安装失败则保留原包，供用户手动重试。
+async function installDmg({ zipPath, newVersion, onProgress }: InstallUpdateOptions) {
+  const state = useAppStore.getState();
+  const {
+    updateInfo: info,
+    projectInterface: project,
+    mirrorChyanSettings,
+    autoTasksRanInSession,
+  } = state;
+  if (state.backendOS !== 'macos' || info?.versionName !== newVersion) return false;
+  const { downloadSource, sha256, releaseNote, channel } = info;
+  const github = downloadSource === 'github' && project?.github;
+  const mirror = downloadSource === 'mirrorchyan' && sha256;
+  if (!github && !mirror) return false;
+  if (isAnyInstanceBusy(state)) throw new Error(i18n.t('mirrorChyan.dmgBusy'));
+
+  onProgress?.('preparingDmg');
+  saveDownloadedUpdate(info, zipPath, 'dmgFailed');
+  saveUpdateCompleteInfo({
+    previousVersion: project?.version || '',
+    newVersion,
+    releaseNote,
+    channel,
+    timestamp: Date.now(),
+    requireVersionCheck: true,
+    dmgRestart: true,
+    autoTasksAlreadyRan: autoTasksRanInSession,
+  });
+  try {
+    const source = mirror
+      ? { sha256 }
+      : {
+          githubPat: mirrorChyanSettings.githubPat || undefined,
+          proxy: proxySettingsForUpdateDownload(
+            'github',
+            state.proxySettings,
+            mirrorChyanSettings.cdk,
+          )?.url,
+        };
+    const restarting = await invoke<boolean>('install_dmg', {
+      request: {
+        image: zipPath,
+        version: newVersion,
+        downloadSource,
+        ...source,
+        skipStartupTasks: autoTasksRanInSession,
+      },
+    });
+    if (!restarting) consumeUpdateCompleteInfo();
+    return restarting;
+  } catch (error) {
+    consumeUpdateCompleteInfo();
+    log.error('DMG update failed', error);
+    const reason = error === 'busy' ? 'dmgBusy' : error === 'manual' ? 'dmgManual' : 'dmgFailed';
+    saveDownloadedUpdate(info, zipPath, reason);
+    throw new Error(i18n.t(`mirrorChyan.${reason}`));
+  }
+}
+
 /**
  * 安装更新包
  * 1. 对 macOS 应用执行整包更新，其他独立安装程序由系统打开
@@ -1164,69 +1145,8 @@ export async function installUpdate(
     // 已签名 .app 只能交换整个包。包外运行的 MXU 仍交给系统打开镜像。
     if (isExecutableInstaller(zipPath)) {
       await backupConfigBeforeUpdate(dataPath, projectName);
-      if (zipPath.toLowerCase().endsWith('.dmg') && useAppStore.getState().backendOS === 'macos') {
-        const state = useAppStore.getState();
-        const info = state.updateInfo;
-        const source = info?.versionName === newVersion ? info.downloadSource : undefined;
-        // 未知来源、旧缓存及缺少摘要的镜像沿用系统打开方式，不能拿其他源的摘要代替。
-        const github = source === 'github' && state.projectInterface?.github;
-        const mirror = source === 'mirrorchyan' && info?.sha256;
-        if (github || mirror) {
-          if (
-            state.instances.some((i) => i.isRunning) ||
-            Object.values(state.instanceStarting).some((count) => count > 0)
-          ) {
-            throw new Error(i18n.t('mirrorChyan.dmgBusy'));
-          }
-          onProgress?.('preparingDmg');
-          // 旧进程退出前写入待核对的版本。只有新进程实际加载目标版本才显示更新完成。
-          saveUpdateCompleteInfo({
-            previousVersion: state.projectInterface?.version || '',
-            newVersion,
-            releaseNote: state.updateInfo?.releaseNote ?? '',
-            channel: state.updateInfo?.channel,
-            timestamp: Date.now(),
-            requireVersionCheck: true,
-            dmgRestart: true,
-            autoTasksAlreadyRan: state.autoTasksRanInSession,
-          });
-          // 暂存失败或宿主提前退出时保留安装包，只允许手动重试。
-          markDmgForRetry(zipPath, newVersion, 'dmgFailed');
-          try {
-            const restarting = await invoke<boolean>('install_dmg', {
-              request: {
-                image: zipPath,
-                version: newVersion,
-                ...(mirror
-                  ? { downloadSource: 'mirrorchyan', sha256: mirror }
-                  : {
-                      downloadSource: 'github',
-                      githubPat: state.mirrorChyanSettings.githubPat || undefined,
-                      proxy: proxySettingsForUpdateDownload(
-                        'github',
-                        state.proxySettings,
-                        state.mirrorChyanSettings.cdk,
-                      )?.url,
-                    }),
-                skipStartupTasks: state.autoTasksRanInSession,
-              },
-            });
-            if (restarting) return 'restarting';
-          } catch (error) {
-            consumeUpdateCompleteInfo();
-            log.error('DMG update failed', error);
-            const reason =
-              String(error) === 'busy'
-                ? 'dmgBusy'
-                : String(error) === 'manual'
-                  ? 'dmgManual'
-                  : 'dmgFailed';
-            markDmgForRetry(zipPath, newVersion, reason);
-            throw new Error(i18n.t(`mirrorChyan.${reason}`));
-          }
-          consumeUpdateCompleteInfo();
-        }
-      }
+      if (zipPath.toLowerCase().endsWith('.dmg') && (await installDmg(options)))
+        return 'restarting';
       log.info(`检测到可执行安装程序，直接打开: ${zipPath}`);
       onProgress?.('opening', zipPath);
 
@@ -1391,11 +1311,11 @@ export async function installUpdate(
       }
     }
   } catch (error) {
-    if (zipPath.toLowerCase().endsWith('.dmg') && useAppStore.getState().backendOS === 'macos') {
-      suppressDmgAutoRetry(newVersion);
-    } else {
-      installFailedInSession = true;
-    }
+    const state = useAppStore.getState();
+    state.setFailedInstall({
+      version: newVersion,
+      dmg: state.backendOS === 'macos' && zipPath.toLowerCase().endsWith('.dmg'),
+    });
     throw error;
   } finally {
     isInstalling = false;
@@ -1460,79 +1380,49 @@ export interface PendingUpdateInfo {
   timestamp: number;
 }
 
-// 只保存与实际下载包一起返回的元数据，不持久化临时 URL、代理或凭据。
-export function saveDownloadedUpdate(info: UpdateInfo, path: string) {
+// 仅保存实际安装包的元数据，不持久化下载链接、代理或凭据。
+function saveDownloadedUpdate(
+  info: UpdateInfo,
+  downloadSavePath: string,
+  dmgRetry?: PendingUpdateInfo['dmgRetry'],
+) {
+  const { versionName, releaseNote, channel, fileSize, updateType, downloadSource, sha256 } = info;
   savePendingUpdateInfo({
-    versionName: info.versionName,
-    releaseNote: info.releaseNote,
-    channel: info.channel,
-    downloadSavePath: path,
-    fileSize: info.fileSize,
-    updateType: info.updateType,
-    downloadSource: info.downloadSource,
-    sha256: info.downloadSource === 'mirrorchyan' ? info.sha256 : undefined,
+    versionName,
+    releaseNote,
+    channel,
+    fileSize,
+    updateType,
+    downloadSource,
+    sha256: downloadSource === 'mirrorchyan' ? sha256 : undefined,
+    downloadSavePath,
+    dmgRetry,
     timestamp: Date.now(),
   });
 }
 
-function markDmgForRetry(
-  image: string,
-  version: string,
-  reason: PendingUpdateInfo['dmgRetry'],
-  recovery?: DmgRecovery,
-) {
-  const info = useAppStore.getState().updateInfo;
-  let previous: PendingUpdateInfo | undefined;
-  try {
-    const data = localStorage.getItem(PENDING_UPDATE_STORAGE_KEY);
-    if (data) previous = JSON.parse(data);
-  } catch (error) {
-    log.warn('读取待安装记录失败', error);
-  }
-  const same = previous?.downloadSavePath === image && previous.versionName === version;
-  savePendingUpdateInfo({
-    ...(same && previous
-      ? previous
-      : {
-          versionName: version,
-          downloadSavePath: image,
-          releaseNote: info?.releaseNote ?? '',
-          timestamp: Date.now(),
-        }),
-    downloadSource:
-      recovery?.downloadSource ?? (same ? previous?.downloadSource : info?.downloadSource),
-    sha256: recovery ? recovery.sha256 : same ? previous?.sha256 : info?.sha256,
-    dmgRetry: reason,
-  });
-}
-
-interface DmgRecovery {
-  downloadSource?: UpdateInfo['downloadSource'];
-  sha256?: string;
-  image: string;
-  version: string;
-  restored: boolean;
-  manual: boolean;
-}
-
-// 更新助手在回到旧版时给出实际结果。新版可能已读取并删除 WebView 里的记录。
+// 新版可能在启动失败前清掉了 WebView 里的两份记录，由更新进程带回原包信息。
 export async function recoverDmgUpdate(): Promise<boolean> {
-  const report = await invoke<DmgRecovery | null>('dmg_recovery').catch((error) => {
+  type Recovery = Pick<
+    PendingUpdateInfo,
+    'versionName' | 'downloadSavePath' | 'downloadSource' | 'sha256' | 'dmgRetry'
+  >;
+  const report = await invoke<Recovery | null>('dmg_recovery').catch((error) => {
     log.warn('Could not read DMG recovery status', error);
     return null;
   });
   if (!report) return false;
-  const reason = report.restored ? 'dmgRestored' : report.manual ? 'dmgManual' : 'dmgFailed';
-  markDmgForRetry(report.image, report.version, reason, report);
+  const pending = await getPendingUpdateInfo(undefined);
+  const previous =
+    pending?.downloadSavePath === report.downloadSavePath &&
+    pending.versionName === report.versionName
+      ? pending
+      : null;
+  savePendingUpdateInfo({ releaseNote: '', timestamp: Date.now(), ...previous, ...report });
   consumeUpdateCompleteInfo();
-  suppressDmgAutoRetry(report.version);
-  log.warn('DMG update recovery', report.version, reason);
+  useAppStore.getState().setFailedInstall({ version: report.versionName, dmg: true });
+  log.warn('DMG update recovery', report.versionName, report.dmgRetry);
   return true;
-}
-
-export function suppressDmgAutoRetry(version: string) {
-  useAppStore.getState().setFailedDmgVersion(version);
-  installFailedInSession = true;
 }
 
 /**

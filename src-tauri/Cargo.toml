@@ -111,7 +111,6 @@ windows = { version = "0.61.3", features = [
 
 [target.'cfg(target_os = "macos")'.dependencies]
 anyhow = "1"
-plist = "1"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSRunningApplication"] }
 block2 = "0.6"
 objc2 = "0.6"

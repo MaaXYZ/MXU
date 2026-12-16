@@ -9,18 +9,11 @@ import {
   RefreshCw,
   AlertTriangle,
 } from 'lucide-react';
-import { useAppStore, type DownloadProgress } from '@/stores/appStore';
+import { useAppStore } from '@/stores/appStore';
 import { simpleMarkdownToHtml } from '@/services/contentResolver';
-import {
-  downloadUpdate,
-  getUpdateSavePath,
-  MIRRORCHYAN_ERROR_CODES,
-  saveDownloadedUpdate,
-} from '@/services/updateService';
-import { proxySettingsForUpdateDownload } from '@/services/proxyService';
+import { downloadUpdate, MIRRORCHYAN_ERROR_CODES } from '@/services/updateService';
 import { DownloadProgressBar, useOpenUpdateSettings } from './UpdateInfoCard';
 import clsx from 'clsx';
-import { loggers } from '@/utils/logger';
 import { useAnchoredPanelPosition } from '@/hooks/useAnchoredPanelPosition';
 
 interface UpdatePanelProps {
@@ -34,13 +27,8 @@ export function UpdatePanel({ onClose, anchorRef }: UpdatePanelProps) {
 
   const {
     updateInfo,
-    proxySettings,
-    mirrorChyanSettings,
     downloadStatus,
     downloadProgress,
-    setDownloadStatus,
-    setDownloadProgress,
-    setDownloadSavePath,
     resetDownloadState,
     setShowInstallConfirmModal,
   } = useAppStore();
@@ -49,61 +37,6 @@ export function UpdatePanel({ onClose, anchorRef }: UpdatePanelProps) {
     panelRef,
     !!(updateInfo?.hasUpdate || updateInfo?.errorCode),
   );
-
-  // 开始下载
-  const startDownload = useCallback(async () => {
-    if (!updateInfo?.downloadUrl) return;
-
-    setDownloadStatus('downloading');
-    setDownloadProgress({
-      downloadedSize: 0,
-      totalSize: updateInfo.fileSize || 0,
-      speed: 0,
-      progress: 0,
-    });
-
-    try {
-      const savePath = await getUpdateSavePath(updateInfo.filename);
-      setDownloadSavePath(savePath);
-
-      const proxyForDownload = proxySettingsForUpdateDownload(
-        updateInfo.downloadSource,
-        proxySettings,
-        mirrorChyanSettings.cdk,
-      );
-
-      const result = await downloadUpdate({
-        url: updateInfo.downloadUrl,
-        savePath,
-        totalSize: updateInfo.fileSize,
-        proxySettings: proxyForDownload,
-        onProgress: (progress: DownloadProgress) => {
-          setDownloadProgress(progress);
-        },
-      });
-
-      if (result.success) {
-        // 使用实际保存路径（可能与请求路径不同，如果从 302 重定向检测到正确文件名）
-        saveDownloadedUpdate(updateInfo, result.actualSavePath);
-        setDownloadSavePath(result.actualSavePath);
-        setDownloadStatus('completed');
-      } else {
-        setDownloadStatus('failed');
-      }
-    } catch (error) {
-      loggers.ui.error('下载失败:', error);
-      setDownloadStatus('failed');
-    }
-  }, [
-    updateInfo,
-    proxySettings,
-    mirrorChyanSettings.cdk,
-    setDownloadStatus,
-    setDownloadProgress,
-    setDownloadSavePath,
-  ]);
-
-  // 自动下载已由 App.tsx 在检查更新后立即触发，此处不再重复处理
 
   // 打开更新详情/安装弹窗
   const handleOpenModal = useCallback(() => {
@@ -348,7 +281,7 @@ export function UpdatePanel({ onClose, anchorRef }: UpdatePanelProps) {
               onInstallClick={handleInstallNow}
               onRetryClick={() => {
                 resetDownloadState();
-                startDownload();
+                void downloadUpdate(updateInfo);
               }}
               onSlowDownloadHintClick={handleOpenUpdateSettings}
             />

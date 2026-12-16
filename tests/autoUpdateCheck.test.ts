@@ -22,7 +22,7 @@ function createCheck() {
   };
   let state: CheckState = {
     projectInterface: project,
-    failedDmgVersion: null,
+    failedInstall: null,
     updateInfo: null,
     updateCheckLoading: false,
     setUpdateCheckLoading: (loading) => {
@@ -194,33 +194,28 @@ for (const path of ['pending', 'closed', 'discarded'] as const) {
     const failed = { ...update, versionName: 'v2.0.0' };
     check.setState({
       updateInfo: failed,
-      failedDmgVersion: failed.versionName,
+      failedInstall: { version: failed.versionName, dmg: true },
       downloadStatus: path === 'discarded' ? 'idle' : 'completed',
       installStatus: path === 'pending' ? 'failed' : 'idle',
     });
-    const downloads: string[] = [];
     const run = (result: UpdateInfo) =>
       runAutoUpdateCheck(check.project, {
         ...check.dependencies,
         checkAndPrepareDownload: async () => result,
-        onResult: (info) => {
-          downloads.push(info.versionName);
-          check.setState({ downloadStatus: 'downloading', updateInfo: info });
-        },
       });
     await run(failed);
     await run({ ...failed, versionName: '2.0.0' });
     await run({ ...update, downloadUrl: undefined });
-    assert.deepEqual(downloads, []);
     await run(update);
+    check.setState({ downloadStatus: 'downloading', updateInfo: update });
     await run(update);
-    assert.deepEqual(downloads, ['v3.0.0']);
+    assert.deepEqual(check.results, [update]);
   });
 }
 
 test('a failed beta does not prevent an available stable update after a channel switch', async () => {
   const check = createCheck();
-  check.setState({ failedDmgVersion: 'v4.0.0-beta.1' });
+  check.setState({ failedInstall: { version: 'v4.0.0-beta.1', dmg: true } });
   const request = runAutoUpdateCheck(check.project, check.dependencies);
   check.resolve(update);
   await request;
@@ -230,7 +225,7 @@ test('a failed beta does not prevent an available stable update after a channel 
 test('starting a manual retry while checking preserves the active installer', async () => {
   const check = createCheck();
   check.setState({
-    failedDmgVersion: 'v2.0.0',
+    failedInstall: { version: 'v2.0.0', dmg: true },
     updateInfo: { ...update, versionName: 'v2.0.0' },
     downloadStatus: 'completed',
   });

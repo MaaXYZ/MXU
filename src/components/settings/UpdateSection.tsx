@@ -24,15 +24,13 @@ import {
   checkAndPrepareDownload,
   openMirrorChyanWebsite,
   downloadUpdate,
-  saveDownloadedUpdate,
-  getUpdateSavePath,
   cancelDownload,
   MIRRORCHYAN_ERROR_CODES,
   isDebugVersion,
   fetchLatestReleaseNote,
   type LatestReleaseNote,
 } from '@/services/updateService';
-import { createProxySettings, proxySettingsForUpdateDownload } from '@/services/proxyService';
+import { createProxySettings } from '@/services/proxyService';
 import { resolveI18nText } from '@/services/contentResolver';
 import { getInterfaceLangKey } from '@/i18n';
 import { loggers } from '@/utils/logger';
@@ -45,7 +43,6 @@ export function UpdateSection() {
   const {
     projectInterface,
     interfaceTranslations,
-    dataPath,
     language,
     mirrorChyanSettings,
     setMirrorChyanCdk,
@@ -63,9 +60,6 @@ export function UpdateSection() {
     setShowUpdateDialog,
     downloadStatus,
     downloadProgress,
-    setDownloadStatus,
-    setDownloadProgress,
-    setDownloadSavePath,
     resetDownloadState,
     installStatus,
     setInstallStatus,
@@ -132,66 +126,6 @@ export function UpdateSection() {
     }
   }, [proxySettings]);
 
-  // 开始下载
-  const startDownload = useCallback(
-    async (targetUpdateInfo?: typeof updateInfo) => {
-      const info = targetUpdateInfo || updateInfo;
-      if (!info?.downloadUrl) return;
-
-      setDownloadStatus('downloading');
-      setDownloadProgress({
-        downloadedSize: 0,
-        totalSize: info.fileSize || 0,
-        speed: 0,
-        progress: 0,
-      });
-
-      try {
-        const savePath = await getUpdateSavePath(info.filename);
-        setDownloadSavePath(savePath);
-
-        const proxyForDownload = proxySettingsForUpdateDownload(
-          info.downloadSource,
-          proxySettings,
-          mirrorChyanSettings.cdk,
-        );
-
-        const result = await downloadUpdate({
-          url: info.downloadUrl,
-          savePath,
-          totalSize: info.fileSize,
-          proxySettings: proxyForDownload,
-          onProgress: (progress) => {
-            setDownloadProgress(progress);
-          },
-        });
-
-        if (result.success) {
-          // 使用实际保存路径（可能与请求路径不同，如果从 302 重定向检测到正确文件名）
-          if (result.actualSavePath.toLowerCase().endsWith('.dmg')) {
-            saveDownloadedUpdate(info, result.actualSavePath);
-          }
-          setDownloadSavePath(result.actualSavePath);
-          setDownloadStatus('completed');
-        } else {
-          setDownloadStatus('failed');
-        }
-      } catch (error) {
-        loggers.ui.error('下载失败:', error);
-        setDownloadStatus('failed');
-      }
-    },
-    [
-      updateInfo,
-      dataPath,
-      setDownloadStatus,
-      setDownloadProgress,
-      setDownloadSavePath,
-      proxySettings,
-      mirrorChyanSettings.cdk,
-    ],
-  );
-
   // 处理 CDK 变化
   const handleCdkChange = useCallback(
     async (newCdk: string) => {
@@ -252,10 +186,10 @@ export function UpdateSection() {
             setUpdateInfo(result);
             if (result.hasUpdate && result.downloadUrl && result.downloadSource === 'mirrorchyan') {
               addDebugLog(`已切换到 Mirror酱 下载: ${result.versionName}`);
-              await startDownload(result);
+              await downloadUpdate(result, 'settings');
             } else if (result.hasUpdate && result.downloadUrl) {
               addDebugLog(`CDK 无效或不匹配，继续使用 ${result.downloadSource} 下载`);
-              await startDownload(result);
+              await downloadUpdate(result, 'settings');
             } else {
               addDebugLog('无法获取 Mirror酱 下载链接，请检查 CDK');
             }
@@ -274,11 +208,9 @@ export function UpdateSection() {
       downloadStatus,
       updateInfo,
       projectInterface,
-      dataPath,
       resetDownloadState,
       setUpdateCheckLoading,
       setUpdateInfo,
-      startDownload,
       addDebugLog,
     ],
   );
@@ -407,7 +339,7 @@ export function UpdateSection() {
             addDebugLog(
               `下载来源: ${result.downloadSource === 'github' ? 'GitHub' : 'Mirror酱 CDN'}`,
             );
-            startDownload(result);
+            void downloadUpdate(result, 'settings');
           } else {
             addDebugLog('无可用下载链接');
           }
@@ -759,7 +691,7 @@ export function UpdateSection() {
                         onInstallClick={handleInstallNow}
                         onRetryClick={() => {
                           resetDownloadState();
-                          startDownload();
+                          void downloadUpdate(updateInfo, 'settings');
                         }}
                         progressBgClass="bg-bg-secondary"
                         onSlowDownloadHintClick={handleScrollToCdkInput}

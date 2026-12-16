@@ -5,7 +5,7 @@ import type { CheckAndDownloadOptions } from './updateService';
 type AutoUpdateCheckState = Pick<
   AppState,
   | 'projectInterface'
-  | 'failedDmgVersion'
+  | 'failedInstall'
   | 'updateInfo'
   | 'updateCheckLoading'
   | 'setUpdateCheckLoading'
@@ -24,8 +24,8 @@ interface AutoUpdateCheckDependencies {
 
 function isUpdateBusy(state: AutoUpdateCheckState): boolean {
   if (
-    state.failedDmgVersion &&
-    state.failedDmgVersion === state.updateInfo?.versionName &&
+    state.failedInstall?.dmg &&
+    state.failedInstall.version === state.updateInfo?.versionName &&
     state.downloadStatus === 'completed' &&
     (state.installStatus === 'failed' || state.installStatus === 'idle')
   ) {
@@ -84,10 +84,10 @@ export async function runAutoUpdateCheck(
     if (!result) return;
     // 保留旧 DMG 的手动重试入口。切换频道后，只跳过失败的那个版本。
     if (
-      current.failedDmgVersion &&
+      current.failedInstall?.dmg &&
       (!result.hasUpdate ||
         !result.downloadUrl ||
-        result.versionName.replace(/^v/i, '') === current.failedDmgVersion.replace(/^v/i, ''))
+        result.versionName.replace(/^v/i, '') === current.failedInstall.version.replace(/^v/i, ''))
     ) {
       return;
     }

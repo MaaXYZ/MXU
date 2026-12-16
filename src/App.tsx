@@ -4,7 +4,6 @@ import {
   useAppStore,
   captureConfigForDraft,
   flushSaveConfig,
-  type DownloadProgress,
   type UpdateInfo,
 } from '@/stores/appStore';
 import {
@@ -41,7 +40,6 @@ import {
   resolveI18nText,
   checkAndPrepareDownload,
   maaService,
-  proxySettingsForUpdateDownload,
   stopInstanceTasksAndExitApp,
 } from '@/services';
 import type { ConfigRecoveryNotice } from '@/services';
@@ -50,13 +48,10 @@ import { clearIconDataUrlCache, loadIconAsDataUrl } from '@/services/contentReso
 import * as wsService from '@/services/wsService';
 import {
   downloadUpdate,
-  getUpdateSavePath,
   consumeUpdateCompleteInfo,
   recoverDmgUpdate,
-  suppressDmgAutoRetry,
-  saveDownloadedUpdate,
+  isAnyInstanceBusy,
   getPendingUpdateInfo,
-  hasInstallFailedInSession,
   clearPendingUpdateInfo,
   isDebugVersion,
 } from '@/services/updateService';
@@ -126,17 +121,6 @@ function dispatchAutoStartTasks(onSettled?: (started: boolean) => void) {
         },
       },
     }),
-  );
-}
-
-/**
- * 是否有实例正在运行或处于启动流程中（pretask、连接、加载资源期间 isRunning 尚未置位）。
- * 自动安装更新会替换程序文件，两种状态下都不能进行。
- */
-function isAnyInstanceBusy(state: ReturnType<typeof useAppStore.getState>): boolean {
-  return (
-    state.instances.some((i) => i.isRunning) ||
-    Object.values(state.instanceStarting).some((count) => count > 0)
   );
 }
 
@@ -245,7 +229,6 @@ function AppContent() {
     setUpdateInfo,
     restoreBackendStates,
     setDownloadStatus,
-    setDownloadProgress,
     setDownloadSavePath,
     setJustUpdatedInfo,
     setShowInstallConfirmModal,
@@ -287,7 +270,6 @@ function AppContent() {
       setUpdateInfo: state.setUpdateInfo,
       restoreBackendStates: state.restoreBackendStates,
       setDownloadStatus: state.setDownloadStatus,
-      setDownloadProgress: state.setDownloadProgress,
       setDownloadSavePath: state.setDownloadSavePath,
       setJustUpdatedInfo: state.setJustUpdatedInfo,
       setShowInstallConfirmModal: state.setShowInstallConfirmModal,
@@ -467,17 +449,16 @@ function AppContent() {
     const state = useAppStore.getState();
     if (state.downloadStatus !== 'completed') return;
     if (state.installStatus !== 'idle') return;
-    if (state.autoInstallPending) return;
     if (autoTaskLaunchPendingRef.current) return;
     if (isAnyInstanceBusy(state)) return;
-    // 本次运行中安装失败过则不再自动重试，避免反复失败；手动安装和下次启动不受影响
-    if (hasInstallFailedInSession()) {
+    // 失败包保留手动重试入口，下一次下载成功后自动安装。
+    if (state.failedInstall) {
       log.info('自动安装更新：本次运行中已安装失败过，跳过自动安装');
       return;
     }
 
     log.info('自动安装更新：条件满足，弹出安装');
-    state.setAutoInstallPending(true);
+    state.setInstallStatus('installing');
     state.setShowInstallConfirmModal(true);
   }, []);
 
@@ -495,65 +476,11 @@ function AppContent() {
     });
   }, [tryAutoInstallUpdate]);
 
-  // 自动下载函数
-  const startAutoDownload = useCallback(
-    async (updateResult: NonNullable<Awaited<ReturnType<typeof checkAndPrepareDownload>>>) => {
-      // 以下载状态为准，完成或放弃一个包不能锁住之后的所有下载。
-      if (!updateResult.downloadUrl || useAppStore.getState().downloadStatus === 'downloading')
-        return;
-      setDownloadStatus('downloading');
-      setDownloadProgress({
-        downloadedSize: 0,
-        totalSize: updateResult.fileSize || 0,
-        speed: 0,
-        progress: 0,
-      });
-
-      try {
-        const savePath = await getUpdateSavePath(updateResult.filename);
-        setDownloadSavePath(savePath);
-
-        const appState = useAppStore.getState();
-        const proxyForDownload = proxySettingsForUpdateDownload(
-          updateResult.downloadSource,
-          appState.proxySettings,
-          appState.mirrorChyanSettings.cdk,
-        );
-
-        const result = await downloadUpdate({
-          url: updateResult.downloadUrl,
-          savePath,
-          totalSize: updateResult.fileSize,
-          proxySettings: proxyForDownload,
-          onProgress: (progress: DownloadProgress) => {
-            setDownloadProgress(progress);
-          },
-        });
-
-        if (result.success) {
-          // 使用实际保存路径（可能与请求路径不同，如果从 302 重定向检测到正确文件名）
-          saveDownloadedUpdate(updateResult, result.actualSavePath);
-          setDownloadSavePath(result.actualSavePath);
-          setDownloadStatus('completed');
-          // 尝试自动安装更新
-          tryAutoInstallUpdate();
-        } else {
-          setDownloadStatus('failed');
-          log.warn('更新下载失败');
-        }
-      } catch (error) {
-        log.error('更新下载出错:', error);
-        setDownloadStatus('failed');
-      }
-    },
-    [setDownloadStatus, setDownloadProgress, setDownloadSavePath, tryAutoInstallUpdate],
-  );
-
   // 启动检查和定时检查共用更新结果处理
   const handleAutoUpdateCheckResult = useCallback(
     (updateResult: UpdateInfo) => {
       const state = useAppStore.getState();
-      if (state.failedDmgVersion && updateResult.hasUpdate && updateResult.downloadUrl) {
+      if (state.failedInstall?.dmg && updateResult.hasUpdate && updateResult.downloadUrl) {
         state.setShowInstallConfirmModal(false);
         state.resetInstallState();
         state.resetDownloadState();
@@ -563,14 +490,14 @@ function AppContent() {
         log.info(`发现新版本: ${updateResult.versionName}`);
         useAppStore.getState().setShowUpdateDialog(true);
         if (updateResult.downloadUrl) {
-          startAutoDownload(updateResult);
+          void downloadUpdate(updateResult);
         }
       } else if (updateResult.errorCode) {
         log.warn(`更新检查返回错误: code=${updateResult.errorCode}`);
         useAppStore.getState().setShowUpdateDialog(true);
       }
     },
-    [setUpdateInfo, startAutoDownload],
+    [setUpdateInfo],
   );
 
   const checkForAutoUpdate = useCallback(
@@ -1134,7 +1061,9 @@ function AppContent() {
             if (updateCompleteInfo.dmgRestart) {
               // 版本不符也可能是交换前退出，不能据此断言已经回滚。
               dmgFailed = true;
-              suppressDmgAutoRetry(updateCompleteInfo.newVersion);
+              useAppStore
+                .getState()
+                .setFailedInstall({ version: updateCompleteInfo.newVersion, dmg: true });
             }
             log.info('版本未更新，继续正常流程');
           }
@@ -1160,37 +1089,21 @@ function AppContent() {
         const pendingUpdate = await getPendingUpdateInfo(result.interface.version);
         if (pendingUpdate) {
           log.info('检测到待安装更新:', pendingUpdate.versionName);
-          // 恢复更新状态
-          setUpdateInfo({
-            hasUpdate: true,
-            versionName: pendingUpdate.versionName,
-            releaseNote: pendingUpdate.releaseNote,
-            channel: pendingUpdate.channel,
-            fileSize: pendingUpdate.fileSize,
-            updateType: pendingUpdate.updateType,
-            downloadSource: pendingUpdate.downloadSource,
-            sha256: pendingUpdate.sha256,
-          });
-          setDownloadSavePath(pendingUpdate.downloadSavePath);
-          // 先设置 installStatus，再设置 downloadStatus，
-          // 避免 subscribe 在 installStatus 还是 idle 时触发 tryAutoInstallUpdate 造成双发
-          if (pendingUpdate.dmgRetry) {
-            suppressDmgAutoRetry(pendingUpdate.versionName);
-            useAppStore.getState().setInstallStatus('failed');
-            useAppStore.getState().setInstallError(t(`mirrorChyan.${pendingUpdate.dmgRetry}`));
-            setDownloadStatus('completed');
-            setShowInstallConfirmModal(true);
-            // 保留手动重试入口，同时允许启动检查发现后续版本。
-          } else {
-            useAppStore.getState().setInstallStatus('installing');
-            setDownloadStatus('completed');
-            setShowInstallConfirmModal(true);
-            if (autoStartTasksPending) {
-              autoStartTasksPending = false;
-              pendingAutoTasksRef.current = true;
-            }
+          const { downloadSavePath, dmgRetry, ...info } = pendingUpdate;
+          const state = useAppStore.getState();
+          setUpdateInfo({ ...info, hasUpdate: true });
+          setDownloadSavePath(downloadSavePath);
+          // 先标记安装状态，避免下载完成的订阅再次触发安装。
+          state.setInstallStatus(dmgRetry ? 'failed' : 'installing');
+          setDownloadStatus('completed');
+          setShowInstallConfirmModal(true);
+          if (!dmgRetry) {
+            pendingAutoTasksRef.current = autoStartTasksPending;
             return;
           }
+          // 失败包可手动重试，继续检查其他版本。
+          state.setFailedInstall({ version: info.versionName, dmg: true });
+          state.setInstallError(t(`mirrorChyan.${dmgRetry}`));
         } else if (dmgFailed) {
           toast.error(t('mirrorChyan.dmgFailed'));
         }
