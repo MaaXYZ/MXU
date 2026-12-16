@@ -22,6 +22,16 @@ static BUILD_DONE_AT: OnceLock<Instant> = OnceLock::new();
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "macos")]
+    match commands::macos_instance::acquire_or_notify() {
+        Ok(false) => return,
+        Ok(true) => {}
+        Err(e) => early_log::warn(
+            "mxu_lib::macos_instance",
+            &format!("Single-instance check failed: {e}"),
+        ),
+    }
+
     // 日志目录：exe 目录/debug/logs（与前端日志同目录）
     let logs_dir = commands::utils::get_logs_dir();
 
@@ -96,6 +106,8 @@ pub fn run() {
             // 创建接收重复启动唤起消息的窗口
             #[cfg(windows)]
             single_instance::create_message_window(app.handle());
+            #[cfg(target_os = "macos")]
+            commands::macos_instance::listen(app.handle().clone());
 
             // 创建 MaaState 并注册为 Tauri 管理状态
             let maa_state = Arc::new(MaaState::default());
@@ -369,6 +381,8 @@ pub fn run() {
             // 系统相关命令
             commands::system::is_elevated,
             commands::system::is_workstation_locked,
+            #[cfg(target_os = "macos")]
+            commands::macos_instance::wait_for_macos_autostart,
             commands::system::is_autostart,
             commands::system::get_start_instance,
             commands::system::has_quit_after_run_flag,
@@ -489,6 +503,8 @@ pub fn run() {
             // 更新后重启会在 Exit 回调之后拉起新进程，须先释放单实例锁
             #[cfg(windows)]
             single_instance::release();
+            #[cfg(target_os = "macos")]
+            commands::macos_instance::release();
         }
     };
 

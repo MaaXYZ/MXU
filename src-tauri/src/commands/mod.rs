@@ -28,6 +28,8 @@ pub mod ios;
 pub mod log_secrets;
 pub mod maa_agent;
 pub mod maa_core;
+#[cfg(target_os = "macos")]
+pub mod macos_instance;
 pub mod notification;
 pub mod pi_controller;
 mod pre_action_stops;

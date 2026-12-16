@@ -298,8 +298,8 @@ export function GeneralSection() {
         </div>
       </DesktopOnlyWrapper>
 
-      {/* ⑤ 多开检测（仅 Windows，重启生效） */}
-      {isTauri() && backendOS === 'windows' && (
+      {/* ⑤ 多开检测（重启生效） */}
+      {isTauri() && (backendOS === 'windows' || backendOS === 'macos') && (
         <div className="bg-bg-secondary rounded-xl p-4 border border-border">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">

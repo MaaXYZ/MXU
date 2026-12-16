@@ -108,11 +108,44 @@ import { defaultConfig, defaultWindowSize, isValidMxuConfig } from '@/types/conf
 
 const log = loggers.app;
 
+// 登录恢复和 LaunchAgent 可能先后启动同一个 macOS 应用。两条路径共用实例选择和退出逻辑。
+interface AutoStartRequest {
+  instance: string | null;
+  quit_after_run: boolean;
+}
+
+function selectStartupInstance(name: string | null, autostart: boolean) {
+  const { instances, autoStartInstanceId, setActiveInstance } = useAppStore.getState();
+  const selected = name ? instances.find((i) => i.name === name) : undefined;
+  if (name && !selected) log.warn('命令行 --instance 参数：未找到名为', name, '的实例');
+  const target = selected ?? instances.find((i) => i.id === autoStartInstanceId);
+  if (target) {
+    log.info(`${autostart ? '开机自启动' : '手动启动'}：激活配置并启动任务:`, target.name);
+    setActiveInstance(target.id);
+  } else if (autoStartInstanceId) {
+    log.warn('自动执行：目标实例不存在，跳过自动执行');
+  }
+  return target;
+}
+
 /**
  * 分发自动执行任务（autostart / autoRunOnLaunch），启动成功时记录本次进程已执行过，
  * 以便更新重启后跳过重复分发
  */
-function dispatchAutoStartTasks(onSettled?: (started: boolean) => void) {
+function dispatchAutoStartTasks(onSettled?: (started: boolean) => void, quitAfterRun = false) {
+  const id = useAppStore.getState().activeInstanceId;
+  const unsubscribe = quitAfterRun
+    ? useAppStore.subscribe(
+        (state) => state.instances.find((i) => i.id === id)?.isRunning,
+        (running, previous) => {
+          if (previous && !running) {
+            unsubscribe?.();
+            log.info('自动执行任务完成，关闭自身');
+            void import('@tauri-apps/plugin-process').then(({ exit }) => exit(0));
+          }
+        },
+      )
+    : undefined;
   document.dispatchEvent(
     new CustomEvent('mxu-start-tasks', {
       detail: {
@@ -120,6 +153,8 @@ function dispatchAutoStartTasks(onSettled?: (started: boolean) => void) {
         onSettled: (started: boolean) => {
           if (started) {
             useAppStore.getState().setAutoTasksRanInSession(true);
+          } else {
+            unsubscribe?.();
           }
           onSettled?.(started);
         },
@@ -473,6 +508,7 @@ function AppContent() {
   const initialized = useRef(false);
   const downloadStartedRef = useRef(false);
   const pendingAutoTasksRef = useRef(false);
+  const quitAfterRunRef = useRef(false);
   // 自动任务已分发但尚未完成启动时，也要阻止下载完成触发自动安装。
   // 否则小体积更新可能在 500ms 的任务分发延迟或连接准备期间先完成下载。
   const autoTaskLaunchPendingRef = useRef(false);
@@ -745,6 +781,7 @@ function AppContent() {
     setConfigPersistenceReady(false);
     setLoadingState('loading');
     setErrorMessage('');
+    let acceptLogin = false;
 
     try {
       log.info('加载 interface.json...');
@@ -884,9 +921,10 @@ function AppContent() {
         }
       }
 
+      // macOS 窗口默认隐藏，若重复启动已唤起窗口，则保留用户的显示请求。
       if (!isAutoStart) {
         showWindow();
-      } else if (isTauri()) {
+      } else if (isTauri() && result.backendOS !== 'macos') {
         try {
           const { getCurrentWindow } = await import('@tauri-apps/api/window');
           await getCurrentWindow().hide();
@@ -1027,68 +1065,21 @@ function AppContent() {
       let isAutoRunOnLaunchMode = false;
       if (isTauri()) {
         try {
-          const isAutoStart = await invoke<boolean>('is_autostart');
-          if (isAutoStart) {
-            useAppStore.getState().setIsAutoStartMode(true);
-          }
-
-          // 检查 -i/--instance 命令行参数指定的实例（仅 autostart 模式生效）
-          let cliInstanceId: string | undefined;
-          if (isAutoStart) {
-            const startInstance = await invoke<string | null>('get_start_instance');
-            if (startInstance) {
-              const matched = useAppStore
-                .getState()
-                .instances.find((i) => i.name === startInstance);
-              if (matched) {
-                log.info('命令行 --instance 参数：匹配实例:', startInstance);
-                cliInstanceId = matched.id;
-              } else {
-                log.warn('命令行 --instance 参数：未找到名为', startInstance, '的实例');
-              }
-            }
-          }
-
-          const { autoStartInstanceId, autoRunOnLaunch } = useAppStore.getState();
-          // 命令行指定的实例优先，否则使用配置中的自动执行实例
-          const targetInstanceId = cliInstanceId || autoStartInstanceId;
-          // 开机自启动 或 手动启动且勾选了"手动启动时也自动执行"
-          const shouldAutoRun =
-            isAutoStart ||
-            (autoRunOnLaunch && !(await invoke<boolean>('should_skip_startup_tasks')));
-          if (shouldAutoRun && targetInstanceId) {
-            const targetInstance = useAppStore
-              .getState()
-              .instances.find((i) => i.id === targetInstanceId);
-            if (targetInstance) {
-              const source = isAutoStart ? '开机自启动' : '手动启动';
-              log.info(`${source}：激活配置并启动任务:`, targetInstance.name);
-              if (!isAutoStart) {
-                isAutoRunOnLaunchMode = true;
-              }
-              useAppStore.getState().setActiveInstance(targetInstanceId);
-
-              // 检查 -q/--quit-after-run 参数：任务完成后关闭自身
-              const shouldQuit = await invoke<boolean>('has_quit_after_run_flag');
-              if (shouldQuit) {
-                log.info('命令行 --quit-after-run 参数：任务完成后将关闭自身');
-                const unsub = useAppStore.subscribe(
-                  (state) => state.instances.find((i) => i.id === targetInstanceId)?.isRunning,
-                  (isRunning, prevIsRunning) => {
-                    if (prevIsRunning && !isRunning) {
-                      log.info('自动执行任务完成，关闭自身');
-                      unsub();
-                      import('@tauri-apps/plugin-process').then(({ exit }) => exit(0));
-                    }
-                  },
-                );
-              }
-
+          const { autoRunOnLaunch } = useAppStore.getState();
+          const skip =
+            !isAutoStart &&
+            (result.backendOS === 'macos' || autoRunOnLaunch) &&
+            (await invoke<boolean>('should_skip_startup_tasks'));
+          if (isAutoStart || (autoRunOnLaunch && !skip)) {
+            const name = isAutoStart ? await invoke<string | null>('get_start_instance') : null;
+            if (selectStartupInstance(name, isAutoStart)) {
+              isAutoRunOnLaunchMode = !isAutoStart;
+              quitAfterRunRef.current = await invoke<boolean>('has_quit_after_run_flag');
               autoStartTasksPending = true;
-            } else {
-              log.warn('自动执行：目标实例不存在，跳过自动执行');
             }
           }
+          acceptLogin =
+            result.backendOS === 'macos' && !isAutoStart && !skip && !autoStartTasksPending;
         } catch (err) {
           log.warn('检查开机自启动状态失败:', err);
         }
@@ -1104,13 +1095,14 @@ function AppContent() {
             // 启动失败时任务不会产生 running -> idle 状态变化，需要在这里补一次安装检查；
             // 启动成功时仍处于运行态，本次检查会直接返回，并在任务结束后再次触发。
             tryAutoInstallUpdate();
-          });
+          }, quitAfterRunRef.current);
         }, 500);
       };
 
       // 检查是否刚更新完成（重启后）
       const isAutoStartModeNow = useAppStore.getState().isAutoStartMode;
       const updateCompleteInfo = consumeUpdateCompleteInfo();
+      if (updateCompleteInfo?.autoTasksAlreadyRan) acceptLogin = false;
       if (updateCompleteInfo?.autoTasksAlreadyRan && autoStartTasksPending) {
         // 更新前本次进程已执行过自动任务（任务结束后才自动安装并重启），
         // 重启沿用原命令行参数会再次进入自动执行，这里跳过以避免重复执行
@@ -1219,6 +1211,7 @@ function AppContent() {
       // 自动下载在后台进行，不阻塞本次任务；仅上面的待安装包分支会保留挂起状态。
       dispatchPendingAutoStartTasks();
     } catch (err) {
+      acceptLogin = false;
       log.error('加载 interface.json 失败:', err);
       setErrorMessage(err instanceof Error ? err.message : '加载失败');
       setLoadingState('error');
@@ -1226,6 +1219,26 @@ function AppContent() {
       setConfigPersistenceReady(false);
       // 加载失败也要显示窗口（展示错误界面）
       showWindow();
+    } finally {
+      if (acceptLogin) {
+        // 系统可能先恢复普通窗口，稍后才收到 LaunchAgent 的启动请求。
+        void invoke<AutoStartRequest | null>('wait_for_macos_autostart')
+          .then((request) => {
+            const state = useAppStore.getState();
+            if (
+              !request ||
+              state.autoTasksRanInSession ||
+              state.installStatus !== 'idle' ||
+              isAnyInstanceBusy(state)
+            ) {
+              return;
+            }
+            if (selectStartupInstance(request.instance, true)) {
+              dispatchAutoStartTasks(undefined, request.quit_after_run);
+            }
+          })
+          .catch((error) => log.warn('接收重复启动请求失败:', error));
+      }
     }
   };
 
@@ -1636,7 +1649,7 @@ function AppContent() {
       pendingAutoTasksRef.current = false;
       log.info('下载失败或取消，分发挂起的自动任务');
       setTimeout(() => {
-        dispatchAutoStartTasks();
+        dispatchAutoStartTasks(undefined, quitAfterRunRef.current);
       }, 500);
     }
   }, [downloadStatus]);
@@ -1647,7 +1660,7 @@ function AppContent() {
       pendingAutoTasksRef.current = false;
       log.info('弹窗关闭，分发挂起的自动任务');
       setTimeout(() => {
-        dispatchAutoStartTasks();
+        dispatchAutoStartTasks(undefined, quitAfterRunRef.current);
       }, 500);
     }
   }, [showInstallConfirmModal]);
