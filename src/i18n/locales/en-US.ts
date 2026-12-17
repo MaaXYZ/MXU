@@ -41,7 +41,6 @@ export default {
     device: 'Device',
     inspector: 'Device & activity',
     selection: '{{selected}} of {{total}} selected',
-    back: 'Back to workspace',
   },
   titleBar: {
     newTab: 'New Tab',
@@ -791,7 +790,6 @@ export default {
   dashboard: {
     title: 'Dashboard',
     toggle: 'Dashboard View',
-    exit: 'Exit Dashboard',
     instances: 'instances',
     noInstances: 'No instances',
     running: 'Running',
