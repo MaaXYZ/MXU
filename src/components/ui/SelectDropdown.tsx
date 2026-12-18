@@ -68,12 +68,13 @@ export function SelectDropdown<T extends string>({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const activeRef = useRef<HTMLDivElement>(null);
-  const selected = options.find((option) => option.value === value) ?? options[0];
-  const isDisabled = disabled || !selected;
+  const selected = options.find((option) => option.value === value);
+  const isDisabled = disabled || options.length === 0;
 
   // 按值跟踪高亮项，避免配置同步后因顺序变化选错。搜索词变化时从首个结果开始。
-  const [menu, setMenu] = useState<{ query: string; activeValue?: T } | null>(null);
-  const query = searchable && menu?.query.trim().toLowerCase();
+  // 普通菜单没有 query，搜索框未输入时则是空字符串。
+  const [menu, setMenu] = useState<{ query?: string; activeValue?: T } | null>(null);
+  const query = menu?.query?.trim().toLowerCase();
   const filtered = query
     ? options.filter(
         (option) =>
@@ -85,8 +86,13 @@ export function SelectDropdown<T extends string>({
       ? 0
       : filtered.findIndex((option) => option.value === menu.activeValue);
   const active = filtered[activeIndex];
-  const open = menu !== null && !isDisabled && activeIndex >= 0;
+  const searchOpen = menu?.query !== undefined;
+  const open = menu !== null && !isDisabled && activeIndex >= 0 && searchOpen === searchable;
   const close = useCallback(() => setMenu(null), []);
+  const closeAndFocus = useCallback(() => {
+    close();
+    triggerRef.current?.focus({ preventScroll: true });
+  }, [close]);
   const position = useDropdownPosition({
     open,
     triggerRef,
@@ -96,17 +102,12 @@ export function SelectDropdown<T extends string>({
   });
 
   useEffect(() => {
-    if (menu && (!open || (!searchable && menu.query))) close();
-  }, [open, menu, close, searchable]);
+    if (menu && !open) closeAndFocus();
+  }, [open, menu, closeAndFocus]);
 
   useEffect(() => {
     if (position) activeRef.current?.scrollIntoView({ block: 'nearest' });
   }, [activeIndex, position, query]);
-
-  const closeAndFocus = () => {
-    close();
-    triggerRef.current?.focus({ preventScroll: true });
-  };
 
   const select = (next: T) => {
     onChange(next);
@@ -115,7 +116,10 @@ export function SelectDropdown<T extends string>({
 
   const expand = () => {
     triggerRef.current?.focus({ preventScroll: true });
-    setMenu({ query: '', activeValue: selected.value });
+    setMenu({
+      query: searchable ? '' : undefined,
+      activeValue: selected?.value ?? options[0]?.value,
+    });
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLButtonElement | HTMLInputElement>) => {
@@ -172,7 +176,11 @@ export function SelectDropdown<T extends string>({
           isDisabled ? 'cursor-not-allowed opacity-60' : 'hover:bg-bg-hover',
         )}
       >
-        {selected && <OptionLabel option={selected} />}
+        {selected ? (
+          <OptionLabel option={selected} />
+        ) : (
+          <span className="truncate text-text-muted">{t('option.select')}</span>
+        )}
         <ChevronDown
           className={clsx(
             'w-4 h-4 text-text-muted shrink-0 transition-transform',

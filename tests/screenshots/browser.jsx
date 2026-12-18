@@ -958,9 +958,9 @@ async function probePageNavigation() {
 
 async function probeSelectDropdown() {
   const options = [
+    { value: 'two', label: 'Second' },
     { value: '', label: 'None' },
     { value: 'one', label: 'First' },
-    { value: 'two', label: 'Second' },
   ];
   const changes = [];
   const show = (props = {}) =>
@@ -1001,7 +1001,7 @@ async function probeSelectDropdown() {
   flushSync(() => trigger.parentElement.dispatchEvent(new Event('scroll')));
   check('a delayed scroll without anchor movement leaves the dropdown open', list());
   press('ArrowDown');
-  show({ options: [options[1], options[0], options[2]] });
+  show({ options: [...options].reverse() });
   press('Enter');
   check(
     'keyboard selection follows the highlighted value across a reorder',
@@ -1051,6 +1051,27 @@ async function probeSelectDropdown() {
   check(
     'switching to plain selection clears any previous search filter',
     !document.querySelector('input') && list()?.querySelectorAll('[role="option"]').length === 3,
+  );
+  press('Escape');
+  show({ value: 'removed' });
+  click(trigger);
+  check(
+    'a stale value shows the placeholder without selecting or committing the first option',
+    trigger.textContent === i18n.t('option.select') &&
+      list() &&
+      !list().querySelector('[aria-selected="true"]') &&
+      changes.length === 2,
+  );
+  press('Enter');
+  check('a stale value can be replaced using the keyboard', changes[2] === 'two' && !list());
+
+  show({ searchable: true });
+  click(trigger);
+  show({ searchable: false });
+  await waitFor(() => !list());
+  check(
+    'leaving an empty search closes the menu and restores focus',
+    !list() && document.activeElement === trigger,
   );
 }
 
