@@ -13,7 +13,8 @@ export interface ProjectInterface {
   version?: string;
   contact?: string;
   license?: string;
-  welcome?: string;
+  /** v2.10.2: 可按顺序展示多条公告 */
+  welcome?: string | string[];
   description?: string;
   agent?: AgentConfig | AgentConfig[];
   controller: ControllerItem[];
@@ -25,7 +26,7 @@ export interface ProjectInterface {
   /** v2.3.0: 全局选项配置，参与到所有任务的 pipeline override 中 */
   global_option?: string[];
   /**
-   * MXU 扩展：任务设置页的 UI 元数据
+   * v2.8.0: 任务设置页的 UI 元数据
    * 仅描述如何展示设置区域，不定义 option 本身；实际可编辑项仍复用 `option`
    */
   setting?: InterfaceSettingSection[];
@@ -98,7 +99,7 @@ export function normalizePretaskConfigs(
   return Array.isArray(pretask) ? pretask : [pretask];
 }
 
-/** MXU 扩展：任务设置页 section 定义 */
+/** v2.8.0: 任务设置页 section 定义 */
 export interface InterfaceSettingSection {
   name: string;
   label?: string;
@@ -121,8 +122,6 @@ export interface AgentConfig {
   child_exec: string;
   child_args?: string[];
   identifier?: string;
-  /** 连接超时时间（毫秒），-1 表示无限等待 */
-  timeout?: number;
 }
 
 /**
@@ -136,44 +135,93 @@ export function normalizeAgentConfigs(
   return Array.isArray(agent) ? agent : [agent];
 }
 
-export type ControllerType =
-  | 'Adb'
-  | 'Win32'
-  | 'MacOS'
-  | 'WlRoots'
-  | 'Linux'
-  | 'PlayCover'
-  | 'Gamepad';
+export const CONTROLLER_TYPES = [
+  'Adb',
+  'IOS',
+  'HarmonyOS',
+  'Win32ChildSession',
+  'Browser',
+  'Win32',
+  'MacOS',
+  'Linux',
+  'PlayCover',
+  'Gamepad',
+  'Custom',
+] as const;
 
-export interface ControllerItem {
+export type ControllerType = (typeof CONTROLLER_TYPES)[number];
+
+export function isControllerType(value: unknown): value is ControllerType {
+  return CONTROLLER_TYPES.some((type) => type === value);
+}
+
+export interface ControllerDisplayOptions {
+  display_short_side?: number;
+  display_long_side?: number;
+  display_expand?: [number, number];
+  display_raw?: boolean;
+}
+
+export type ControllerPlatform = 'windows' | 'macos' | 'linux' | 'android';
+
+export interface ControllerItem extends ControllerDisplayOptions {
   name: string;
   label?: string;
   description?: string;
   icon?: string;
   type: ControllerType;
-  display_short_side?: number;
-  display_long_side?: number;
-  display_raw?: boolean;
+  /** PI v2.12.1: 仅用于 Custom 控制器，省略时不限制宿主平台 */
+  platforms?: ControllerPlatform[];
   permission_required?: boolean;
   /** v2.2.0: 额外的资源路径数组，在 resource.path 加载完成后加载 */
   attach_resource_path?: string[];
   /** v2.3.0: 控制器级的选项配置 */
   option?: string[];
   adb?: Record<string, unknown>;
+  ios?: IOSConfig;
+  browser?: BrowserConfig;
   win32?: Win32Config;
   macos?: MacOSConfig;
-  wlroots?: WlRootsConfig;
   linux?: LinuxConfig;
   playcover?: PlayCoverConfig;
   gamepad?: GamepadConfig;
+  custom?: { library: string; config?: Record<string, unknown> };
+}
+
+export interface IOSConfig {
+  udid?: string;
+  connection?: 'Auto' | 'USB' | 'WiFi';
+  screencap?: string;
+  config?: {
+    server_port?: number;
+    wifi_address?: string;
+    wifi_port?: number;
+    shared_control?: boolean;
+    max_bitrate?: number;
+    max_fps?: number;
+    hardware_decode?: boolean;
+  };
+}
+
+export interface BrowserConfig {
+  connection?: 'Attach' | 'Endpoint' | 'Launch';
+  input?: 'Mouse' | 'Touch';
+  endpoint?: string;
+  url_regex?: string;
+  title_regex?: string;
+  url?: string;
+  headless?: boolean;
+  width?: number;
+  height?: number;
 }
 
 export interface Win32Config {
+  deferred_binding?: boolean;
   class_regex?: string;
   window_regex?: string;
   mouse?: string;
   keyboard?: string;
-  screencap?: string | string[];
+  screencap?: string;
 }
 
 export interface MacOSConfig {
@@ -182,12 +230,8 @@ export interface MacOSConfig {
   input?: string;
 }
 
-export interface WlRootsConfig {
-  wlr_socket_path?: string;
-  use_win32_vk_code?: boolean;
-}
-
 export interface LinuxConfig {
+  wlr_socket_path?: string;
   screencap?: string;
   input?: string;
   use_win32_vk_code?: boolean;
@@ -236,7 +280,7 @@ export type OptionType = 'select' | 'checkbox' | 'input' | 'switch' | 'hotkey';
 
 export interface CaseItem {
   name: string;
-  /** 可选。UI 展示名称，支持国际化字符串（以 $ 开头）。MXU 扩展：支持行内 Markdown，渲染见 components/RichLabel.tsx */
+  /** 可选。UI 展示名称，支持国际化字符串（以 $ 开头） */
   label?: string;
   description?: string;
   icon?: string;
@@ -246,27 +290,22 @@ export interface CaseItem {
 
 export interface InputItem {
   name: string;
-  /** 可选。UI 展示名称，支持国际化字符串（以 $ 开头）。MXU 扩展：支持行内 Markdown，渲染见 components/RichLabel.tsx */
+  /** 可选。UI 展示名称，支持国际化字符串（以 $ 开头） */
   label?: string;
   description?: string;
-  icon?: string;
   default?: string;
   pipeline_type?: 'string' | 'int' | 'bool';
   verify?: string;
   pattern_msg?: string;
-  /**
-   * MXU 扩展：输入控件类型，'file' 会渲染文件选择器，'time' 会渲染时间选择器
-   */
-  input_type?: 'text' | 'file' | 'time';
-  /** MXU 扩展：输入框占位提示文本（i18n key） */
-  placeholder?: string;
-  /** MXU 扩展：密码字段；启用后 UI 掩码显示，配置加密存储，日志/遥测脱敏 */
+  /** v2.10.5: 输入控件类型；文件和文件夹选择结果均为路径字符串 */
+  input_type?: 'text' | 'file' | 'directory';
+  /** v2.10.0: 密码字段；启用后 UI 掩码显示，配置加密存储，日志/遥测脱敏 */
   password?: boolean;
 }
 
 export interface SelectOption {
   type?: 'select';
-  /** 可选。UI 展示名称，支持国际化字符串（以 $ 开头）。MXU 扩展：支持行内 Markdown，渲染见 components/RichLabel.tsx */
+  /** 可选。UI 展示名称，支持国际化字符串（以 $ 开头） */
   label?: string;
   description?: string;
   icon?: string;
@@ -280,7 +319,7 @@ export interface SelectOption {
 /** v2.3.0: 多选框类型 */
 export interface CheckboxOption {
   type: 'checkbox';
-  /** 可选。UI 展示名称，支持国际化字符串（以 $ 开头）。MXU 扩展：支持行内 Markdown，渲染见 components/RichLabel.tsx */
+  /** 可选。UI 展示名称，支持国际化字符串（以 $ 开头） */
   label?: string;
   description?: string;
   icon?: string;
@@ -296,7 +335,7 @@ export interface CheckboxOption {
 
 export interface SwitchOption {
   type: 'switch';
-  /** 可选。UI 展示名称，支持国际化字符串（以 $ 开头）。MXU 扩展：支持行内 Markdown，渲染见 components/RichLabel.tsx */
+  /** 可选。UI 展示名称，支持国际化字符串（以 $ 开头） */
   label?: string;
   description?: string;
   icon?: string;
@@ -308,7 +347,7 @@ export interface SwitchOption {
 
 export interface InputOption {
   type: 'input';
-  /** 可选。UI 展示名称，支持国际化字符串（以 $ 开头）。MXU 扩展：支持行内 Markdown，渲染见 components/RichLabel.tsx */
+  /** 可选。UI 展示名称，支持国际化字符串（以 $ 开头） */
   label?: string;
   description?: string;
   icon?: string;
@@ -320,14 +359,14 @@ export interface InputOption {
 
 export interface HotkeyOption {
   type: 'hotkey';
-  /** 可选。UI 展示名称，支持国际化字符串（以 $ 开头）。MXU 扩展：支持行内 Markdown，渲染见 components/RichLabel.tsx */
+  /** 可选。UI 展示名称，支持国际化字符串（以 $ 开头） */
   label?: string;
   description?: string;
   icon?: string;
   controller?: string[];
   resource?: string[];
   /** 热键项，支持单键或组合键捕获 */
-  hotkeys: InputItem[];
+  hotkeys: Pick<InputItem, 'name' | 'label' | 'description' | 'default'>[];
   pipeline_override?: Record<string, unknown>;
 }
 
@@ -350,7 +389,7 @@ export interface SelectedTask {
   enabledByController?: Record<string, boolean>;
   optionValues: Record<string, OptionValue>;
   expanded: boolean;
-  /** 各选项的子选项折叠状态（optionKey → 是否折叠）；缺省 = 展开，向后兼容 */
+  /** 各选项的子选项折叠状态（optionKey → 是否折叠）。缺省时：顶层分组折叠、更深的子选项展开 */
   collapsedOptions?: Record<string, boolean>;
 }
 
@@ -378,7 +417,7 @@ export type OptionValue =
       values: Record<string, string>;
     };
 
-// 保存的设备信息（运行时使用）
+// 保存的设备信息（运行时和配置文件共用）
 export interface SavedDeviceInfo {
   adbDeviceName?: string;
   /** ADB 设备地址，用于优先恢复连接；旧配置仍可按名称匹配 */
@@ -386,6 +425,9 @@ export interface SavedDeviceInfo {
   windowName?: string;
   wlrSocketPath?: string;
   playcoverAddress?: string;
+  iosUdid?: string;
+  harmonyos?: { hdc_path: string; hdc_serial: string };
+  browser?: { target_id?: string; endpoint?: string; executable?: string; user_data_dir?: string };
   /** Linux 控制器：gamescope display 号（gamescope-<n> 的 n，节点 id 会随会话变化，故存 display 号） */
   gamescopeDisplayNo?: number;
   /** Linux 控制器：uinput 输入的物理屏幕分辨率（宽/高） */
@@ -453,6 +495,8 @@ export interface PresetItem {
   label?: string;
   description?: string;
   icon?: string;
+  /** v2.10.4: 指定适用的控制器名称，与 task.controller 语义一致 */
+  controller?: string[];
   task?: PresetTaskItem[];
   /** v2.10.3: 预设中的预任务配置，name 对应顶层 pretask[].name */
   pretask?: PresetTaskItem[];

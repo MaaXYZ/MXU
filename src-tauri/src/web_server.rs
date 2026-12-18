@@ -22,7 +22,7 @@ use tower_http::cors::Any;
 use tower_http::cors::CorsLayer;
 
 use crate::commands::{
-    app_config::AppConfigState,
+    app_config::{AppConfigState, ConfigSaveRequest},
     maa_agent::{start_tasks_impl, stop_agent_impl},
     maa_core::{
         connect_controller_impl, destroy_instance_impl, find_adb_devices_impl,
@@ -205,8 +205,26 @@ pub async fn start_web_server(
 
     // API 路由
     let api_routes = Router::new()
+        .route("/focus/pending", get(handle_pending_focus))
+        .route(
+            "/focus/:id/ack",
+            axum::routing::post(handle_acknowledge_focus),
+        )
+        .route(
+            "/log-secrets",
+            axum::routing::post(handle_register_log_secrets),
+        )
+        .route(
+            "/maa/instances/:id/pretask",
+            axum::routing::post(handle_run_pretask),
+        )
+        .route(
+            "/maa/instances/:id/pretask/stop",
+            axum::routing::post(handle_stop_pretask),
+        )
         // 配置 & 接口
         .route("/interface", get(handle_get_interface))
+        .route("/config/snapshot", get(handle_get_config_snapshot))
         .route(
             "/config",
             get(handle_get_config)
@@ -221,6 +239,11 @@ pub async fn start_web_server(
         .route("/maa/initialized", get(handle_get_maa_initialized))
         // Maa 设备扫描
         .route("/maa/devices", get(handle_get_adb_devices))
+        .route("/maa/ios-devices", get(handle_get_ios_devices))
+        .route(
+            "/maa/controller-targets",
+            axum::routing::post(handle_controller_targets),
+        )
         .route("/maa/windows", get(handle_get_win32_windows))
         .route("/maa/wlroots-sockets", get(handle_get_wlroots_sockets))
         .route(
@@ -280,6 +303,11 @@ pub async fn start_web_server(
             "/logs/:id",
             axum::routing::post(handle_push_log).delete(handle_clear_instance_logs),
         )
+        // 运行历史记录（WebUI 只读取和清空，记录由桌面端写入）
+        .route(
+            "/history/:id",
+            get(handle_get_run_history).delete(handle_clear_run_history),
+        )
         // 心跳
         .route("/heartbeat", get(handle_heartbeat))
         // 系统信息
@@ -309,9 +337,7 @@ pub async fn start_web_server(
     // 否则使用编译时内嵌的前端资源
     #[cfg(not(debug_assertions))]
     {
-        let exe_dir = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+        let exe_dir = crate::commands::utils::get_exe_directory().ok();
 
         let has_external_dist = exe_dir
             .as_ref()
@@ -593,84 +619,54 @@ async fn handle_get_config(State(state): State<WebState>) -> impl IntoResponse {
     Json(config).into_response()
 }
 
-/// PUT/POST /api/config
-/// 更新配置：写入内存 + 持久化到磁盘 + 广播 ConfigChanged 给所有 WS 客户端
-async fn handle_put_config(
-    State(state): State<WebState>,
-    Json(new_config): Json<serde_json::Value>,
-) -> impl IntoResponse {
-    match state.app_config.save_config(new_config) {
-        Ok(()) => {
-            // 通知所有客户端（WS 浏览器 + Tauri 桌面端）配置已变更
-            emit_config_changed(&state.app_handle);
-            (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
-        }
-        Err(e) => (
+/// 配置快照不可缓存；后台恢复的浏览器必须重新获取当前版本。
+async fn handle_get_config_snapshot(State(state): State<WebState>) -> impl IntoResponse {
+    match state.app_config.snapshot() {
+        Ok(snapshot) => ([(header::CACHE_CONTROL, "no-store")], Json(snapshot)).into_response(),
+        Err(error) => (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
+            Json(serde_json::json!({ "error": error })),
         )
             .into_response(),
+    }
+}
+
+/// PUT/POST /api/config：仅接受带基础 revision 的条件写入（POST 供 sendBeacon 使用）。
+async fn handle_put_config(
+    State(state): State<WebState>,
+    Json(request): Json<ConfigSaveRequest>,
+) -> impl IntoResponse {
+    let client_id = request.client_id.clone();
+    match state.app_config.save_web_config(request) {
+        Ok(snapshot) => {
+            emit_config_changed(&state.app_handle, &client_id, &snapshot.revision);
+            Json(snapshot).into_response()
+        }
+        Err(error) => {
+            let status = match error.code {
+                "conflict" => StatusCode::CONFLICT,
+                "revision_required" => StatusCode::PRECONDITION_REQUIRED,
+                "invalid_config" | "invalid_client_id" => StatusCode::BAD_REQUEST,
+                _ => StatusCode::INTERNAL_SERVER_ERROR,
+            };
+            (status, Json(error)).into_response()
+        }
     }
 }
 
 /// GET /api/maa/state
 /// 返回所有 Maa 实例状态快照（与 maa_get_all_states invoke 命令返回格式相同）
 async fn handle_get_maa_state(State(state): State<WebState>) -> impl IntoResponse {
-    use std::collections::HashMap;
-
-    let instances_result = state.maa_state.instances.lock();
-    let adb_result = state.maa_state.cached_adb_devices.lock();
-    let win32_result = state.maa_state.cached_win32_windows.lock();
-    let wlroots_result = state.maa_state.cached_wlroots_sockets.lock();
-    let gamescope_instances_result = state.maa_state.cached_gamescope_instances.lock();
-
-    match (
-        instances_result,
-        adb_result,
-        win32_result,
-        wlroots_result,
-        gamescope_instances_result,
-    ) {
-        (Ok(mut instances), Ok(adb), Ok(win32), Ok(wlroots), Ok(gamescope_instances)) => {
-            let mut instance_states: HashMap<String, serde_json::Value> = HashMap::new();
-
-            for (id, runtime) in instances.iter_mut() {
-                let is_running = runtime.tasker.as_ref().is_some_and(|t| t.running());
-
-                // 与 state.rs 的 maa_get_all_states 保持一致：清理停止标志
-                if !is_running && runtime.stop_in_progress {
-                    runtime.stop_in_progress = false;
-                    runtime.stop_started_at = None;
-                }
-
-                // 字段名使用 snake_case，与 Tauri invoke 返回格式保持一致，
-                // 前端 maaService.getAllStates 会统一做 camelCase 转换
-                instance_states.insert(
-                    id.clone(),
-                    serde_json::json!({
-                        "connected": runtime.controller.as_ref().is_some_and(|c| c.connected()),
-                        "resource_loaded": runtime.resource.as_ref().is_some_and(|r| r.loaded()),
-                        "tasker_inited": runtime.tasker.as_ref().is_some_and(|t| t.inited()),
-                        "is_running": is_running,
-                        "task_run_state": serde_json::to_value(&runtime.task_run_state).unwrap_or_default(),
-                    }),
-                );
-            }
-
-            Json(serde_json::json!({
-                "instances": instance_states,
-                "cached_adb_devices": serde_json::to_value(&*adb).unwrap_or(serde_json::Value::Array(vec![])),
-                "cached_win32_windows": serde_json::to_value(&*win32).unwrap_or(serde_json::Value::Array(vec![])),
-                "cached_wlroots_sockets": serde_json::to_value(&*wlroots).unwrap_or(serde_json::Value::Array(vec![])),
-                "cached_gamescope_instances": serde_json::to_value(&*gamescope_instances).unwrap_or(serde_json::Value::Array(vec![])),
-            }))
-            .into_response()
+    match crate::commands::state::get_all_states(state.maa_state).await {
+        Ok(snapshot) => Json(snapshot).into_response(),
+        Err(err) => {
+            log::warn!("Failed to get Maa state snapshot: {err}");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "获取状态锁失败" })),
+            )
+                .into_response()
         }
-        _ => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": "获取状态锁失败" })),
-        )
-            .into_response(),
     }
 }
 
@@ -723,6 +719,99 @@ async fn handle_get_adb_devices(State(state): State<WebState>) -> impl IntoRespo
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+// The desktop calls these operations through Tauri IPC. Browser access uses the WebUI
+// origin, including when a reverse proxy rewrites Host. Command-line clients omit Origin.
+fn controller_origin_allowed(headers: &HeaderMap, dev: bool) -> bool {
+    use axum::http::{uri::Authority, Uri};
+
+    let site = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok());
+    let Some(origin) = headers.get(header::ORIGIN) else {
+        return !matches!(site, Some("cross-site" | "same-site"));
+    };
+    let Some(uri) = origin.to_str().ok().and_then(|s| s.parse::<Uri>().ok()) else {
+        return false;
+    };
+    let Some(source) = uri.authority() else {
+        return false;
+    };
+    if !matches!(uri.scheme_str(), Some("http" | "https"))
+        || source.as_str().contains('@')
+        || uri.path() != "/"
+        || uri.query().is_some()
+    {
+        return false;
+    }
+    // Fetch Metadata is set by the browser against the public URL, before proxying.
+    if site == Some("same-origin") {
+        return true;
+    }
+    let Some(target) = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<Authority>().ok())
+    else {
+        return false;
+    };
+    if uri.scheme_str() != Some("http") {
+        return false;
+    }
+    if source.as_str().eq_ignore_ascii_case(target.as_str()) && site != Some("cross-site") {
+        return true;
+    }
+    // The debug WebUI probes a backend port on its own host if the Vite proxy is unavailable.
+    dev && source.port_u16() == Some(1420) && source.host().eq_ignore_ascii_case(target.host())
+}
+
+#[derive(serde::Deserialize)]
+struct TargetRequest {
+    name: String,
+    kind: String,
+    endpoint: Option<String>,
+}
+
+async fn handle_controller_targets(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    Json(request): Json<TargetRequest>,
+) -> impl IntoResponse {
+    if !controller_origin_allowed(&headers, cfg!(debug_assertions)) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    match crate::commands::pi_controller::find_targets(
+        state.app_config,
+        request.name,
+        request.kind,
+        request.endpoint,
+        None,
+    )
+    .await
+    {
+        Ok(targets) => Json(targets).into_response(),
+        Err(error) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": error })),
+        )
+            .into_response(),
+    }
+}
+
+async fn handle_get_ios_devices(
+    headers: HeaderMap,
+    axum::extract::Query(options): axum::extract::Query<crate::commands::ios::DiscoveryOptions>,
+) -> impl IntoResponse {
+    if !controller_origin_allowed(&headers, cfg!(debug_assertions)) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    match crate::commands::ios::maa_find_ios_devices(options).await {
+        Ok(devices) => Json(devices).into_response(),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": error })),
         )
             .into_response(),
     }
@@ -789,7 +878,7 @@ async fn handle_destroy_instance(
     State(state): State<WebState>,
     axum::extract::Path(instance_id): axum::extract::Path<String>,
 ) -> impl IntoResponse {
-    match destroy_instance_impl(&state.maa_state, &instance_id) {
+    match destroy_instance_impl(state.maa_state, instance_id).await {
         Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -812,17 +901,51 @@ fn ensure_instance_exists(maa_state: &Arc<MaaState>, instance_id: &str) {
 /// 连接控制器；自动创建不存在的实例
 async fn handle_connect_controller(
     State(state): State<WebState>,
+    headers: HeaderMap,
     axum::extract::Path(instance_id): axum::extract::Path<String>,
     Json(config): Json<ControllerConfig>,
 ) -> impl IntoResponse {
+    // A remote client must not choose a host executable or profile directory.
+    if matches!(
+        config,
+        ControllerConfig::Browser {
+            executable: Some(_),
+            ..
+        } | ControllerConfig::Browser {
+            user_data_dir: Some(_),
+            ..
+        }
+    ) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if matches!(
+        config,
+        ControllerConfig::Custom { .. }
+            | ControllerConfig::Win32ChildSession { .. }
+            | ControllerConfig::Win32Deferred { .. }
+            | ControllerConfig::Browser { .. }
+            | ControllerConfig::HarmonyOS { .. }
+    ) && !controller_origin_allowed(&headers, cfg!(debug_assertions))
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     ensure_instance_exists(&state.maa_state, &instance_id);
 
     let app_handle = state.app_handle.clone();
+    let callback_instance_id = instance_id.clone();
     let on_event = Arc::new(move |msg: &str, detail: &str| {
-        emit_callback_event(&app_handle, msg, detail);
+        emit_callback_event(&app_handle, &callback_instance_id, msg, detail);
     });
 
-    match connect_controller_impl(state.maa_state, instance_id.clone(), config, on_event).await {
+    match connect_controller_impl(
+        state.maa_state,
+        state.app_config,
+        instance_id.clone(),
+        config,
+        on_event,
+    )
+    .await
+    {
         Ok(conn_id) => {
             emit_state_changed(&state.app_handle, &instance_id, "connected");
             Json(serde_json::json!({ "connId": conn_id })).into_response()
@@ -860,9 +983,10 @@ async fn handle_load_resource(
     };
 
     let app_handle = state.app_handle.clone();
+    let callback_instance_id = instance_id.clone();
     let on_event: Arc<dyn Fn(&str, &str) + Send + Sync + 'static> =
         Arc::new(move |msg: &str, detail: &str| {
-            emit_callback_event(&app_handle, msg, detail);
+            emit_callback_event(&app_handle, &callback_instance_id, msg, detail);
         });
 
     match load_resource_impl(
@@ -973,6 +1097,7 @@ async fn handle_start_tasks(
         body.pi_envs,
         body.reset_state.unwrap_or(true),
         body.controller_info,
+        false,
     )
     .await
     {
@@ -991,7 +1116,7 @@ async fn handle_stop_task(
     State(state): State<WebState>,
     axum::extract::Path(instance_id): axum::extract::Path<String>,
 ) -> impl IntoResponse {
-    match stop_task_impl(&state.maa_state, &instance_id) {
+    match stop_task_impl(&state.app_handle, &state.maa_state, &instance_id) {
         Ok(()) => {
             emit_state_changed(&state.app_handle, &instance_id, "task-stopped");
             Json(serde_json::json!({ "ok": true })).into_response()
@@ -1158,13 +1283,19 @@ async fn handle_screenshot_subscribe(
         .unwrap_or(1000);
 
     let handle = tokio::runtime::Handle::current();
-    state.maa_state.screenshot_service.subscribe(
+    if let Err(error) = state.maa_state.screenshot_service.subscribe(
         state.maa_state.clone(),
         instance_id,
         subscriber_id,
         interval_ms,
         handle,
-    );
+    ) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": error })),
+        )
+            .into_response();
+    }
     Json(serde_json::json!({ "ok": true })).into_response()
 }
 
@@ -1293,6 +1424,26 @@ async fn handle_clear_instance_logs(
     }
 }
 
+/// GET /api/history/:id — 获取指定实例的运行历史
+async fn handle_get_run_history(
+    axum::extract::Path(instance_id): axum::extract::Path<String>,
+) -> impl IntoResponse {
+    match crate::commands::run_history::load(&instance_id) {
+        Ok(records) => Json(records).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+    }
+}
+
+/// DELETE /api/history/:id — 清空指定实例的运行历史
+async fn handle_clear_run_history(
+    axum::extract::Path(instance_id): axum::extract::Path<String>,
+) -> impl IntoResponse {
+    match crate::commands::run_history::clear(&instance_id) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+    }
+}
+
 /// GET /api/heartbeat
 /// 轻量心跳端点，供 Web 客户端检测后端是否存活
 async fn handle_heartbeat() -> impl IntoResponse {
@@ -1318,5 +1469,151 @@ async fn handle_restart_as_admin(State(state): State<WebState>) -> impl IntoResp
             Json(serde_json::json!({ "error": e })),
         )
             .into_response(),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct SecretRequest {
+    secrets: Vec<String>,
+}
+async fn handle_register_log_secrets(Json(body): Json<SecretRequest>) -> impl IntoResponse {
+    crate::commands::log_secrets::register(&body.secrets);
+    Json(serde_json::json!({ "ok": true }))
+}
+
+#[derive(serde::Deserialize)]
+struct PretaskRequest {
+    program: String,
+    #[serde(default)]
+    args: Vec<String>,
+    cwd: Option<String>,
+}
+async fn handle_run_pretask(
+    State(state): State<WebState>,
+    axum::extract::Path(instance_id): axum::extract::Path<String>,
+    Json(body): Json<PretaskRequest>,
+) -> impl IntoResponse {
+    let cwd = body.cwd.or_else(|| {
+        state
+            .app_config
+            .base_path
+            .lock()
+            .ok()
+            .map(|path| path.clone())
+    });
+    match crate::commands::system::run_pretask_impl(
+        state.app_handle,
+        &state.maa_state,
+        instance_id,
+        body.program,
+        body.args,
+        cwd,
+    )
+    .await
+    {
+        Ok(code) => Json(serde_json::json!({ "exitCode": code })).into_response(),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": crate::commands::log_secrets::redact(&error) })),
+        )
+            .into_response(),
+    }
+}
+#[derive(serde::Deserialize)]
+struct PretaskStopRequest {
+    stop: bool,
+}
+async fn handle_stop_pretask(
+    State(state): State<WebState>,
+    axum::extract::Path(instance_id): axum::extract::Path<String>,
+    Json(body): Json<PretaskStopRequest>,
+) -> impl IntoResponse {
+    state
+        .maa_state
+        .pre_action_stop_requests
+        .set(instance_id, body.stop);
+    Json(serde_json::json!({ "ok": true }))
+}
+
+async fn handle_pending_focus() -> impl IntoResponse {
+    Json(crate::commands::focus::pending_focus())
+}
+async fn handle_acknowledge_focus(
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> impl IntoResponse {
+    Json(serde_json::json!({ "acknowledged": crate::commands::focus::acknowledge_focus(id) }))
+}
+
+#[cfg(test)]
+mod controller_origin_tests {
+    use super::controller_origin_allowed;
+    use axum::http::{header, HeaderMap, HeaderValue};
+
+    fn allowed(host: &str, origin: Option<&str>, site: Option<&str>, dev: bool) -> bool {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_str(host).unwrap());
+        if let Some(value) = origin {
+            headers.insert(header::ORIGIN, HeaderValue::from_str(value).unwrap());
+        }
+        if let Some(value) = site {
+            headers.insert("sec-fetch-site", HeaderValue::from_str(value).unwrap());
+        }
+        controller_origin_allowed(&headers, dev)
+    }
+
+    #[test]
+    fn supports_native_http_clients_same_origin_webui_and_reverse_proxies() {
+        assert!(allowed("localhost:12701", None, None, false));
+        assert!(allowed(
+            "192.0.2.1:12701",
+            Some("http://192.0.2.1:12701"),
+            None,
+            false
+        ));
+        assert!(allowed(
+            "127.0.0.1:12701",
+            Some("https://mxu.example"),
+            Some("same-origin"),
+            false
+        ));
+        assert!(allowed(
+            "[::1]:12701",
+            Some("http://[::1]:1420"),
+            Some("same-site"),
+            true
+        ));
+    }
+
+    #[test]
+    fn rejects_foreign_browsers_and_limits_the_dev_exception_to_the_vite_origin() {
+        let host = "localhost:12701";
+        assert!(!allowed(
+            host,
+            Some("https://other.example"),
+            Some("cross-site"),
+            false
+        ));
+        assert!(!allowed(
+            host,
+            Some("http://other.example:1420"),
+            None,
+            true
+        ));
+        assert!(!allowed(
+            host,
+            Some("http://localhost:1420"),
+            Some("same-site"),
+            false
+        ));
+        assert!(!allowed(host, Some("http://localhost:1421"), None, true));
+        assert!(!allowed(
+            host,
+            Some("https://localhost:12701"),
+            Some("cross-site"),
+            false
+        ));
+        assert!(!allowed(host, Some("null"), None, false));
+        assert!(!allowed(host, None, Some("cross-site"), false));
+        assert!(!allowed(host, None, Some("same-site"), false));
     }
 }

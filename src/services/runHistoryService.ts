@@ -1,0 +1,280 @@
+/**
+ * 任务运行历史记录
+ *
+ * 桌面端在实例开始运行时开始记录，期间收集运行日志并按任务打标签，
+ * 运行结束后整理成一条记录交给后端保存。WebUI 只读取和清空，不写入，避免多端重复记录。
+ */
+
+import { invoke } from '@tauri-apps/api/core';
+import { isTauri } from '@/utils/paths';
+import { apiDelete, apiGet } from '@/utils/backendApi';
+import { loggers } from '@/utils/logger';
+import type { TaskCallbackResult } from '@/utils/maaCallbackRouting';
+import type { AppState, LogEntry, LogType, TaskRunStatus } from '@/stores/types';
+
+const log = loggers.task;
+
+export type RunHistoryResult = 'succeeded' | 'failed' | 'stopped';
+export type RunHistoryTaskStatus = TaskCallbackResult | 'running' | 'pending';
+
+export interface RunHistoryTask {
+  maaTaskId: number;
+  name: string;
+  status: RunHistoryTaskStatus;
+}
+
+export interface RunHistoryLog {
+  id: string;
+  timestamp: string;
+  type: LogType;
+  message: string;
+  html?: string;
+  /** 产生这条日志时正在运行的任务；任务开始前或结束后的日志没有 */
+  taskId?: number;
+}
+
+export interface RunHistoryRecord {
+  id: string;
+  startedAt: string;
+  endedAt: string;
+  result: RunHistoryResult;
+  tasks: RunHistoryTask[];
+  logs: RunHistoryLog[];
+}
+
+/** 某个实例的历史记录有更新时派发，detail 为 { instanceId } */
+export const RUN_HISTORY_UPDATED_EVENT = 'mxu-run-history-updated';
+
+/** 请求运行日志面板切回运行日志，detail 为 { instanceId } */
+export const SHOW_RUN_LOGS_EVENT = 'mxu-show-run-logs';
+
+const MAX_LOGS_PER_RUN = 3000;
+
+interface ActiveRun {
+  id: string;
+  startedAt: Date;
+  currentTaskId: number | null;
+  taskNames: Map<number, string>;
+  taskStatus: Map<number, 'running' | TaskCallbackResult>;
+  logs: RunHistoryLog[];
+  mapping: Record<number, string>;
+  statuses: Record<string, TaskRunStatus>;
+  stopRequested: boolean;
+}
+
+interface RecorderStore {
+  getState: () => AppState;
+  subscribe: (listener: (state: AppState, prevState: AppState) => void) => () => void;
+}
+
+const activeRuns = new Map<string, ActiveRun>();
+let recorderStore: RecorderStore | null = null;
+
+function ensureRun(instanceId: string): ActiveRun | null {
+  if (!recorderStore) return null;
+  let run = activeRuns.get(instanceId);
+  if (!run) {
+    const startedAt = new Date();
+    run = {
+      id: `${startedAt.getTime()}-${Math.random().toString(36).slice(2, 8)}`,
+      startedAt,
+      currentTaskId: null,
+      taskNames: new Map(),
+      taskStatus: new Map(),
+      logs: [],
+      mapping: {},
+      statuses: {},
+      stopRequested: false,
+    };
+    activeRuns.set(instanceId, run);
+  }
+  return run;
+}
+
+function toTaskStatus(status: TaskRunStatus | undefined): RunHistoryTaskStatus {
+  return status && status !== 'idle' ? status : 'pending';
+}
+
+function buildRecord(
+  instanceId: string,
+  run: ActiveRun,
+  state: AppState,
+  finished: boolean,
+): RunHistoryRecord {
+  const selectedTasks =
+    state.instances.find((instance) => instance.id === instanceId)?.selectedTasks ?? [];
+  const maaTaskIds = new Set([...Object.keys(run.mapping).map(Number), ...run.taskStatus.keys()]);
+
+  const tasks = [...maaTaskIds]
+    .sort((a, b) => a - b)
+    .map((maaTaskId): RunHistoryTask => {
+      const selectedTaskId = run.mapping[maaTaskId];
+      const callbackStatus = run.taskStatus.get(maaTaskId);
+      let status = callbackStatus ?? toTaskStatus(run.statuses[selectedTaskId]);
+      // 停止时后端会把未完成的任务都标成失败，没收到开始回调的任务实际是未执行
+      if (run.stopRequested && !callbackStatus && status === 'failed') status = 'pending';
+      // 运行已结束但任务没有收到结束回调，视为中途失败
+      if (finished && status === 'running') status = 'failed';
+      const selectedTask = selectedTasks.find((task) => task.id === selectedTaskId);
+      const name =
+        run.taskNames.get(maaTaskId) ||
+        state.taskIdToName[maaTaskId] ||
+        selectedTask?.customName ||
+        selectedTask?.taskName ||
+        `#${maaTaskId}`;
+      return { maaTaskId, name, status };
+    });
+
+  let result: RunHistoryResult;
+  if (run.stopRequested || tasks.some((task) => task.status === 'cancelled')) {
+    result = 'stopped';
+  } else if (
+    tasks.length > 0 &&
+    // 提前写入（如电源操作前）时，正在运行的任务还没有结果，不算失败
+    tasks.every((task) => task.status === 'succeeded' || (!finished && task.status === 'running'))
+  ) {
+    result = 'succeeded';
+  } else {
+    result = 'failed';
+  }
+
+  return {
+    id: run.id,
+    startedAt: run.startedAt.toISOString(),
+    endedAt: new Date().toISOString(),
+    result,
+    tasks,
+    logs: run.logs,
+  };
+}
+
+async function saveRecord(instanceId: string, record: RunHistoryRecord): Promise<void> {
+  try {
+    await invoke('save_run_history', { instanceId, record });
+    window.dispatchEvent(new CustomEvent(RUN_HISTORY_UPDATED_EVENT, { detail: { instanceId } }));
+  } catch (err) {
+    log.warn('保存运行历史失败:', err);
+  }
+}
+
+function finishRun(instanceId: string, state: AppState) {
+  const run = activeRuns.get(instanceId);
+  if (!run) return;
+  activeRuns.delete(instanceId);
+  void saveRecord(instanceId, buildRecord(instanceId, run, state, true));
+}
+
+/** 启动记录器（仅桌面端），在实例 isRunning 变化时开始/结束一次运行记录 */
+export function initRunHistoryRecorder(store: RecorderStore) {
+  if (recorderStore || !isTauri()) return;
+  recorderStore = store;
+
+  store.subscribe((state, prevState) => {
+    const instancesChanged = state.instances !== prevState.instances;
+    const wasRunning = instancesChanged
+      ? new Map(prevState.instances.map((instance) => [instance.id, instance.isRunning]))
+      : null;
+
+    if (wasRunning) {
+      for (const instance of state.instances) {
+        if (instance.isRunning && !wasRunning.get(instance.id)) ensureRun(instance.id);
+      }
+    }
+
+    // 只取运行期间后端推来的新数据：刚开始运行时 store 里可能还是上一次运行的映射。
+    // 后端每次运行会重置并完整给出映射，运行结束后可能被清空，所以非空时整体替换。
+    for (const [instanceId, run] of activeRuns) {
+      const mapping = state.maaTaskIdMapping[instanceId];
+      if (
+        mapping !== prevState.maaTaskIdMapping[instanceId] &&
+        mapping &&
+        Object.keys(mapping).length > 0
+      ) {
+        run.mapping = mapping;
+      }
+      const statuses = state.instanceTaskRunStatus[instanceId];
+      if (
+        statuses !== prevState.instanceTaskRunStatus[instanceId] &&
+        statuses &&
+        Object.keys(statuses).length > 0
+      ) {
+        run.statuses = statuses;
+      }
+    }
+
+    if (instancesChanged) {
+      const runningNow = new Map(
+        state.instances.map((instance) => [instance.id, instance.isRunning]),
+      );
+      for (const instanceId of [...activeRuns.keys()]) {
+        if (!runningNow.get(instanceId)) finishRun(instanceId, state);
+      }
+    }
+  });
+}
+
+/** 由 addLog 调用：运行中的实例把日志记进本次运行 */
+export function captureRunLog(instanceId: string, entry: LogEntry) {
+  const run = activeRuns.get(instanceId);
+  if (!run) return;
+  const taskId = entry.taskId ?? run.currentTaskId;
+  run.logs.push({
+    id: entry.id,
+    timestamp: entry.timestamp.toISOString(),
+    type: entry.type,
+    message: entry.message,
+    ...(entry.html && { html: entry.html }),
+    ...(taskId !== null && { taskId }),
+  });
+  if (run.logs.length > MAX_LOGS_PER_RUN) run.logs.splice(0, run.logs.length - MAX_LOGS_PER_RUN);
+}
+
+/** 任务开始回调：需在写入"开始任务"日志之前调用 */
+export function markRunTaskStarted(instanceId: string, maaTaskId: number, name?: string) {
+  const run = activeRuns.get(instanceId);
+  if (!run) return;
+  run.currentTaskId = maaTaskId;
+  run.taskStatus.set(maaTaskId, 'running');
+  if (name) run.taskNames.set(maaTaskId, name);
+}
+
+/** 任务结束回调：需在写入"任务完成/失败"日志之后调用 */
+export function markRunTaskFinished(
+  instanceId: string,
+  maaTaskId: number,
+  result: TaskCallbackResult,
+) {
+  const run = activeRuns.get(instanceId);
+  if (!run) return;
+  run.taskStatus.set(maaTaskId, result);
+  if (run.currentTaskId === maaTaskId) run.currentTaskId = null;
+}
+
+export function markRunStopRequested(instanceId: string) {
+  const run = activeRuns.get(instanceId);
+  if (run) run.stopRequested = true;
+}
+
+/** 电源操作等进程可能马上结束的场景：先把当前进度写入，运行结束时会用同一 id 覆盖 */
+export function flushRunHistory(instanceId: string) {
+  const run = activeRuns.get(instanceId);
+  if (!run || !recorderStore) return;
+  void saveRecord(instanceId, buildRecord(instanceId, run, recorderStore.getState(), false));
+}
+
+/** 读取实例的运行历史，最新的在前 */
+export async function loadRunHistory(instanceId: string): Promise<RunHistoryRecord[]> {
+  const records = isTauri()
+    ? await invoke<RunHistoryRecord[]>('get_run_history', { instanceId })
+    : await apiGet<RunHistoryRecord[]>(`/history/${encodeURIComponent(instanceId)}`);
+  return [...(records ?? [])].reverse();
+}
+
+export async function clearRunHistory(instanceId: string): Promise<void> {
+  if (isTauri()) {
+    await invoke('clear_run_history', { instanceId });
+  } else {
+    await apiDelete(`/history/${encodeURIComponent(instanceId)}`);
+  }
+  window.dispatchEvent(new CustomEvent(RUN_HISTORY_UPDATED_EVENT, { detail: { instanceId } }));
+}

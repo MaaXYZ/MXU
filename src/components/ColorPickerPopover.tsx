@@ -105,7 +105,7 @@ export function ColorPickerPopover({
       <button
         type="button"
         aria-expanded={open}
-        aria-controls={`color-popover-${id}`}
+        aria-controls={open ? `color-popover-${id}` : undefined}
         onClick={() => setOpen((v) => !v)}
         className={clsx(
           'w-14 h-14 rounded-lg border-2 border-border overflow-hidden shadow-sm',

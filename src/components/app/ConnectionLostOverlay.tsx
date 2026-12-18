@@ -27,11 +27,11 @@ export function ConnectionLostOverlay() {
   if (isTauri() || !disconnected) return null;
 
   return (
-    <div className="flex items-center justify-center gap-2 bg-red-500/90 text-white px-4 py-1.5 text-xs shadow-sm shrink-0 select-none animate-in slide-in-from-top duration-200">
+    <div className="flex items-center justify-center gap-2 bg-error text-black px-4 py-1.5 text-xs shadow-sm shrink-0 select-none animate-in slide-in-from-top duration-200">
       <WifiOff className="w-4 h-4 shrink-0" />
       <span className="font-medium">{t('connectionLost.title')}</span>
-      <span className="text-white/80">—</span>
-      <span className="text-white/80">{t('connectionLost.message')}</span>
+      <span>—</span>
+      <span>{t('connectionLost.message')}</span>
       <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0 ml-1" />
     </div>
   );

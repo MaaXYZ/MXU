@@ -28,12 +28,10 @@ body,
 
 body {
   font-family:
-    'Segoe UI',
+    system-ui,
     -apple-system,
     BlinkMacSystemFont,
-    'Roboto',
-    'Oxygen',
-    'Ubuntu',
+    'Segoe UI',
     sans-serif;
   background-color: var(--color-bg-primary);
   color: var(--color-text-primary);
@@ -77,6 +75,8 @@ body {
   --color-border-strong: var(--color-border-strong);
 
   --color-accent: var(--color-accent);
+  --color-on-accent: var(--color-on-accent);
+  --color-icon-on-accent: var(--color-icon-on-accent);
   --color-accent-hover: var(--color-accent-hover);
   --color-accent-light: var(--color-accent-light);
 
@@ -84,6 +84,52 @@ body {
   --color-info: var(--color-info);
   --color-warning: var(--color-warning);
   --color-error: var(--color-error);
+}
+
+/* Foregrounds need different contrast from fills, including inside skin portals. */
+@layer utilities {
+  .text-accent,
+  .text-success,
+  .text-info {
+    color: var(--color-accent-text);
+  }
+  .text-warning {
+    color: var(--color-warning-text);
+  }
+  .text-error {
+    color: var(--color-error-text);
+  }
+  @media (hover: hover) {
+    .hover\:text-accent:hover {
+      color: var(--color-accent-text);
+    }
+    .hover\:text-error:hover {
+      color: var(--color-error-text);
+    }
+  }
+}
+
+@utility accent-action {
+  color: var(--color-on-accent);
+  background-color: var(--color-accent);
+  @variant hover {
+    color: var(--color-on-accent-hover);
+    background-color: var(--color-accent-hover);
+  }
+}
+
+/* Show contextual actions for keyboard and touch as well as pointer input. */
+@utility row-action {
+  opacity: 0;
+  @variant group-hover {
+    opacity: 1;
+  }
+  &:focus-within {
+    opacity: 1;
+  }
+  @media (hover: none) {
+    opacity: 1;
+  }
 }
 
 /* Transition utilities */
@@ -268,33 +314,7 @@ body {
   animation: taskSlideIn 0.15s ease-out forwards;
 }
 
-/* Page transition animations */
-
-/* 从右侧滑入（设置页面进入） */
-@keyframes slideInFromRight {
-  from {
-    opacity: 0;
-    transform: translateX(24px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
-}
-
-/* 滑出到右侧（设置页面退出） */
-@keyframes slideOutToRight {
-  from {
-    opacity: 1;
-    transform: translateX(0);
-  }
-  to {
-    opacity: 0;
-    transform: translateX(24px);
-  }
-}
-
-/* 从顶部滑入（中控台进入） */
+/* 中控台和设置共用的进入动画 */
 @keyframes slideInFromTop {
   from {
     opacity: 0;
@@ -306,32 +326,8 @@ body {
   }
 }
 
-/* 滑出到顶部（中控台退出） */
-@keyframes slideOutToTop {
-  from {
-    opacity: 1;
-    transform: translateY(0);
-  }
-  to {
-    opacity: 0;
-    transform: translateY(-24px);
-  }
-}
-
-.page-slide-right-enter {
-  animation: slideInFromRight 150ms ease-out forwards;
-}
-
-.page-slide-right-exit {
-  animation: slideOutToRight 120ms ease-in forwards;
-}
-
 .page-slide-top-enter {
-  animation: slideInFromTop 150ms ease-out forwards;
-}
-
-.page-slide-top-exit {
-  animation: slideOutToTop 120ms ease-in forwards;
+  animation: slideInFromTop 150ms ease-out;
 }
 
 /* Tab animations */
@@ -384,7 +380,7 @@ body {
 }
 
 .focus-content a {
-  color: var(--color-accent);
+  color: var(--color-accent-text);
   text-decoration: none;
 }
 
@@ -453,27 +449,27 @@ body {
 /* driver.js 引导样式覆盖 - 匹配项目主题 */
 .mxu-onboarding-popover.driver-popover {
   background-color: var(--color-accent);
-  color: white;
+  color: var(--color-on-accent);
 }
 
 .mxu-onboarding-popover .driver-popover-title {
-  color: white;
+  color: var(--color-on-accent);
   font-size: 0.875rem;
   font-weight: 600;
 }
 
 .mxu-onboarding-popover .driver-popover-description {
-  color: rgba(255, 255, 255, 0.9);
+  color: var(--color-on-accent);
   font-size: 0.75rem;
   line-height: 1.5;
 }
 
 .mxu-onboarding-popover .driver-popover-close-btn {
-  color: rgba(255, 255, 255, 0.8);
+  color: var(--color-on-accent);
 }
 
 .mxu-onboarding-popover .driver-popover-close-btn:hover {
-  color: white;
+  background: color-mix(in srgb, var(--color-on-accent) 12%, transparent);
 }
 
 .mxu-onboarding-popover .driver-popover-arrow-side-left {
@@ -529,4 +525,37 @@ body {
 
 .has-background-image .bg-bg-primary {
   background-color: var(--mxu-bg-primary) !important;
+}
+
+:where(button, a, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--color-text-primary);
+  outline-offset: -2px;
+}
+
+:is(.accent-action, .text-on-accent, .text-icon-on-accent):focus-visible {
+  outline-color: currentColor;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .has-background-image,
+  .has-background-image .mxu-overlay-surface {
+    --mxu-bg-primary: var(--color-bg-primary);
+    --mxu-bg-secondary: var(--color-bg-secondary);
+    --mxu-bg-tertiary: var(--color-bg-tertiary);
+    --mxu-bg-hover: var(--color-bg-hover);
+  }
+  .mxu-overlay-surface {
+    backdrop-filter: none;
+  }
 }

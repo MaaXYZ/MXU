@@ -17,6 +17,8 @@ use maa_framework::toolkit::MacOSPermission;
 use maa_framework::toolkit::Toolkit;
 use maa_framework::MaaStatus;
 
+use super::callback_lifecycle::CallbackGuard;
+use super::run_completion::TaskOutcome;
 use super::types::{
     AdbDevice, ConnectionStatus, ControllerConfig, GamescopeInstance, MaaState, TaskStatus,
     VersionCheckResult, Win32Window,
@@ -294,6 +296,7 @@ fn build_linux_controller_config(
     screencap_method: u64,
     input_method: u64,
     wlr_socket_path: Option<&str>,
+    weston_socket_path: Option<&str>,
     pw_socket_fd: Option<i32>,
     pw_node_id: Option<u32>,
     uinput_path: Option<&str>,
@@ -306,6 +309,7 @@ fn build_linux_controller_config(
         screencap_method,
         input_method,
         wlr_socket_path: wlr_socket_path.map(str::to_owned),
+        weston_socket_path: weston_socket_path.map(str::to_owned),
         pw_socket_fd,
         pw_node_id,
         uinput_screen_width,
@@ -322,31 +326,237 @@ fn update_instance_controller(
     instance_id: &str,
     controller: maa_framework::controller::Controller,
     new_config: super::types::ControllerConfig,
+    subscribers: Arc<super::types::ControllerEventSubscribers>,
+    request: &CallbackGuard,
+    on_event: super::types::ControllerEventCallback,
 ) -> Result<(), String> {
-    let cleanup_config = {
+    let (old_controller, old_tasker) = {
         let mut instances = state.instances.lock().map_err(|e| e.to_string())?;
-        let instance = instances.get_mut(instance_id).ok_or("Instance not found")?;
+        let instance = instances
+            .get_mut(instance_id)
+            .ok_or("CONTROLLER_CONNECTION_SUPERSEDED")?;
+        if !instance.controller_request.is_current(request) {
+            return Err("CONTROLLER_CONNECTION_SUPERSEDED".to_string());
+        }
 
         let old_config = instance.controller_config.clone();
-        instance.controller = Some(controller);
+        let old_subscribers = instance
+            .controller_subscribers
+            .replace(Arc::clone(&subscribers));
+        let old_controller = instance.controller.replace(controller);
         instance.controller_config = Some(new_config.clone());
-        instance.tasker = None;
+        let old_tasker = instance.tasker.take();
 
-        old_config.filter(|old| {
+        // Subscription changes and instance replacement/destroy share the instances lock.
+        if let Some(old_subscribers) = old_subscribers {
+            if !Arc::ptr_eq(&old_subscribers, &subscribers) {
+                old_subscribers.unsubscribe(instance_id);
+            }
+        }
+        subscribers.subscribe(instance_id, on_event);
+
+        let cleanup_config = old_config.filter(|old| {
             *old != new_config
                 && !instances
                     .values()
                     .any(|inst| inst.controller_config.as_ref() == Some(old))
-        })
-    };
-
-    if let Some(old_cfg) = cleanup_config {
-        if let Ok(mut pool) = state.controller_pool.lock() {
+        });
+        if let Some(old_cfg) = cleanup_config {
+            let mut pool = state.controller_pool.lock().map_err(|e| e.to_string())?;
             pool.remove(&old_cfg);
             info!("ControllerPool: removed unused entry for old config");
         }
-    }
+        (old_controller, old_tasker)
+    };
+    // Native handle destruction may wait for callbacks which acquire instances.
+    drop(old_tasker);
+    drop(old_controller);
 
+    Ok(())
+}
+
+fn begin_controller_connection(
+    state: &MaaState,
+    instance_id: &str,
+) -> Result<CallbackGuard, String> {
+    let mut instances = state.instances.lock().map_err(|e| e.to_string())?;
+    let instance = instances.get_mut(instance_id).ok_or("Instance not found")?;
+    instance.controller_request.cancel();
+    if let Some(subscribers) = &instance.controller_subscribers {
+        subscribers.unsubscribe(instance_id);
+    }
+    let request = CallbackGuard::default();
+    instance.controller_request = request.clone();
+    Ok(request)
+}
+
+pub(super) fn require_controller_version(minimum: semver::Version) -> Result<(), String> {
+    let _ = maa_framework::sys::loaded_library().ok_or("MAAFW_NOT_INITIALIZED")?;
+    let current = maa_framework::maa_version();
+    if semver::Version::parse(current.trim_start_matches('v')).is_ok_and(|v| v >= minimum) {
+        Ok(())
+    } else {
+        Err(format!("CONTROLLER_MAAFW_VERSION_REQUIRED: v{minimum}"))
+    }
+}
+
+fn create_win32_controller(
+    handle: Option<std::num::NonZeroU64>,
+    screencap: u64,
+    mouse: u64,
+    keyboard: u64,
+) -> Result<Controller, String> {
+    use maa_framework::common::{Win32InputMethod, Win32ScreencapMethod};
+    if keyboard == Win32InputMethod::ANCHORED_TOUCH.bits() {
+        return Err("PI_CONTROLLER_METHOD_INVALID: win32.keyboard".into());
+    }
+    Controller::new_win32(
+        handle.map_or(0, std::num::NonZeroU64::get) as *mut std::ffi::c_void,
+        Win32ScreencapMethod::from_bits_truncate(screencap).bits(),
+        Win32InputMethod::from_bits_truncate(mouse).bits(),
+        Win32InputMethod::from_bits_truncate(keyboard).bits(),
+    )
+    .map_err(|e| e.to_string())
+}
+
+fn supports_win32_rebinding() -> bool {
+    require_controller_version(semver::Version::new(6, 0, 0)).is_ok()
+}
+
+fn can_pool_controller(
+    project: &super::AppConfigState,
+    config: &ControllerConfig,
+) -> Result<bool, String> {
+    Ok(match config {
+        ControllerConfig::HarmonyOS { name, .. } => {
+            // Reuse still requires a matching declaration in the current project.
+            super::pi_controller::declaration(project, name, "HarmonyOS")?;
+            true
+        }
+        // A bound window, browser process or child desktop belongs to this instance.
+        ControllerConfig::Win32 { .. } => !supports_win32_rebinding(),
+        ControllerConfig::Win32Deferred { .. }
+        | ControllerConfig::Win32ChildSession { .. }
+        | ControllerConfig::Browser { .. } => false,
+        _ => true,
+    })
+}
+
+fn prepare_win32_child_session(
+    state: &MaaState,
+    instance_id: &str,
+    request: &CallbackGuard,
+    config: &ControllerConfig,
+    on_event: &super::types::ControllerEventCallback,
+) -> Result<bool, String> {
+    let reusable_controller = {
+        let instances = state.instances.lock().map_err(|e| e.to_string())?;
+        let instance = instances
+            .get(instance_id)
+            .filter(|instance| instance.controller_request.is_current(request))
+            .ok_or("CONTROLLER_CONNECTION_SUPERSEDED")?;
+        if instance.controller_config.as_ref() == Some(config) {
+            instance.controller.clone()
+        } else {
+            None
+        }
+    };
+    // Maa's IPC connected() shares a native mutex with in-flight Provider
+    // operations. Do not hold the global instances lock while probing it.
+    let can_reuse = reusable_controller.is_some_and(|controller| controller.connected());
+
+    let (old_controller, old_tasker) = {
+        let mut instances = state.instances.lock().map_err(|e| e.to_string())?;
+        let instance = instances
+            .get_mut(instance_id)
+            .filter(|instance| instance.controller_request.is_current(request))
+            .ok_or("CONTROLLER_CONNECTION_SUPERSEDED")?;
+        if !matches!(
+            instance.controller_config,
+            Some(ControllerConfig::Win32ChildSession { .. })
+        ) {
+            return Ok(false);
+        }
+
+        // Reinstall our subscription without throwing away a Tasker already
+        // bound to this controller. The current request still owns this instance.
+        if can_reuse {
+            if let Some(subscribers) = &instance.controller_subscribers {
+                subscribers.subscribe(instance_id, Arc::clone(on_event));
+                return Ok(true);
+            }
+        }
+
+        // StartProvider cannot replace an existing Provider. Release the old controller
+        // and its bound Tasker before opening another session, including on retries.
+        instance.controller_config = None;
+        instance.controller_subscribers = None;
+        (instance.controller.take(), instance.tasker.take())
+    };
+    drop(old_tasker);
+    drop(old_controller);
+    Ok(false)
+}
+
+fn wait_for_win32_child_connection(
+    request: &CallbackGuard,
+    timeout: Duration,
+    mut status: impl FnMut() -> MaaStatus,
+) -> Result<MaaStatus, String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if !request.is_active() {
+            return Err("CONTROLLER_CONNECTION_SUPERSEDED".into());
+        }
+        let current = status();
+        match current {
+            MaaStatus::SUCCEEDED | MaaStatus::FAILED => return Ok(current),
+            MaaStatus::PENDING | MaaStatus::RUNNING => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err("WIN32_CHILD_SESSION_CONNECT_TIMEOUT".into());
+                }
+                std::thread::sleep(remaining.min(Duration::from_millis(25)));
+            }
+            _ => return Err("WIN32_CHILD_SESSION_START_FAILED".into()),
+        }
+    }
+}
+
+fn report_reused_connection(on_event: &super::types::ControllerEventCallback) -> i64 {
+    let conn_id = next_synthetic_conn_id();
+    let details = format!(r#"{{"ctrl_id":{},"action":"Connect"}}"#, conn_id);
+    on_event("Controller.Action.Starting", &details);
+    on_event("Controller.Action.Succeeded", &details);
+    conn_id
+}
+
+fn publish_controller_connection(
+    state: &MaaState,
+    instance_id: &str,
+    request: &CallbackGuard,
+    config: ControllerConfig,
+    controller: Controller,
+    subscribers: Arc<super::types::ControllerEventSubscribers>,
+    connection_id: i64,
+) -> Result<(), String> {
+    // Same lock order as replace/destroy. Never publish a removed or superseded attempt.
+    let instances = state.instances.lock().map_err(|e| e.to_string())?;
+    let instance = instances
+        .get(instance_id)
+        .ok_or("CONTROLLER_CONNECTION_SUPERSEDED")?;
+    if !instance.controller_request.is_current(request) {
+        return Err("CONTROLLER_CONNECTION_SUPERSEDED".to_string());
+    }
+    let mut pool = state.controller_pool.lock().map_err(|e| e.to_string())?;
+    pool.insert(
+        config,
+        super::types::ControllerPoolEntry {
+            controller,
+            subscribers,
+            connection_id,
+        },
+    );
     Ok(())
 }
 
@@ -561,6 +771,13 @@ pub async fn maa_find_adb_devices(
     find_adb_devices_impl(state.inner().clone()).await
 }
 
+fn compile_window_filter(pattern: Option<&str>) -> Result<Option<regex::Regex>, String> {
+    pattern
+        .map(regex::Regex::new)
+        .transpose()
+        .map_err(|_| "WINDOW_REGEX_INVALID".to_string())
+}
+
 /// 查找桌面窗口的内部实现（可从 Tauri 命令和 HTTP 处理器共享调用）
 pub async fn find_win32_windows_impl(
     state: Arc<MaaState>,
@@ -568,6 +785,9 @@ pub async fn find_win32_windows_impl(
     window_regex: Option<String>,
 ) -> Result<Vec<Win32Window>, String> {
     tokio::task::spawn_blocking(move || {
+        let class_re = compile_window_filter(class_regex.as_deref())?;
+        let window_re = compile_window_filter(window_regex.as_deref())?;
+
         #[cfg(target_os = "macos")]
         ensure_macos_requirements(false)?;
 
@@ -578,11 +798,6 @@ pub async fn find_win32_windows_impl(
         .map_err(|e| e.to_string())?;
         #[cfg(not(target_os = "macos"))]
         let windows = Toolkit::find_desktop_windows().map_err(|e| e.to_string())?;
-
-        let class_re = class_regex.as_ref().and_then(|r| regex::Regex::new(r).ok());
-        let window_re = window_regex
-            .as_ref()
-            .and_then(|r| regex::Regex::new(r).ok());
 
         let mut result_windows = Vec::new();
 
@@ -737,59 +952,107 @@ pub fn maa_create_instance(state: State<Arc<MaaState>>, instance_id: String) -> 
     Ok(())
 }
 
-/// 销毁实例的内部实现（可从 Tauri 命令和 HTTP 处理器共享调用）
-pub fn destroy_instance_impl(state: &Arc<MaaState>, instance_id: &str) -> Result<(), String> {
+/// 子桌面和浏览器析构可能需要等待子进程退出。
+pub async fn destroy_instance_impl(
+    state: Arc<MaaState>,
+    instance_id: String,
+) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || destroy_instance(&state, &instance_id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn destroy_instance(state: &MaaState, instance_id: &str) -> Result<(), String> {
     info!("destroy_instance_impl called, instance_id: {}", instance_id);
 
-    let cleanup_config = {
+    let removed = {
         let mut instances = state.instances.lock().map_err(|e| e.to_string())?;
-        let old_config = instances
-            .get(instance_id)
-            .and_then(|inst| inst.controller_config.clone());
-        let removed = instances.remove(instance_id).is_some();
-
-        if removed {
-            info!(
-                "destroy_instance_impl success, instance_id: {}",
-                instance_id
-            );
-            old_config.filter(|cfg| {
-                !instances
+        let removed = instances.remove(instance_id);
+        if let Some(instance) = &removed {
+            state.screenshot_service.remove_instance(instance_id);
+            // Retire the old completion worker before this ID can be reused.
+            instance.run_completion.retire();
+            // Cancel before allowing the same ID to be created again. A callback snapshot
+            // captured before unsubscribe still checks its own cancelled lifetime.
+            instance.callback_lifetime.cancel();
+            instance.controller_request.cancel();
+            if let Some(subscribers) = &instance.controller_subscribers {
+                subscribers.unsubscribe(instance_id);
+            }
+            if let Some(config) = &instance.controller_config {
+                if !instances
                     .values()
-                    .any(|inst| inst.controller_config.as_ref() == Some(cfg))
-            })
-        } else {
-            warn!(
-                "destroy_instance_impl: instance not found, instance_id: {}",
-                instance_id
-            );
-            None
+                    .any(|inst| inst.controller_config.as_ref() == Some(config))
+                {
+                    let mut pool = state.controller_pool.lock().map_err(|e| e.to_string())?;
+                    pool.remove(config);
+                }
+            }
         }
+        // Cancel focus only after invalidating the old lifetime, before a
+        // replacement with the same instance ID can begin another run.
+        super::focus::cancel_instance(instance_id);
+        if let Some(tasker) = removed
+            .as_ref()
+            .and_then(|instance| instance.tasker.as_ref())
+        {
+            // A completion worker can retain another Tasker Arc. Dropping the
+            // runtime alone would then leave an admitted append executing.
+            if tasker.running() {
+                if let Err(error) = tasker.post_stop() {
+                    warn!(
+                        "Failed to stop destroyed instance {}: {}",
+                        instance_id, error
+                    );
+                }
+            }
+        }
+        if let Ok(mut log_buffer) = state.log_buffer.lock() {
+            log_buffer.clear_instance(instance_id);
+        }
+        removed
     };
-
-    // ControllerPool: 清理不再被任何实例使用的条目
-    if let Some(cfg) = cleanup_config {
-        if let Ok(mut pool) = state.controller_pool.lock() {
-            pool.remove(&cfg);
-            info!("ControllerPool: cleaned up entry after instance destroy");
-        }
-    }
-
-    if let Ok(mut log_buffer) = state.log_buffer.lock() {
-        log_buffer.clear_instance(instance_id);
-    }
+    // Drop Tasker/Controller outside instances: their worker callbacks also use this lock.
+    drop(removed);
 
     Ok(())
 }
 
+pub(crate) fn close_controller_sessions(state: &MaaState) {
+    let ids: Vec<_> = match state.instances.lock() {
+        Ok(instances) => instances
+            .iter()
+            .filter(|(_, instance)| {
+                matches!(
+                    instance.controller_config,
+                    Some(
+                        ControllerConfig::Win32ChildSession { .. }
+                            | ControllerConfig::Browser { .. }
+                    )
+                )
+            })
+            .map(|(id, _)| id.clone())
+            .collect(),
+        Err(err) => {
+            warn!("Could not list controller sessions for shutdown: {err}");
+            return;
+        }
+    };
+    for id in ids {
+        if let Err(err) = destroy_instance(state, &id) {
+            warn!("Could not close controller session for instance {id}: {err}");
+        }
+    }
+}
+
 /// 销毁实例
 #[tauri::command]
-pub fn maa_destroy_instance(
-    state: State<Arc<MaaState>>,
+pub async fn maa_destroy_instance(
+    state: State<'_, Arc<MaaState>>,
     instance_id: String,
 ) -> Result<(), String> {
     info!("maa_destroy_instance called, instance_id: {}", instance_id);
-    destroy_instance_impl(&state, &instance_id)
+    destroy_instance_impl(state.inner().clone(), instance_id).await
 }
 
 // ============================================================================
@@ -801,18 +1064,89 @@ pub fn maa_destroy_instance(
 /// `on_event(message, details)` 用于向客户端推送 Maa 回调事件。
 pub async fn connect_controller_impl(
     state_arc: Arc<MaaState>,
+    app_config: Arc<super::AppConfigState>,
     instance_id: String,
     config: ControllerConfig,
     on_event: Arc<dyn Fn(&str, &str) + Send + Sync + 'static>,
 ) -> Result<i64, String> {
-    tokio::task::spawn_blocking(move || {
+    let is_child_session = matches!(config, ControllerConfig::Win32ChildSession { .. });
+    let child_session_guard = if is_child_session {
+        if !cfg!(windows) {
+            return Err("WIN32_CHILD_SESSION_UNSUPPORTED_PLATFORM".into());
+        }
+        // StartProvider owns its Windows sign-in dialog. Do not queue more
+        // attempts behind it or cancel the active request when this one is busy.
+        Some(
+            Arc::clone(&state_arc.win32_child_session_gate)
+                .try_lock_owned()
+                .map_err(|_| "WIN32_CHILD_SESSION_BUSY")?,
+        )
+    } else {
+        None
+    };
+    // Establish identity before spawning: destroy/recreate or a later request must
+    // invalidate this attempt even if its blocking worker has not started yet.
+    let request = begin_controller_connection(&state_arc, &instance_id)?;
+    let connection_gate = if is_child_session {
+        None
+    } else {
+        Some(state_arc.controller_connection_gates.for_config(&config)?)
+    };
+    let callback_request = request.clone();
+    let on_event: super::types::ControllerEventCallback = Arc::new(move |message, details| {
+        if callback_request.is_active() {
+            on_event(message, details);
+        }
+    });
+    let cleanup_state = state_arc.clone();
+    let cleanup_instance_id = instance_id.clone();
+    let cleanup_request = request.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let _child_session = child_session_guard;
+        let _connection = connection_gate
+            .as_ref()
+            .map(|gate| gate.lock())
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        if !request.is_active() {
+            return Err("CONTROLLER_CONNECTION_SUPERSEDED".to_string());
+        }
+        if matches!(
+            config,
+            ControllerConfig::Win32Deferred { .. }
+                | ControllerConfig::Win32ChildSession { .. }
+                | ControllerConfig::Browser { .. }
+                | ControllerConfig::HarmonyOS { .. }
+        ) {
+            require_controller_version(semver::Version::parse("6.1.0-rc.1").unwrap())?;
+        }
+        if let ControllerConfig::Win32ChildSession { name, .. } = &config {
+            super::pi_controller::declaration(&app_config, name, "Win32ChildSession")?;
+            config.display_options().validate()?;
+            if prepare_win32_child_session(&state_arc, &instance_id, &request, &config, &on_event)?
+            {
+                return Ok(report_reused_connection(&on_event));
+            }
+        }
+
+        let poolable = can_pool_controller(&app_config, &config)?;
         // ControllerPool: 检查是否有可复用的已连接控制器
-        let pooled = {
+        let pooled = if poolable {
             let pool = state_arc
                 .controller_pool
                 .lock()
                 .map_err(|e| e.to_string())?;
-            pool.get(&config).filter(|c| c.connected()).cloned()
+            pool.get(&config)
+                .filter(|entry| {
+                    entry.controller.connected()
+                        || matches!(
+                            entry.controller.status(entry.connection_id),
+                            MaaStatus::PENDING | MaaStatus::RUNNING
+                        )
+                })
+                .cloned()
+        } else {
+            None
         };
 
         if let Some(pooled_ctrl) = pooled {
@@ -821,32 +1155,42 @@ pub async fn connect_controller_impl(
                 config
             );
 
-            let conn_id = next_synthetic_conn_id();
+            update_instance_controller(
+                &state_arc,
+                &instance_id,
+                pooled_ctrl.controller.clone(),
+                config.clone(),
+                Arc::clone(&pooled_ctrl.subscribers),
+                &request,
+                on_event.clone(),
+            )?;
 
-            update_instance_controller(&state_arc, &instance_id, pooled_ctrl, config)?;
+            if pooled_ctrl.controller.connected() {
+                return Ok(report_reused_connection(&on_event));
+            }
 
-            // 发送合成回调事件，前端无感知
-            let details = format!(r#"{{"ctrl_id":{},"action":"Connect"}}"#, conn_id);
-            on_event("Controller.Action.Starting", &details);
-            on_event("Controller.Action.Succeeded", &details);
-
+            // A simultaneous miss may find the first controller still connecting.
+            // Reuse that handle, with a distinct native action ID for each caller.
+            let conn_id = pooled_ctrl
+                .controller
+                .post_connection()
+                .map_err(|e| e.to_string())?;
+            publish_controller_connection(
+                &state_arc,
+                &instance_id,
+                &request,
+                config,
+                pooled_ctrl.controller,
+                pooled_ctrl.subscribers,
+                conn_id,
+            )?;
             return Ok(conn_id);
         }
 
-        // Pool 中无可用控制器（不存在或已断连），移除过期条目
-        {
-            let mut pool = state_arc
-                .controller_pool
-                .lock()
-                .map_err(|e| e.to_string())?;
-            pool.remove(&config);
-        }
-
         info!(
-            "ControllerPool miss: creating new controller for {:?}",
-            config
+            "ControllerPool miss: creating new controller for {}",
+            instance_id
         );
-
         let controller = match &config {
             ControllerConfig::Adb {
                 adb_path,
@@ -879,54 +1223,74 @@ pub async fn connect_controller_impl(
                     .build()
                     .map_err(|e| e.to_string())?
             }
+            ControllerConfig::HarmonyOS {
+                hdc_path,
+                hdc_serial,
+                ..
+            } => super::pi_controller::harmonyos(hdc_path, hdc_serial)?,
+            ControllerConfig::Browser {
+                name,
+                target_id,
+                endpoint,
+                executable,
+                user_data_dir,
+                ..
+            } => super::pi_controller::browser(
+                &app_config,
+                name,
+                target_id,
+                endpoint.as_deref(),
+                executable.clone(),
+                user_data_dir.clone(),
+            )?,
+            ControllerConfig::Win32ChildSession { .. } => {
+                #[cfg(windows)]
+                {
+                    let unavailable = "WIN32_CHILD_SESSION_START_FAILED";
+                    let session = maa_framework::toolkit::Win32ChildSession::start()
+                        .map_err(|_| unavailable)?;
+                    // The controller keeps the Provider alive, including while a Tasker retains it.
+                    // Do not log the connection descriptor or pass it to the frontend.
+                    Controller::from_win32_child_session(session).map_err(|_| unavailable)?
+                }
+                #[cfg(not(windows))]
+                return Err("WIN32_CHILD_SESSION_UNSUPPORTED_PLATFORM".into());
+            }
+            ControllerConfig::Win32Deferred {
+                name,
+                screencap_method,
+                mouse_method,
+                keyboard_method,
+                ..
+            } => {
+                super::pi_controller::check_deferred(&app_config, name)?;
+                create_win32_controller(None, *screencap_method, *mouse_method, *keyboard_method)?
+            }
             ControllerConfig::Win32 {
                 handle,
                 screencap_method,
                 mouse_method,
                 keyboard_method,
                 ..
-            } => {
-                let hwnd = *handle as *mut std::ffi::c_void;
-                Controller::new_win32(
-                    hwnd,
-                    maa_framework::common::Win32ScreencapMethod::from_bits_truncate(
-                        *screencap_method,
-                    )
-                    .bits(),
-                    maa_framework::common::Win32InputMethod::from_bits_truncate(*mouse_method)
-                        .bits(),
-                    maa_framework::common::Win32InputMethod::from_bits_truncate(*keyboard_method)
-                        .bits(),
-                )
-                .map_err(|e| e.to_string())?
-            }
+            } => create_win32_controller(
+                Some(*handle),
+                *screencap_method,
+                *mouse_method,
+                *keyboard_method,
+            )?,
             ControllerConfig::MacOS {
                 handle,
                 screencap_method,
                 input_method,
                 ..
             } => create_macos_controller(*handle, *screencap_method, *input_method)?,
-            ControllerConfig::WlRoots {
-                wlr_socket_path,
-                use_win32_vk_code,
+            ControllerConfig::Ios {
+                udid,
+                connection,
+                screencap,
+                config,
                 ..
-            } => {
-                // 迁移：WlRoots 已废弃，内部改用 Linux 控制器（Wlr 截图 + Wlr 输入）
-                ensure_linux_maafw_version()?;
-                let linux_config = build_linux_controller_config(
-                    maa_framework::common::LinuxScreencapMethod::WLR.bits(),
-                    maa_framework::common::LinuxInputMethod::WLR.bits(),
-                    Some(wlr_socket_path.as_str()),
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    Some(*use_win32_vk_code),
-                );
-                Controller::new_linux(&linux_config).map_err(|e| e.to_string())?
-            }
+            } => super::ios::create(udid, *connection, screencap.as_deref(), config)?,
             ControllerConfig::PlayCover { address, uuid, .. } => {
                 let uuid_str = uuid.as_deref().unwrap_or("");
                 Controller::new_playcover(address, uuid_str).map_err(|e| e.to_string())?
@@ -950,11 +1314,20 @@ pub async fn connect_controller_impl(
 
                 Controller::new_gamepad(hwnd, gp_type, screencap).map_err(|e| e.to_string())?
             }
+            ControllerConfig::Custom { name, .. } => {
+                require_controller_version(semver::Version::new(6, 0, 0))?;
+                let (path, options) = super::custom_controller::resolve(&app_config, name)?;
+                // The user selected this installed project. Only its local PI declaration
+                // supplies the bundled library and its settings, including for Web clients.
+                unsafe { Controller::new_custom_from_library(&path, &options) }
+                    .map_err(|e| e.to_string())?
+            }
             ControllerConfig::Linux {
                 screencap_method,
                 input_method,
                 pipewire_source,
                 wlr_socket_path,
+                weston_socket_path,
                 pw_socket_fd,
                 pw_node_id,
                 uinput_path,
@@ -965,11 +1338,20 @@ pub async fn connect_controller_impl(
                 ..
             } => {
                 ensure_linux_maafw_version()?;
+                if *screencap_method
+                    == maa_framework::common::LinuxScreencapMethod::EXT_IMAGE.bits()
+                    || *screencap_method
+                        == maa_framework::common::LinuxScreencapMethod::WESTON.bits()
+                {
+                    require_controller_version(semver::Version::new(6, 0, 0))?;
+                }
                 let mut pw_fd = *pw_socket_fd;
                 let mut pw_node = *pw_node_id;
 
                 // Portal 截图：在后端打开 ScreenCast 门户，FD 不离开后端进程
-                if pipewire_source.as_deref() == Some("Portal") {
+                if *screencap_method == maa_framework::common::LinuxScreencapMethod::PIPEWIRE.bits()
+                    && pipewire_source.as_deref() == Some("Portal")
+                {
                     let token = {
                         let guard = state_arc
                             .portal_restore_token
@@ -1004,6 +1386,7 @@ pub async fn connect_controller_impl(
                     *screencap_method,
                     *input_method,
                     wlr_socket_path.as_deref(),
+                    weston_socket_path.as_deref(),
                     pw_fd,
                     pw_node,
                     uinput_path.as_deref(),
@@ -1016,70 +1399,260 @@ pub async fn connect_controller_impl(
             }
         };
 
-        // 注册回调（使用 on_event 抽象，Tauri 命令传入 emit_callback_event，HTTP 处理器传入无操作或 WebSocket 推送）
-        let on_event_clone = on_event.clone();
+        // 共享控制器的事件通知所有当前持有者；每个订阅者保留自己的实例来源。
+        let subscribers = Arc::new(super::types::ControllerEventSubscribers::default());
+        let sink_subscribers = Arc::clone(&subscribers);
         controller
             .add_sink(move |msg, detail| {
-                on_event_clone(msg, detail);
+                sink_subscribers.emit(msg, detail);
             })
             .map_err(|e| e.to_string())?;
 
-        let display_short_side = match &config {
-            ControllerConfig::Adb {
-                display_short_side, ..
-            }
-            | ControllerConfig::Win32 {
-                display_short_side, ..
-            }
-            | ControllerConfig::MacOS {
-                display_short_side, ..
-            }
-            | ControllerConfig::WlRoots {
-                display_short_side, ..
-            }
-            | ControllerConfig::Gamepad {
-                display_short_side, ..
-            }
-            | ControllerConfig::PlayCover {
-                display_short_side, ..
-            }
-            | ControllerConfig::Linux {
-                display_short_side, ..
-            } => display_short_side.unwrap_or(720),
-        };
+        config.display_options().apply(&controller)?;
 
-        if let Err(e) = controller.set_screenshot_target_short_side(display_short_side) {
-            warn!(
-                "Failed to set screenshot target short side to {}: {}",
-                display_short_side, e
-            );
+        if is_child_session {
+            if !request.is_active() {
+                return Err("CONTROLLER_CONNECTION_SUPERSEDED".into());
+            }
+            // Keep ownership local until the native handshake finishes. A failed attempt
+            // must drop the Provider before the next attempt acquires the session gate.
+            subscribers.subscribe(&instance_id, on_event.clone());
+            let conn_id = controller.post_connection().map_err(|e| e.to_string())?;
+            // The transport itself bounds its connect exchange to five seconds.
+            // Poll the native job so instance closure can cancel this wait as well.
+            // Toolkit's earlier modal sign-in has no cancellation handle until StartProvider returns.
+            let status =
+                wait_for_win32_child_connection(&request, Duration::from_secs(10), || {
+                    controller.status(conn_id)
+                })?;
+            if status == MaaStatus::SUCCEEDED {
+                update_instance_controller(
+                    &state_arc,
+                    &instance_id,
+                    controller,
+                    config,
+                    subscribers,
+                    &request,
+                    on_event,
+                )?;
+            }
+            return Ok(conn_id);
         }
 
-        // 发起连接
+        // Install the subscription before posting, so fast callbacks cannot be lost.
+        update_instance_controller(
+            &state_arc,
+            &instance_id,
+            controller.clone(),
+            config.clone(),
+            Arc::clone(&subscribers),
+            &request,
+            on_event,
+        )?;
         let conn_id = controller.post_connection().map_err(|e| e.to_string())?;
-
-        // 存入 ControllerPool
-        {
-            let mut pool = state_arc
-                .controller_pool
-                .lock()
-                .map_err(|e| e.to_string())?;
-            pool.insert(config.clone(), controller.clone());
+        if poolable {
+            publish_controller_connection(
+                &state_arc,
+                &instance_id,
+                &request,
+                config,
+                controller,
+                subscribers,
+                conn_id,
+            )?;
         }
-
-        // 更新实例状态
-        debug!("Updating instance state...");
-        update_instance_controller(&state_arc, &instance_id, controller, config)?;
 
         Ok(conn_id)
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+    .and_then(|result| result);
+    if result.is_err() {
+        if let Ok(mut instances) = cleanup_state.instances.lock() {
+            if let Some(instance) = instances.get_mut(&cleanup_instance_id) {
+                if instance.controller_request.is_current(&cleanup_request) {
+                    cleanup_request.cancel();
+                    if let Some(subscribers) = instance.controller_subscribers.take() {
+                        subscribers.unsubscribe(&cleanup_instance_id);
+                    }
+                }
+            }
+        }
+    }
+    result
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{macos_maafw_version_supported, macos_system_version_supported, macos_window_id};
+    use super::{
+        begin_controller_connection, destroy_instance, macos_maafw_version_supported,
+        macos_system_version_supported, macos_window_id,
+    };
+    use crate::commands::types::{
+        ControllerConfig, ControllerEventSubscribers, InstanceRuntime, MaaState,
+    };
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+
+    #[test]
+    fn new_controller_request_unsubscribes_and_cancels_previous_request() {
+        let state = MaaState::default();
+        state
+            .instances
+            .lock()
+            .unwrap()
+            .insert("same-id".into(), InstanceRuntime::default());
+        let first = begin_controller_connection(&state, "same-id").unwrap();
+        let subscribers = Arc::new(ControllerEventSubscribers::default());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let callback_calls = calls.clone();
+        subscribers.subscribe(
+            "same-id",
+            Arc::new(move |_, _| {
+                callback_calls.fetch_add(1, Ordering::SeqCst);
+            }),
+        );
+        state
+            .instances
+            .lock()
+            .unwrap()
+            .get_mut("same-id")
+            .unwrap()
+            .controller_subscribers = Some(subscribers.clone());
+        let latest = begin_controller_connection(&state, "same-id").unwrap();
+        subscribers.emit("Controller.Action.Succeeded", "{}");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert!(!first.is_active());
+        assert!(latest.is_active());
+    }
+
+    #[test]
+    fn invalid_window_filters_do_not_fall_back_to_all_windows() {
+        assert!(super::compile_window_filter(None).unwrap().is_none());
+        assert!(super::compile_window_filter(Some("[")).is_err());
+        let filter = super::compile_window_filter(Some("^Endfield$"))
+            .unwrap()
+            .unwrap();
+        assert!(filter.is_match("Endfield"));
+        assert!(!filter.is_match("Other"));
+    }
+
+    #[test]
+    fn win32_child_handshake_reports_completion_timeout_and_cancellation() {
+        use super::{wait_for_win32_child_connection, CallbackGuard, Duration, MaaStatus};
+        let request = CallbackGuard::default();
+        assert_eq!(
+            wait_for_win32_child_connection(&request, Duration::ZERO, || MaaStatus::FAILED),
+            Ok(MaaStatus::FAILED)
+        );
+        assert_eq!(
+            wait_for_win32_child_connection(&request, Duration::ZERO, || MaaStatus::RUNNING),
+            Err("WIN32_CHILD_SESSION_CONNECT_TIMEOUT".into())
+        );
+        request.cancel();
+        assert_eq!(
+            wait_for_win32_child_connection(&request, Duration::ZERO, || panic!(
+                "cancelled request must not poll the controller"
+            )),
+            Err("CONTROLLER_CONNECTION_SUPERSEDED".into())
+        );
+    }
+
+    #[test]
+    fn controller_requests_require_native_targets() {
+        let win32 = |handle: u64| {
+            serde_json::from_value::<ControllerConfig>(serde_json::json!({
+                "type": "Win32", "handle": handle, "screencap_method": 1,
+                "mouse_method": 1, "keyboard_method": 1
+            }))
+        };
+        assert!(win32(42).is_ok());
+        assert!(win32(0).is_err());
+        for kind in ["Win32ChildSession", "HarmonyOS"] {
+            assert!(
+                serde_json::from_value::<ControllerConfig>(serde_json::json!({
+                    "type": kind
+                }))
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn harmonyos_reuse_requires_a_matching_pi_declaration() {
+        let project = crate::commands::AppConfigState::default();
+        let config = serde_json::from_value(serde_json::json!({
+            "type": "HarmonyOS", "name": "phone", "hdc_path": "hdc", "hdc_serial": "serial"
+        }))
+        .unwrap();
+        for kind in ["HarmonyOS", "Adb"] {
+            *project.project_interface.lock().unwrap() = Some(serde_json::json!({
+                "controller": [{"name": "phone", "type": kind}]
+            }));
+            let allowed = super::can_pool_controller(&project, &config);
+            if kind == "HarmonyOS" {
+                assert_eq!(allowed, Ok(true));
+            } else {
+                assert_eq!(allowed, Err("PI_CONTROLLER_NOT_DECLARED".into()));
+            }
+        }
+    }
+
+    #[test]
+    fn shutdown_releases_browser_and_child_sessions() {
+        let state = MaaState::default();
+        for kind in ["Browser", "Win32ChildSession", "HarmonyOS"] {
+            let config = serde_json::from_value(serde_json::json!({
+                "type": kind, "name": kind, "target_id": "", "hdc_path": "hdc", "hdc_serial": "serial"
+            })).unwrap();
+            state
+                .instances
+                .lock()
+                .unwrap()
+                .entry(kind.into())
+                .or_default()
+                .controller_config = Some(config);
+        }
+        super::close_controller_sessions(&state);
+        let instances = state.instances.lock().unwrap();
+        assert_eq!(instances.len(), 1);
+        assert!(instances.contains_key("HarmonyOS"));
+    }
+
+    #[test]
+    fn destroyed_then_recreated_instance_rejects_old_request_and_callbacks() {
+        let state = Arc::new(MaaState::default());
+        state
+            .instances
+            .lock()
+            .unwrap()
+            .insert("same-id".into(), InstanceRuntime::default());
+        let old_lifetime = state.instances.lock().unwrap()["same-id"]
+            .callback_lifetime
+            .clone();
+        let old_completion = Arc::clone(&state.instances.lock().unwrap()["same-id"].run_completion);
+        assert!(old_completion.begin());
+        let old_request = begin_controller_connection(&state, "same-id").unwrap();
+        destroy_instance(&state, "same-id").unwrap();
+        state
+            .instances
+            .lock()
+            .unwrap()
+            .insert("same-id".into(), InstanceRuntime::default());
+        let instances = state.instances.lock().unwrap();
+        let replacement = &instances["same-id"];
+        assert!(!old_request.is_active());
+        assert!(!old_lifetime.is_active());
+        assert!(!replacement.controller_request.is_current(&old_request));
+        assert!(!replacement.callback_lifetime.is_current(&old_lifetime));
+        assert!(replacement.callback_lifetime.is_active());
+        drop(instances);
+        let notified = std::sync::atomic::AtomicBool::new(false);
+        old_completion.finish_when_idle(|| false, || {}, || notified.store(true, Ordering::SeqCst));
+        assert!(!notified.load(Ordering::SeqCst));
+    }
 
     #[test]
     fn macos_system_version_requires_14() {
@@ -1122,6 +1695,7 @@ mod tests {
 #[tauri::command]
 pub async fn maa_connect_controller(
     app: tauri::AppHandle,
+    app_config: State<'_, Arc<super::AppConfigState>>,
     state: State<'_, Arc<MaaState>>,
     instance_id: String,
     config: ControllerConfig,
@@ -1132,11 +1706,13 @@ pub async fn maa_connect_controller(
     );
 
     let app_clone = app.clone();
+    let callback_instance_id = instance_id.clone();
     let result = connect_controller_impl(
         state.inner().clone(),
+        app_config.inner().clone(),
         instance_id.clone(),
         config,
-        Arc::new(move |msg, detail| emit_callback_event(&app, msg, detail)),
+        Arc::new(move |msg, detail| emit_callback_event(&app, &callback_instance_id, msg, detail)),
     )
     .await;
     if result.is_ok() {
@@ -1187,8 +1763,11 @@ pub fn load_resource_impl(
 
         // 注册回调
         let on_event_clone = on_event.clone();
+        let lifetime = instance.callback_lifetime.clone();
         res.add_sink(move |msg, detail| {
-            on_event_clone(msg, detail);
+            if lifetime.is_active() {
+                on_event_clone(msg, detail);
+            }
         })
         .map_err(|e| e.to_string())?;
 
@@ -1238,7 +1817,8 @@ pub fn maa_load_resource(
         &paths,
         Arc::new({
             let app = app.clone();
-            move |msg, detail| emit_callback_event(&app, msg, detail)
+            let instance_id = instance_id.clone();
+            move |msg, detail| emit_callback_event(&app, &instance_id, msg, detail)
         }),
         Some(&app),
     )?;
@@ -1303,7 +1883,23 @@ pub fn maa_destroy_resource(
 // 任务命令
 // ============================================================================
 
-/// 运行任务（异步，通过回调通知完成状态）
+/// Return only jobs accepted by the native queue.
+pub(super) fn post_task_id(tasker: &Tasker, entry: &str, pipeline: &str) -> Result<i64, String> {
+    // The Rust binding wraps MaaInvalidId in Ok(TaskJob). Such a job has no callback.
+    let id = tasker
+        .post_task(entry, pipeline)
+        .map_err(|e| e.to_string())?
+        .id;
+    if id != 0 {
+        return Ok(id);
+    }
+    if tasker.stopping() {
+        Err("TASKER_STOPPING".into())
+    } else {
+        Err(maa_framework::MaaError::TaskFailed.to_string())
+    }
+}
+
 /// 运行单个任务的内部实现（可从 Tauri 命令和 HTTP 处理器共享调用）
 pub fn run_task_impl(
     app: &tauri::AppHandle,
@@ -1313,91 +1909,148 @@ pub fn run_task_impl(
     pipeline_override: &str,
     selected_task_id: Option<&str>,
 ) -> Result<i64, String> {
-    let mut instances = state.instances.lock().map_err(|e| e.to_string())?;
-    let instance = instances.get_mut(instance_id).ok_or("Instance not found")?;
-
-    let resource = instance.resource.as_ref().ok_or("Resource not loaded")?;
-    let controller = instance
-        .controller
-        .as_ref()
-        .ok_or("Controller not connected")?;
-
-    // 创建或获取 tasker
-    let needs_new_tasker = match instance.tasker.as_ref() {
-        None => true,
-        Some(t) => !t.inited(),
+    let completion = {
+        let instances = state.instances.lock().map_err(|e| e.to_string())?;
+        Arc::clone(
+            &instances
+                .get(instance_id)
+                .ok_or("Instance not found")?
+                .run_completion,
+        )
     };
-    if needs_new_tasker {
-        if instance.tasker.is_some() {
-            warn!("[run_task] Existing tasker is not initialized, discarding and rebuilding...");
-            instance.tasker = None;
+    loop {
+        let start_permit =
+            super::utils::acquire_task_start(state, app, instance_id, &completion, false)?;
+
+        let mut instances = state.instances.lock().map_err(|e| e.to_string())?;
+        let instance = instances.get_mut(instance_id).ok_or("INSTANCE_REPLACED")?;
+        if !Arc::ptr_eq(&instance.run_completion, &completion) {
+            return Err("INSTANCE_REPLACED".to_string());
+        }
+        if instance.has_abandoned_queue() {
+            let finishing = instance.begin_stop();
+            drop(instances);
+            drop(start_permit);
+            if let Some((tasker, finishing)) = finishing {
+                super::utils::schedule_run_completion(state, app, instance_id, tasker, finishing);
+            }
+            continue;
         }
 
-        let tasker = Tasker::new().map_err(|e| e.to_string())?;
+        let resource = instance.resource.as_ref().ok_or("Resource not loaded")?;
+        let controller = instance
+            .controller
+            .as_ref()
+            .ok_or("Controller not connected")?;
 
-        let app_for_sink = app.clone();
-        let maa_state_for_sink = Arc::clone(state);
-        let instance_id_for_sink = instance_id.to_string();
-        tasker
-            .add_sink(move |msg, detail| {
-                handle_task_callback(
-                    &maa_state_for_sink,
-                    &app_for_sink,
-                    &instance_id_for_sink,
-                    msg,
-                    detail,
+        // 创建或获取 tasker
+        let needs_new_tasker = match instance.tasker.as_ref() {
+            None => true,
+            Some(t) => !t.inited(),
+        };
+        if needs_new_tasker {
+            if instance.tasker.is_some() {
+                warn!(
+                    "[run_task] Existing tasker is not initialized, discarding and rebuilding..."
                 );
-                emit_callback_event(&app_for_sink, msg, detail);
-            })
-            .map_err(|e| e.to_string())?;
+                instance.tasker = None;
+            }
 
-        let app_for_context_sink = app.clone();
-        let instance_id_for_context_sink = instance_id.to_string();
-        tasker
-            .add_context_sink(move |msg, detail| {
-                // 遥测：把失败节点挂到任务 Span 下，形成失败链路
-                super::telemetry::on_node_event(&instance_id_for_context_sink, msg, detail);
-                emit_callback_event(&app_for_context_sink, msg, detail);
-            })
-            .map_err(|e| e.to_string())?;
+            let tasker = Tasker::new().map_err(|e| e.to_string())?;
 
-        tasker
-            .bind(resource, controller)
-            .map_err(|e| e.to_string())?;
+            let app_for_sink = app.clone();
+            let maa_state_for_sink = Arc::clone(state);
+            let instance_id_for_sink = instance_id.to_string();
+            let lifetime = instance.callback_lifetime.clone();
+            tasker
+                .add_sink(move |msg, detail| {
+                    if !lifetime.is_active() {
+                        return;
+                    }
+                    let normalized = handle_task_callback(
+                        &maa_state_for_sink,
+                        &app_for_sink,
+                        &instance_id_for_sink,
+                        &lifetime,
+                        msg,
+                        detail,
+                    );
+                    emit_callback_event(
+                        &app_for_sink,
+                        &instance_id_for_sink,
+                        msg,
+                        normalized.as_deref().unwrap_or(detail),
+                    );
+                })
+                .map_err(|e| e.to_string())?;
 
-        instance.tasker = Some(tasker);
-    }
+            let app_for_context_sink = app.clone();
+            let instance_id_for_context_sink = instance_id.to_string();
+            let lifetime = instance.callback_lifetime.clone();
+            tasker
+                .add_context_sink(move |msg, detail| {
+                    if !lifetime.is_active() {
+                        return;
+                    }
+                    // 遥测：把失败节点挂到任务 Span 下，形成失败链路
+                    super::telemetry::on_node_event(&instance_id_for_context_sink, msg, detail);
+                    super::focus::emit_context(
+                        &app_for_context_sink,
+                        &instance_id_for_context_sink,
+                        msg,
+                        detail,
+                        &lifetime,
+                    );
+                })
+                .map_err(|e| e.to_string())?;
 
-    let tasker = instance.tasker.as_ref().unwrap();
+            tasker
+                .bind(resource, controller)
+                .map_err(|e| e.to_string())?;
 
-    if !tasker.inited() {
-        return Err("Tasker not initialized even after rebuild".to_string());
-    }
+            instance.tasker = Some(tasker);
+        }
 
-    let job = tasker
-        .post_task(entry, pipeline_override)
-        .map_err(|e| e.to_string())?;
-    let task_id = job.id;
+        let tasker = instance.tasker.as_ref().unwrap();
 
-    if !instance.task_ids.contains(&task_id) {
-        instance.task_ids.push(task_id);
-    }
+        if !tasker.inited() {
+            return Err("Tasker not initialized even after rebuild".to_string());
+        }
 
-    if let Some(selected_task_id) = selected_task_id {
+        let task_id = post_task_id(tasker, entry, pipeline_override)?;
+
+        if !instance.task_ids.contains(&task_id) {
+            instance.task_ids.push(task_id);
+        }
+
         let task_run_state = &mut instance.task_run_state;
         if !task_run_state.pending_task_ids.contains(&task_id) {
             task_run_state.pending_task_ids.push(task_id);
         }
-        task_run_state
-            .mappings
-            .insert(task_id, selected_task_id.to_string());
-        task_run_state
-            .statuses
-            .insert(selected_task_id.to_string(), "pending".to_string());
         task_run_state.overall_status = Some("Running".to_string());
-    }
+        if let Some(selected_task_id) = selected_task_id {
+            task_run_state
+                .mappings
+                .insert(task_id, selected_task_id.to_string());
+            task_run_state
+                .statuses
+                .insert(selected_task_id.to_string(), "pending".to_string());
+        }
 
-    Ok(task_id)
+        let observer = completion.begin_idle_observer();
+        drop(instances);
+        if let Some(generation) = observer {
+            super::utils::schedule_idle_observer(
+                state,
+                app,
+                instance_id,
+                Arc::clone(&completion),
+                generation,
+            );
+        }
+
+        return Ok(task_id);
+    }
 }
 
 /// 运行单个任务
@@ -1438,6 +2091,10 @@ pub fn maa_get_task_status(
     let instance = instances.get(&instance_id).ok_or("Instance not found")?;
     let tasker = instance.tasker.as_ref().ok_or("Tasker not created")?;
 
+    // Older libraries report a cancelled task as Succeeded in get_task_detail.
+    if instance.task_results.get(&task_id) == Some(&TaskOutcome::Cancelled) {
+        return Ok(TaskStatus::Cancelled);
+    }
     let status = tasker
         .get_task_detail(task_id)
         .map_err(|e| e.to_string())?
@@ -1448,6 +2105,7 @@ pub fn maa_get_task_status(
         MaaStatus::PENDING => TaskStatus::Pending,
         MaaStatus::RUNNING => TaskStatus::Running,
         MaaStatus::SUCCEEDED => TaskStatus::Succeeded,
+        MaaStatus::CANCELLED => TaskStatus::Cancelled,
         _ => TaskStatus::Failed,
     };
 
@@ -1456,45 +2114,52 @@ pub fn maa_get_task_status(
 
 /// 停止任务
 /// 停止任务的内部实现（可从 Tauri 命令和 HTTP 处理器共享调用）
-pub fn stop_task_impl(state: &MaaState, instance_id: &str) -> Result<(), String> {
-    let mut instances = state.instances.lock().map_err(|e| e.to_string())?;
-    let instance = instances.get_mut(instance_id).ok_or("Instance not found")?;
-    let tasker = instance.tasker.as_ref().ok_or("Tasker not created")?;
+pub fn stop_task_impl(
+    app: &tauri::AppHandle,
+    state: &Arc<MaaState>,
+    instance_id: &str,
+) -> Result<(), String> {
+    let completion = {
+        let mut instances = state.instances.lock().map_err(|e| e.to_string())?;
+        let instance = instances.get_mut(instance_id).ok_or("Instance not found")?;
+        // Serialize focus reopening and cancellation with queue admission. Always
+        // release a modal waiter before posting the framework stop operation.
+        super::focus::cancel_instance(instance_id);
+        let submitting = instance.run_completion.cancel_submission();
+        let tasker = instance.tasker.as_ref();
+        let running = tasker.is_some_and(|tasker| tasker.running());
 
-    if instance.stop_in_progress {
-        if !tasker.running() {
-            instance.stop_in_progress = false;
-            instance.stop_started_at = None;
+        // Cleanup counts as running for UI queries, but must not post a new
+        // framework stop job once its Tasker is idle.
+        if !running && !submitting {
+            if tasker.is_none() {
+                return Err("Tasker not created".to_string());
+            }
             return Ok(());
         }
-        let elapsed = instance
-            .stop_started_at
-            .map(|t| t.elapsed())
-            .unwrap_or(Duration::from_secs(0));
-        if elapsed < Duration::from_millis(500) {
-            return Ok(());
-        }
-    }
 
-    instance.stop_in_progress = true;
-    instance.stop_started_at = Some(Instant::now());
-    instance.task_ids.clear();
-
-    // 将剩余 pending 任务标记为 failed，更新整体状态
-    {
-        let state = &mut instance.task_run_state;
-        for status in state.statuses.values_mut() {
-            if status == "pending" || status == "running" {
-                *status = "failed".to_string();
+        if instance.stop_in_progress {
+            let elapsed = instance
+                .stop_started_at
+                .map(|t| t.elapsed())
+                .unwrap_or(Duration::from_secs(0));
+            if elapsed < Duration::from_millis(500) {
+                return Ok(());
             }
         }
-        state.overall_status = Some("Failed".to_string());
+
+        // Schedule cleanup even when all queued jobs are cancelled before they
+        // start, since that path need not emit a Tasker.Task terminal callback.
+        if running {
+            tasker.unwrap().post_stop().map_err(|e| e.to_string())?;
+        }
+        instance.begin_stop()
+    };
+
+    // Telemetry and Agent cleanup run after the submission permit is released.
+    if let Some((tasker, completion)) = completion {
+        super::utils::schedule_run_completion(state, app, instance_id, tasker, completion);
     }
-
-    // 遥测：用户取消，以 cancelled 结束当前运行的 Transaction（幂等，仅首次生效）
-    super::telemetry::on_run_cancelled(instance_id);
-
-    tasker.post_stop().map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -1504,7 +2169,7 @@ pub fn maa_stop_task(
     state: State<Arc<MaaState>>,
     instance_id: String,
 ) -> Result<(), String> {
-    let result = stop_task_impl(&state, &instance_id);
+    let result = stop_task_impl(&app, &state, &instance_id);
     if result.is_ok() {
         super::utils::emit_state_changed(&app, &instance_id, "task-stopped");
     }
@@ -1545,7 +2210,7 @@ pub fn maa_is_running(state: State<Arc<MaaState>>, instance_id: String) -> Resul
     let instances = state.instances.lock().map_err(|e| e.to_string())?;
     let instance = instances.get(&instance_id).ok_or("Instance not found")?;
 
-    Ok(instance.tasker.as_ref().is_some_and(|t| t.running()))
+    Ok(instance.is_running())
 }
 
 // ============================================================================
@@ -1647,8 +2312,7 @@ pub async fn maa_screenshot_subscribe(
         subscriber_id,
         interval_ms,
         handle,
-    );
-    Ok(())
+    )
 }
 
 /// 取消实例的实时截图订阅

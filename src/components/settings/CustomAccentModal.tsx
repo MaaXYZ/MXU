@@ -1,8 +1,9 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useId, useRef, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Palette, X, AlertCircle } from 'lucide-react';
 
 import type { CustomAccent } from '@/themes';
+import { ModalPortal, useModalFocusTrap } from '@/components/ui/Modal';
 import { ColorPickerPopover } from '../ColorPickerPopover';
 import { HexColorTextInput } from '../HexColorTextInput';
 
@@ -22,6 +23,7 @@ export function CustomAccentModal({
   const { t, i18n } = useTranslation();
   const modalRef = useRef<HTMLDivElement>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
+  const nameInputId = useId();
 
   const [accentName, setAccentName] = useState('');
   const [isAutoAccentName, setIsAutoAccentName] = useState(false);
@@ -89,46 +91,21 @@ export function CustomAccentModal({
       setAccentLightDarkColor('#413647');
     }
     setNameError(null);
-
-    setTimeout(() => nameInputRef.current?.focus(), 0);
   }, [isOpen, editingAccent, buildAutoAccentName, i18n.language]);
 
-  // Esc 关闭 + 基础 focus trap
-  useEffect(() => {
-    if (!isOpen) return;
-
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose();
-        return;
-      }
-      if (e.key !== 'Tab') return;
-      const panel = modalRef.current;
-      if (!panel) return;
-      const focusables = panel.querySelectorAll<HTMLElement>(
-        'button,[href],input,select,textarea,[tabindex]:not([tabindex="-1"])',
+  useModalFocusTrap({
+    active: isOpen,
+    containerRef: modalRef,
+    initialFocusRef: nameInputRef,
+    onEscape: () => {
+      // 取色器自己处理 Escape，先收起取色器，保留正在编辑的内容。
+      const picker = modalRef.current?.querySelector<HTMLButtonElement>(
+        'button[aria-expanded="true"]',
       );
-      if (focusables.length === 0) return;
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-      const active = document.activeElement as HTMLElement | null;
-
-      if (e.shiftKey) {
-        if (!active || active === first || !panel.contains(active)) {
-          e.preventDefault();
-          last.focus();
-        }
-      } else {
-        if (!active || active === last || !panel.contains(active)) {
-          e.preventDefault();
-          first.focus();
-        }
-      }
-    };
-    document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, onClose]);
+      if (picker) picker.focus();
+      else onClose();
+    },
+  });
 
   const handleSave = useCallback(() => {
     const trimmedName = accentName.trim();
@@ -173,11 +150,13 @@ export function CustomAccentModal({
 
   if (!isOpen) return null;
 
-  return (
+  const dialog = (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (event.target !== event.currentTarget) return;
+        event.preventDefault();
+        onClose();
       }}
     >
       <div
@@ -186,7 +165,6 @@ export function CustomAccentModal({
         aria-modal="true"
         aria-label={editingAccent ? t('settings.editCustomAccent') : t('settings.addCustomAccent')}
         className="mxu-overlay-surface w-full max-w-lg max-h-[85vh] bg-bg-secondary rounded-xl border border-border shadow-2xl overflow-hidden flex flex-col"
-        onMouseDown={(event) => event.stopPropagation()}
       >
         {/* 标题栏 */}
         <div className="px-6 py-4 border-b border-border flex items-center justify-between">
@@ -198,6 +176,7 @@ export function CustomAccentModal({
           </div>
           <button
             onClick={onClose}
+            aria-label={t('common.close')}
             className="p-1.5 rounded-lg hover:bg-bg-hover text-text-muted transition-colors"
           >
             <X className="w-4 h-4" />
@@ -208,10 +187,11 @@ export function CustomAccentModal({
         <div className="flex-1 overflow-auto px-6 py-5 space-y-6">
           {/* 名称输入 */}
           <div className="space-y-2">
-            <label className="block text-sm font-medium text-text-primary">
+            <label htmlFor={nameInputId} className="block text-sm font-medium text-text-primary">
               {t('settings.accentName')}
             </label>
             <input
+              id={nameInputId}
               ref={nameInputRef}
               type="text"
               value={accentName}
@@ -375,7 +355,7 @@ export function CustomAccentModal({
           </button>
           <button
             onClick={handleSave}
-            className="px-4 py-2 rounded-lg text-sm font-medium bg-accent text-white hover:bg-accent-hover transition-colors shadow-sm"
+            className="px-4 py-2 rounded-lg text-sm font-medium accent-action transition-colors shadow-sm"
           >
             {t('common.save')}
           </button>
@@ -383,4 +363,6 @@ export function CustomAccentModal({
       </div>
     </div>
   );
+
+  return <ModalPortal>{dialog}</ModalPortal>;
 }

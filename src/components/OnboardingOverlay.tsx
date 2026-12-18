@@ -75,8 +75,8 @@ export function OnboardingOverlay() {
     // 优先高亮可展开任务卡片上的展开区域；没有可展开任务时退回整个任务列表区域
     const taskOptionsTarget = document.querySelector('[data-onboarding-task-expand]')
       ? '[data-onboarding-task-expand]'
-      : document.getElementById('task-list')
-        ? '#task-list'
+      : document.querySelector('[data-skin-slot="task-list"]')
+        ? '[data-skin-slot="task-list"]'
         : null;
     const taskOptionsStep: DriveStep | null = taskOptionsTarget
       ? {

@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef, useEffect, Suspense, lazy } from 'react';
+import { useState, useCallback, useRef, useEffect, Suspense, lazy, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { resolveThemeMode } from '@/themes';
 import {
@@ -13,6 +13,7 @@ import {
   Edit3,
   XCircle,
   GripVertical,
+  AppWindow,
   ChevronLeft,
   ChevronRight,
   ChevronsLeft,
@@ -45,7 +46,13 @@ const LazyRecentlyClosedPanel = lazy(async () => {
   return { default: module.RecentlyClosedPanel };
 });
 
-export function TabBar() {
+export function TabBar({
+  orientation = 'horizontal',
+  leading,
+}: {
+  orientation?: 'horizontal' | 'vertical';
+  leading?: ReactNode;
+}) {
   const { t } = useTranslation();
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
@@ -64,18 +71,17 @@ export function TabBar() {
     instances,
     activeInstanceId,
     createInstance,
-    setActiveInstance,
+    openInstance,
     renameInstance,
     reorderInstances,
     duplicateInstance,
     theme,
     setTheme,
+    currentPage,
     setCurrentPage,
     projectInterface,
     resolveI18nText,
     language,
-    dashboardView,
-    toggleDashboardView,
     updateInfo,
     recentlyClosed,
     downloadStatus,
@@ -94,6 +100,20 @@ export function TabBar() {
 
   const { state: menuState, showAt: showMenuAt, hide: hideMenu } = useContextMenu();
 
+  // 标签栏切换方向、改变尺寸或新标签入场缩放结束时，确保当前实例可见。
+  const currentTabId = currentPage === 'main' ? activeInstanceId : null;
+  const currentTabEntering = currentTabId && animatingTabIds.includes(currentTabId);
+  useEffect(() => {
+    if (!currentTabId) return;
+    const tab = tabRefs.current.get(currentTabId);
+    if (!tab?.parentElement) return;
+    const observer = new ResizeObserver(() => {
+      tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    });
+    observer.observe(tab.parentElement);
+    return () => observer.disconnect();
+  }, [currentTabId, currentTabEntering, orientation]);
+
   // 当最近关闭列表为空时，自动关闭面板
   useEffect(() => {
     if (recentlyClosed.length === 0) {
@@ -101,9 +121,9 @@ export function TabBar() {
     }
   }, [recentlyClosed.length]);
 
-  const handleNewTab = () => {
-    createInstance(t('instance.defaultName'));
-  };
+  const handleNewTab = useCallback(() => {
+    openInstance(createInstance(t('instance.defaultName')));
+  }, [createInstance, openInstance, t]);
 
   const requestCloseTabs = (ids: string[], name?: string) => {
     if (confirmBeforeDelete) {
@@ -172,6 +192,19 @@ export function TabBar() {
     setTheme(currentMode === 'light' ? 'dark' : 'light');
   };
 
+  const pageButtonProps = (page: 'dashboard' | 'settings') => {
+    const active = currentPage === page;
+    return {
+      type: 'button' as const,
+      'aria-pressed': active,
+      onClick: () => setCurrentPage(active ? 'main' : page),
+      className: clsx(
+        'p-2 rounded-md transition-colors',
+        active ? 'bg-accent/10 text-accent' : 'hover:bg-bg-hover text-text-secondary',
+      ),
+    };
+  };
+
   const langKey = getInterfaceLangKey(language);
 
   // 右键菜单处理
@@ -194,13 +227,13 @@ export function TabBar() {
           id: 'new',
           label: t('contextMenu.newTab'),
           icon: Plus,
-          onClick: () => createInstance(t('instance.defaultName')),
+          onClick: handleNewTab,
         },
         {
           id: 'duplicate',
           label: t('contextMenu.duplicateTab'),
           icon: Copy,
-          onClick: () => duplicateInstance(instanceId),
+          onClick: () => openInstance(duplicateInstance(instanceId)),
         },
         {
           id: 'export',
@@ -314,7 +347,8 @@ export function TabBar() {
     [
       instances,
       t,
-      createInstance,
+      handleNewTab,
+      openInstance,
       duplicateInstance,
       reorderInstances,
       showMenuAt,
@@ -341,7 +375,11 @@ export function TabBar() {
       let newDragOverIndex: number | null = null;
       tabRefs.current.forEach((el, id) => {
         const rect = el.getBoundingClientRect();
-        if (e.clientX >= rect.left && e.clientX <= rect.right) {
+        if (
+          orientation === 'vertical'
+            ? e.clientY >= rect.top && e.clientY <= rect.bottom
+            : e.clientX >= rect.left && e.clientX <= rect.right
+        ) {
           const idx = instances.findIndex((inst) => inst.id === id);
           if (idx !== -1 && idx !== dragState.draggedIndex) {
             newDragOverIndex = idx;
@@ -353,7 +391,7 @@ export function TabBar() {
         setDragState((prev) => ({ ...prev, dragOverIndex: newDragOverIndex }));
       }
     },
-    [dragState.isDragging, dragState.draggedIndex, dragState.dragOverIndex, instances],
+    [dragState.isDragging, dragState.draggedIndex, dragState.dragOverIndex, instances, orientation],
   );
 
   const handleMouseUp = useCallback(() => {
@@ -377,23 +415,59 @@ export function TabBar() {
     }
   }, [dragState.isDragging, handleMouseMove, handleMouseUp]);
 
+  const rail = orientation === 'vertical';
+  const canReorder = instances.length > 1;
+  const projectName =
+    resolveI18nText(projectInterface?.label, langKey) || projectInterface?.name || 'MXU';
+  const projectLabel = (
+    <div
+      data-skin-slot="tabs-project"
+      className="hidden md:block truncate px-4 text-sm font-medium text-text-secondary"
+      title={projectName}
+    >
+      {projectName}
+    </div>
+  );
+
   return (
-    <div className="flex items-center h-10 bg-bg-secondary border-b border-border select-none">
+    <div
+      data-skin-slot="tabs"
+      data-orientation={orientation}
+      className="flex items-center h-10 bg-bg-secondary border-b border-border select-none"
+    >
+      {rail && (
+        <div className="instance-rail-heading">
+          {projectLabel}
+          <h2>{t('workspace.instances')}</h2>
+        </div>
+      )}
+      {leading}
       {/* 标签页区域 */}
-      <div id="tab-bar-area" className="flex-1 flex items-center h-full overflow-x-auto">
+      <div
+        id="tab-bar-area"
+        data-skin-slot="tabs-list"
+        className="flex-1 flex items-center h-full overflow-x-auto"
+      >
         {instances.map((instance, index) => {
+          const isCurrent = instance.id === currentTabId;
           const isAnimatingIn = animatingTabIds.includes(instance.id);
           const isClosing = closingTabIds.includes(instance.id);
 
           return (
             <div
               key={instance.id}
+              data-skin-slot="tab"
+              data-active={isCurrent}
+              data-drag-target={dragState.isDragging && dragState.dragOverIndex === index}
               ref={(el) => {
                 if (el) tabRefs.current.set(instance.id, el);
                 else tabRefs.current.delete(instance.id);
               }}
-              onMouseDown={(e) => handleMouseDown(e, index)}
-              onClick={() => !isClosing && setActiveInstance(instance.id)}
+              onMouseDown={(e) => canReorder && handleMouseDown(e, index)}
+              onClick={() => {
+                if (isClosing) return;
+                openInstance(instance.id);
+              }}
               onDoubleClick={(e) => handleDoubleClick(e, instance.id, instance.name)}
               onContextMenu={(e) => handleTabContextMenu(e, instance.id, instance.name)}
               onAnimationEnd={() => {
@@ -403,7 +477,7 @@ export function TabBar() {
               }}
               className={clsx(
                 'group flex items-center gap-1 h-full px-2 cursor-pointer border-r border-border min-w-[120px] max-w-[200px]',
-                instance.id === activeInstanceId
+                isCurrent
                   ? 'bg-bg-primary text-accent border-b-2 border-b-accent'
                   : 'bg-bg-tertiary text-text-secondary hover:bg-bg-hover border-b-2 border-b-transparent',
                 dragState.isDragging &&
@@ -414,21 +488,37 @@ export function TabBar() {
                   'border-l-2 border-l-accent',
                 isAnimatingIn && 'tab-fade-in',
                 isClosing && 'tab-fade-out',
-                !isAnimatingIn && !isClosing && 'transition-all',
+                !isAnimatingIn && !isClosing && 'transition-colors',
               )}
             >
               {/* 拖拽手柄 - 单标签时禁用 */}
               {editingId !== instance.id && (
                 <div
                   className={clsx(
-                    'drag-handle p-0.5 transition-opacity',
-                    instances.length > 1
-                      ? 'cursor-grab opacity-0 group-hover:opacity-60 hover:!opacity-100'
-                      : 'cursor-not-allowed opacity-30',
+                    'drag-handle relative p-0.5 transition-opacity',
+                    canReorder && 'cursor-grab',
+                    !rail &&
+                      (canReorder
+                        ? 'opacity-0 group-hover:opacity-60 hover:!opacity-100'
+                        : 'opacity-30'),
                   )}
                   title={instances.length > 1 ? t('titleBar.dragToReorder') : undefined}
                 >
-                  <GripVertical className="w-3 h-3" />
+                  {rail && (
+                    <AppWindow
+                      aria-hidden="true"
+                      className={clsx('size-4', canReorder && 'group-hover:opacity-0')}
+                    />
+                  )}
+                  {(!rail || canReorder) && (
+                    <GripVertical
+                      className={
+                        rail
+                          ? 'absolute inset-0 m-auto size-4 opacity-0 group-hover:opacity-100'
+                          : 'size-3'
+                      }
+                    />
+                  )}
                 </div>
               )}
 
@@ -476,9 +566,14 @@ export function TabBar() {
                   {instance.isRunning && (
                     <span className="w-2 h-2 rounded-full bg-accent task-running-indicator flex-shrink-0" />
                   )}
-                  <span className="flex-1 truncate text-sm" title={t('titleBar.renameInstance')}>
+                  <button
+                    type="button"
+                    className="min-w-0 flex-1 truncate text-left text-sm"
+                    aria-current={isCurrent ? 'page' : undefined}
+                    title={instance.name}
+                  >
                     {instance.name}
-                  </span>
+                  </button>
                   {!isClosing && (
                     <button
                       onClick={(e) => handleCloseTab(e, instance.id)}
@@ -486,7 +581,7 @@ export function TabBar() {
                       className={clsx(
                         'p-0.5 rounded transition-all',
                         instances.length > 1
-                          ? 'opacity-0 group-hover:opacity-100 text-text-muted hover:bg-error/10 hover:text-error'
+                          ? 'row-action group-focus-within:opacity-100 text-text-muted hover:bg-error/10 hover:text-error'
                           : 'opacity-30 cursor-not-allowed',
                       )}
                       title={instances.length > 1 ? t('titleBar.closeTab') : undefined}
@@ -502,21 +597,20 @@ export function TabBar() {
 
         {/* 新建标签按钮 */}
         <button
+          data-skin-slot="tabs-new"
           onClick={handleNewTab}
-          className="flex items-center justify-center w-8 h-full hover:bg-bg-hover transition-colors"
+          className="flex shrink-0 items-center justify-center w-8 h-full hover:bg-bg-hover transition-colors"
           title={t('titleBar.newTab')}
         >
           <Plus className="w-4 h-4 text-text-secondary" />
+          {rail && <span>{t('titleBar.newTab')}</span>}
         </button>
       </div>
 
-      {/* 项目名称（根据协议，label 是 UI 显示名称，title 是窗口标题；移动端隐藏节省空间） */}
-      <div className="hidden md:block px-4 text-sm font-medium text-text-secondary">
-        {resolveI18nText(projectInterface?.label, langKey) || projectInterface?.name || 'MXU'}
-      </div>
+      {!rail && projectLabel}
 
       {/* 工具按钮 */}
-      <div className="flex items-center gap-1 px-2">
+      <div data-skin-slot="tabs-tools" className="flex items-center gap-1 px-2">
         {/* 更新通知图标 - 有更新、正在下载或有错误时显示 */}
         {(updateInfo?.hasUpdate || updateInfo?.errorCode || downloadStatus === 'downloading') && (
           <button
@@ -542,6 +636,11 @@ export function TabBar() {
                 !showUpdatePanel && 'animate-bell-shake',
               )}
             />
+            {rail && (
+              <span>
+                {t(updateInfo?.errorCode ? 'mirrorChyan.checkFailed' : 'mirrorChyan.newVersion')}
+              </span>
+            )}
             {!showUpdatePanel && (
               <span
                 className={clsx(
@@ -567,17 +666,12 @@ export function TabBar() {
             title={t('recentlyClosed.title')}
           >
             <History className="w-4 h-4" />
+            {rail && <span>{t('recentlyClosed.title')}</span>}
           </button>
         )}
-        <button
-          onClick={toggleDashboardView}
-          className={clsx(
-            'p-2 rounded-md transition-colors',
-            dashboardView ? 'bg-accent/10 text-accent' : 'hover:bg-bg-hover text-text-secondary',
-          )}
-          title={t('dashboard.toggle')}
-        >
+        <button {...pageButtonProps('dashboard')} title={t('dashboard.toggle')}>
           <LayoutGrid className="w-4 h-4" />
+          {rail && <span>{t('dashboard.title')}</span>}
         </button>
         <button
           onClick={toggleTheme}
@@ -591,13 +685,17 @@ export function TabBar() {
           ) : (
             <Sun className="w-4 h-4 text-text-secondary" />
           )}
+          {rail && (
+            <span>
+              {t(
+                resolveThemeMode(theme) === 'light' ? 'settings.themeDark' : 'settings.themeLight',
+              )}
+            </span>
+          )}
         </button>
-        <button
-          onClick={() => setCurrentPage('settings')}
-          className="p-2 rounded-md hover:bg-bg-hover transition-colors"
-          title={t('titleBar.settings')}
-        >
-          <Settings className="w-4 h-4 text-text-secondary" />
+        <button {...pageButtonProps('settings')} title={t('titleBar.settings')}>
+          <Settings className="w-4 h-4" />
+          {rail && <span>{t('titleBar.settings')}</span>}
         </button>
       </div>
 

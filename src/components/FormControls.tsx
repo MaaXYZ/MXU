@@ -38,8 +38,8 @@ export function SwitchButton({ value, onChange, disabled, tabIndex }: SwitchButt
     >
       <span
         className={clsx(
-          'absolute top-1 left-1 w-4 h-4 rounded-full bg-white shadow-sm transition-transform duration-200',
-          value ? 'translate-x-5' : 'translate-x-0',
+          'absolute top-1 left-1 w-4 h-4 rounded-full shadow-sm transition-transform duration-200',
+          value ? 'translate-x-5 bg-icon-on-accent' : 'translate-x-0 bg-white',
         )}
       />
     </button>
@@ -392,9 +392,12 @@ interface FileInputProps {
   onChange: (value: string) => void;
   placeholder?: string;
   disabled?: boolean;
+  directory?: boolean;
+  hasError?: boolean;
   filters?: { name: string; extensions: string[] }[];
   browseTitle?: string;
   className?: string;
+  password?: boolean;
 }
 
 const defaultFileFilters = [
@@ -407,9 +410,12 @@ export function FileInput({
   onChange,
   placeholder,
   disabled,
+  directory = false,
+  hasError,
   filters = defaultFileFilters,
   browseTitle,
   className,
+  password = false,
 }: FileInputProps) {
   const { t } = useTranslation();
 
@@ -419,7 +425,8 @@ export function FileInput({
     try {
       const selected = await open({
         multiple: false,
-        filters,
+        directory,
+        ...(directory ? {} : { filters }),
       });
 
       if (selected && typeof selected === 'string') {
@@ -435,8 +442,10 @@ export function FileInput({
       <TextInput
         value={value}
         onChange={onChange}
+        type={password ? 'password' : 'text'}
         placeholder={placeholder}
         disabled={disabled}
+        hasError={hasError}
         className="min-w-0 flex-1"
       />
       {isTauri() && (
@@ -450,6 +459,7 @@ export function FileInput({
             disabled && 'opacity-60 cursor-not-allowed',
           )}
           title={browseTitle || t('action.browse')}
+          aria-label={browseTitle || t('action.browse')}
         >
           <FolderOpen className="w-4 h-4" />
         </button>

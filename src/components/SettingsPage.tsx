@@ -1,7 +1,9 @@
+import { preferredScrollBehavior } from '@/utils/scroll';
+import { PiDescription } from './PiContent';
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import {
-  ArrowLeft,
   Paintbrush,
   Keyboard,
   Settings2,
@@ -15,7 +17,7 @@ import {
   Globe,
 } from 'lucide-react';
 import clsx from 'clsx';
-import { useIsMobile } from '@/hooks/useIsMobile';
+import { ModalPortal } from './ui/Modal';
 
 import { useAppStore } from '@/stores/appStore';
 import { getInterfaceLangKey } from '@/i18n';
@@ -34,10 +36,6 @@ import {
   CustomAccentModal,
   WebServerSection,
 } from './settings';
-
-interface SettingsPageProps {
-  onClose?: () => void;
-}
 
 const SECTION_SCROLL_OFFSET = 16;
 
@@ -120,7 +118,7 @@ function TaskSettingsSection({
             </div>
             {section.resolvedDescription && (
               <div className="text-xs text-text-secondary line-clamp-2">
-                {section.resolvedDescription}
+                <PiDescription source={section.description} />
               </div>
             )}
           </div>
@@ -147,10 +145,9 @@ function TaskSettingsSection({
   );
 }
 
-export function SettingsPage({ onClose }: SettingsPageProps) {
+export function SettingsPage({ mobileNavSlot }: { mobileNavSlot?: HTMLElement | null }) {
   const { t } = useTranslation();
   const {
-    setCurrentPage,
     projectInterface,
     customAccents,
     addCustomAccent,
@@ -259,7 +256,7 @@ export function SettingsPage({ onClose }: SettingsPageProps) {
       ...section,
       resolvedLabel: resolveSettingsText(section.label, section.name, langMap),
       resolvedDescription: resolveSettingsText(section.description, undefined, langMap),
-      resolvedIcon: section.icon,
+      resolvedIcon: resolveSettingsText(section.icon, undefined, langMap),
     }));
   }, [projectInterface?.setting, interfaceTranslations, langKey]);
 
@@ -285,12 +282,29 @@ export function SettingsPage({ onClose }: SettingsPageProps) {
   // 当前高亮的 section
   const [activeSection, setActiveSection] = useState('appearance');
   const scrollContainerRef = useRef<HTMLDivElement>(null);
-  const isMobile = useIsMobile();
+  const isMobile = !!mobileNavSlot;
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
+  const navRef = useRef<HTMLElement>(null);
+
+  const closeDrawer = useCallback(() => {
+    setDrawerOpen(false);
+    menuButtonRef.current?.focus({ preventScroll: true });
+  }, []);
 
   useEffect(() => {
-    if (!isMobile) setDrawerOpen(false);
-  }, [isMobile]);
+    if (!drawerOpen) return;
+    if (!isMobile) {
+      setDrawerOpen(false);
+      return;
+    }
+    navRef.current?.querySelector<HTMLButtonElement>('[aria-current]')?.focus();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') closeDrawer();
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [isMobile, drawerOpen, closeDrawer]);
 
   // 为最后一个分区保留足够的滚动空间，并随容器尺寸变化更新。
   useEffect(() => {
@@ -308,20 +322,23 @@ export function SettingsPage({ onClose }: SettingsPageProps) {
   }, []);
 
   // 滚动到指定 section
-  const scrollToSection = useCallback((sectionId: string) => {
-    const element = document.getElementById(`section-${sectionId}`);
-    if (element && scrollContainerRef.current) {
-      const container = scrollContainerRef.current;
-      // 尺寸变化后的观察器回调可能尚未执行，定位前同步补足滚动空间。
-      container.style.setProperty('--settings-scroll-height', `${container.clientHeight}px`);
-      const elementTop = element.offsetTop - container.offsetTop;
-      container.scrollTo({
-        top: elementTop - SECTION_SCROLL_OFFSET,
-        behavior: 'smooth',
-      });
-    }
-    setDrawerOpen(false);
-  }, []);
+  const scrollToSection = useCallback(
+    (sectionId: string) => {
+      const element = document.getElementById(`section-${sectionId}`);
+      if (element && scrollContainerRef.current) {
+        const container = scrollContainerRef.current;
+        // 尺寸变化后的观察器回调可能尚未执行，定位前同步补足滚动空间。
+        container.style.setProperty('--settings-scroll-height', `${container.clientHeight}px`);
+        const elementTop = element.offsetTop - container.offsetTop;
+        container.scrollTo({
+          top: elementTop - SECTION_SCROLL_OFFSET,
+          behavior: preferredScrollBehavior(),
+        });
+      }
+      if (drawerOpen) closeDrawer();
+    },
+    [drawerOpen, closeDrawer],
+  );
 
   // 由外部（如更新气泡里的加速下载入口）指定的目标分区，进入设置页后自动滚过去
   useEffect(() => {
@@ -370,114 +387,78 @@ export function SettingsPage({ onClose }: SettingsPageProps) {
   }, [tocItems]);
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col bg-bg-primary">
-      {/* 顶部导航 */}
-      <div className="flex items-center gap-3 px-4 py-3 bg-bg-secondary border-b border-border">
-        {/* 移动端：汉堡菜单按钮 */}
-        {isMobile && (
+    <div data-skin-slot="settings" className="h-full flex flex-col bg-bg-primary">
+      <h1 className="sr-only">{t('settings.title')}</h1>
+      {mobileNavSlot &&
+        createPortal(
           <button
-            onClick={() => setDrawerOpen(true)}
-            className="p-2 rounded-lg hover:bg-bg-hover transition-colors"
-            title={t('settings.openNav')}
-            aria-label={t('settings.openNav')}
+            ref={menuButtonRef}
+            type="button"
+            className={clsx(
+              'shrink-0 p-2 rounded-md transition-colors',
+              drawerOpen ? 'bg-accent/10 text-accent' : 'hover:bg-bg-hover text-text-secondary',
+            )}
+            aria-expanded={drawerOpen}
+            aria-controls="settings-nav"
+            aria-label={t(drawerOpen ? 'settings.closeNav' : 'settings.openNav')}
+            onClick={() => setDrawerOpen(!drawerOpen)}
           >
-            <Menu className="w-5 h-5 text-text-secondary" />
-          </button>
+            {drawerOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
+          </button>,
+          mobileNavSlot,
         )}
-        <button
-          onClick={onClose ?? (() => setCurrentPage('main'))}
-          className="p-2 rounded-lg hover:bg-bg-hover transition-colors"
-        >
-          <ArrowLeft className="w-5 h-5 text-text-secondary" />
-        </button>
-        <h1 className="text-lg font-semibold text-text-primary">{t('settings.title')}</h1>
-      </div>
-
       {/* 主体区域：左侧目录 + 右侧内容 */}
       <div className="flex-1 flex overflow-hidden relative">
-        {/* 桌面端：左侧固定目录索引 */}
-        {!isMobile && (
-          <nav className="w-40 flex-shrink-0 bg-bg-secondary border-r border-border p-4 space-y-1">
-            {tocItems.map((item) => {
-              const Icon = item.icon;
-              const isActive = activeSection === item.id;
-              return (
-                <button
-                  key={item.id}
-                  onClick={() => scrollToSection(item.id)}
-                  className={clsx(
-                    'w-full flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium transition-colors text-left',
-                    isActive
-                      ? 'bg-accent text-white'
-                      : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary',
-                  )}
-                >
-                  <Icon className="w-4 h-4 flex-shrink-0" />
-                  <span className="truncate">{t(item.labelKey)}</span>
-                </button>
-              );
-            })}
-          </nav>
-        )}
-
-        {/* 移动端：抽屉式导航 */}
         {isMobile && (
-          <>
-            {/* 半透明遮罩 */}
-            <div
-              className={clsx(
-                'absolute inset-0 z-40 bg-black/40 transition-opacity duration-200',
-                drawerOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none',
-              )}
-              onClick={() => setDrawerOpen(false)}
-            />
-            {/* 滑入面板 */}
-            <nav
-              className={clsx(
-                'mxu-overlay-surface absolute left-0 top-0 bottom-0 z-50 w-48 bg-bg-secondary border-r border-border p-4 space-y-1',
-                'transform transition-transform duration-200 ease-out',
-                drawerOpen ? 'translate-x-0' : '-translate-x-full',
-              )}
-            >
-              <div className="flex items-center justify-between mb-3">
-                <span className="text-sm font-semibold text-text-primary">
-                  {t('settings.title')}
-                </span>
-                <button
-                  onClick={() => setDrawerOpen(false)}
-                  className="p-1 rounded-md hover:bg-bg-hover transition-colors"
-                  title={t('settings.closeNav')}
-                  aria-label={t('settings.closeNav')}
-                >
-                  <X className="w-4 h-4 text-text-secondary" />
-                </button>
-              </div>
-              {tocItems.map((item) => {
-                const Icon = item.icon;
-                const isActive = activeSection === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    onClick={() => scrollToSection(item.id)}
-                    className={clsx(
-                      'w-full flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium transition-colors text-left',
-                      isActive
-                        ? 'bg-accent text-white'
-                        : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary',
-                    )}
-                  >
-                    <Icon className="w-4 h-4 flex-shrink-0" />
-                    <span className="truncate">{t(item.labelKey)}</span>
-                  </button>
-                );
-              })}
-            </nav>
-          </>
+          <div
+            className={clsx(
+              'absolute inset-0 z-40 bg-black/40 transition-opacity duration-200',
+              drawerOpen ? 'opacity-100' : 'opacity-0 pointer-events-none',
+            )}
+            onClick={closeDrawer}
+          />
         )}
+        <nav
+          ref={navRef}
+          id="settings-nav"
+          aria-label={t('settings.title')}
+          inert={isMobile && !drawerOpen}
+          className={clsx(
+            'w-48 lg:w-56 overflow-y-auto flex-shrink-0 border-r border-border p-3 space-y-1',
+            isMobile &&
+              'mxu-overlay-surface absolute inset-y-0 left-0 z-50 bg-bg-secondary transition-transform duration-200 ease-out',
+            isMobile && !drawerOpen && '-translate-x-full',
+          )}
+        >
+          {tocItems.map((item) => {
+            const Icon = item.icon;
+            const isActive = activeSection === item.id;
+            return (
+              <button
+                key={item.id}
+                aria-current={isActive ? 'location' : undefined}
+                onClick={() => scrollToSection(item.id)}
+                className={clsx(
+                  'w-full flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium transition-colors text-left',
+                  isActive
+                    ? 'bg-accent-light text-text-primary font-semibold'
+                    : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary',
+                )}
+              >
+                <Icon className="w-4 h-4 flex-shrink-0" />
+                <span className="truncate">{t(item.labelKey)}</span>
+              </button>
+            );
+          })}
+        </nav>
 
         {/* 右侧设置内容 */}
-        <div className="flex-1 overflow-y-auto" ref={scrollContainerRef}>
-          <div className="max-w-2xl mx-auto p-6 space-y-8">
+        <div
+          className="min-w-0 flex-1 overflow-y-auto"
+          ref={scrollContainerRef}
+          inert={isMobile && drawerOpen}
+        >
+          <div className="settings-sections max-w-3xl mx-auto px-3 sm:px-6 py-6 space-y-8">
             {/* 外观设置 */}
             <AppearanceSection
               onOpenCreateAccentModal={openCreateAccentModal}
@@ -559,20 +540,22 @@ export function SettingsPage({ onClose }: SettingsPageProps) {
 
       {/* Undo 删除提示 */}
       {undoDeletedAccent && (
-        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50">
-          <div className="mxu-overlay-surface flex items-center gap-3 px-4 py-3 rounded-xl border border-border bg-bg-secondary shadow-2xl">
-            <span className="text-sm text-text-secondary">
-              {t('settings.customAccentDeleted', { name: undoDeletedAccent.name })}
-            </span>
-            <button
-              type="button"
-              onClick={handleUndoDeleteAccent}
-              className="px-3 py-1.5 rounded-lg text-sm font-medium bg-bg-tertiary hover:bg-bg-hover text-text-secondary transition-colors"
-            >
-              {t('common.undo')}
-            </button>
+        <ModalPortal>
+          <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50">
+            <div className="mxu-overlay-surface flex items-center gap-3 px-4 py-3 rounded-xl border border-border bg-bg-secondary shadow-2xl">
+              <span className="text-sm text-text-secondary">
+                {t('settings.customAccentDeleted', { name: undoDeletedAccent.name })}
+              </span>
+              <button
+                type="button"
+                onClick={handleUndoDeleteAccent}
+                className="px-3 py-1.5 rounded-lg text-sm font-medium bg-bg-tertiary hover:bg-bg-hover text-text-secondary transition-colors"
+              >
+                {t('common.undo')}
+              </button>
+            </div>
           </div>
-        </div>
+        </ModalPortal>
       )}
     </div>
   );

@@ -1,4 +1,4 @@
-import { useState, useMemo, useCallback } from 'react';
+import { useId, useState, useMemo, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronRight, X, GripVertical } from 'lucide-react';
 import { useSortable } from '@dnd-kit/sortable';
@@ -6,10 +6,15 @@ import { CSS } from '@dnd-kit/utilities';
 import { useAppStore } from '@/stores/appStore';
 import { ContextMenu, useContextMenu } from './ContextMenu';
 import { ConfirmDialog } from './ConfirmDialog';
-import { buildListItemMenuItems, InlineNameEditor } from './listItemShared';
+import {
+  buildListItemMenuItems,
+  ChildSessionProgramHint,
+  InlineNameEditor,
+} from './listItemShared';
 import type { ActionConfig } from '@/types/interface';
 import clsx from 'clsx';
 import { FileField, TextField, SwitchField } from './FormControls';
+import { TriStateCheckbox } from './ui/TriStateCheckbox';
 
 interface ActionItemProps {
   instanceId: string;
@@ -55,6 +60,7 @@ export function ActionItem({
   index,
   total,
 }: ActionItemProps) {
+  const detailId = useId();
   const { t } = useTranslation();
   const {
     updatePreAction,
@@ -109,8 +115,8 @@ export function ActionItem({
     updatePreAction(instanceId, action.id, updates);
   };
 
-  const handleToggleEnabled = (e: React.MouseEvent) => {
-    e.stopPropagation();
+  const handleToggleEnabled = (e?: React.MouseEvent) => {
+    e?.stopPropagation();
     if (disabled) return;
     updateAction({ enabled: !currentAction.enabled });
   };
@@ -215,21 +221,12 @@ export function ActionItem({
         </div>
 
         {/* 启用复选框 */}
-        <label
-          className={clsx(
-            'flex items-center',
-            disabled ? 'cursor-not-allowed opacity-50' : 'cursor-pointer',
-          )}
+        <TriStateCheckbox
+          title={displayName}
+          state={currentAction.enabled ? 'on' : 'off'}
+          disabled={disabled}
           onClick={handleToggleEnabled}
-        >
-          <input
-            type="checkbox"
-            checked={currentAction.enabled}
-            onChange={() => {}}
-            disabled={disabled}
-            className="w-4 h-4 rounded border-border-strong accent-accent disabled:cursor-not-allowed"
-          />
-        </label>
+        />
 
         {/* 名称 + 展开区域 */}
         <div className="flex-1 flex items-center min-w-0">
@@ -288,14 +285,23 @@ export function ActionItem({
                     ) : null}
                   </div>
                 )}
-                <div className="flex shrink-0 items-center justify-end pl-2 ml-auto">
+                <button
+                  type="button"
+                  aria-controls={detailId}
+                  aria-expanded={expanded}
+                  aria-label={[
+                    action.customName || t('action.preAction'),
+                    t(expanded ? 'taskItem.collapse' : 'taskItem.expand'),
+                  ].join(' ')}
+                  className="flex shrink-0 items-center justify-end min-h-7 pl-2 ml-auto"
+                >
                   <ChevronRight
                     className={clsx(
                       'w-4 h-4 text-text-secondary transition-transform duration-150 ease-out',
                       expanded && 'rotate-90',
                     )}
                   />
-                </div>
+                </button>
               </div>
             </>
           )}
@@ -309,7 +315,7 @@ export function ActionItem({
               handleRemove();
             }}
             className={clsx(
-              'p-1 rounded opacity-0 group-hover:opacity-100 transition-all',
+              'p-1 rounded row-action transition-all',
               'text-text-muted hover:bg-error/10 hover:text-error',
             )}
             title={t('common.delete')}
@@ -319,13 +325,17 @@ export function ActionItem({
         )}
       </div>
 
+      <ChildSessionProgramHint instanceId={instanceId} />
+
       {/* 展开面板 */}
       <div
         className="grid transition-[grid-template-rows] duration-150 ease-out"
+        id={detailId}
+        inert={!expanded}
         style={{ gridTemplateRows: expanded ? '1fr' : '0fr' }}
       >
         <div className={clsx('min-h-0', expanded ? 'overflow-visible' : 'overflow-hidden')}>
-          <div className="border-t border-border bg-bg-tertiary p-3 space-y-3">
+          <div className="task-details border-t border-border bg-bg-tertiary space-y-3">
             <FileField
               label={t('action.program')}
               value={currentAction.program}

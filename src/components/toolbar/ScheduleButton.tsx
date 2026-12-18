@@ -31,9 +31,9 @@ export function ScheduleButton({
         className={clsx(
           'flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm transition-colors relative',
           scheduleExecution
-            ? 'bg-success text-white'
+            ? 'bg-success text-on-accent'
             : showPanel
-              ? 'bg-accent text-white'
+              ? 'bg-accent text-on-accent'
               : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary',
         )}
         title={
@@ -46,7 +46,7 @@ export function ScheduleButton({
         <span className="hidden sm:inline">{t('schedule.button')}</span>
         {/* 启用数量徽章 */}
         {enabledCount > 0 && !showPanel && !scheduleExecution && (
-          <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 flex items-center justify-center bg-accent text-white text-xs font-medium rounded-full">
+          <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 flex items-center justify-center bg-accent text-on-accent text-xs font-medium rounded-full">
             {enabledCount}
           </span>
         )}
@@ -58,14 +58,14 @@ export function ScheduleButton({
           className={clsx(
             'absolute bottom-full left-1/2 -translate-x-1/2 mb-2',
             'px-3 py-2 rounded-lg shadow-lg',
-            'bg-success text-white text-xs whitespace-nowrap',
+            'bg-success text-on-accent text-xs whitespace-nowrap',
             'animate-fade-in',
           )}
         >
           <div className="font-medium">
             {t('schedule.executingPolicy', { name: scheduleExecution.policyName })}
           </div>
-          <div className="text-white/80 mt-0.5">
+          <div className="mt-0.5">
             {t('schedule.startedAt', {
               time: formatStartTime(scheduleExecution.startTime),
             })}
