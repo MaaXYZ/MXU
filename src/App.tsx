@@ -1742,8 +1742,7 @@ function AppContent() {
       if (tag === 'input' || tag === 'textarea' || tag === 'select') return true;
       if (el.isContentEditable) return true;
       const role = el.getAttribute?.('role');
-      if (role === 'textbox') return true;
-      return false;
+      return role === 'textbox' || role === 'combobox';
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {

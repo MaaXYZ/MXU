@@ -12,12 +12,13 @@ import {
 } from '@dnd-kit/core';
 import { SortableContext, rectSortingStrategy } from '@dnd-kit/sortable';
 
-import { getSupportedLanguages, type LanguagePreference, type SupportedLanguage } from '@/i18n';
+import { getSupportedLanguages, type SupportedLanguage } from '@/i18n';
 import { useAppStore } from '@/stores/appStore';
 import { getAccentInfoList, type AccentColor, type CustomAccent } from '@/themes';
 import { SortableAccentTile } from './SortableAccentTile';
 import { isTauri } from '@/utils/windowUtils';
 import { BuiltinSkinCompanion } from '@/components/skins/BuiltinSkinCompanion';
+import { SelectDropdown } from '@/components/ui/SelectDropdown';
 import deepseekThumbnail from '@/assets/skins/deepseek.png';
 import naiwaThumbnail from '@/assets/skins/naiwa-idle.webp';
 import gugugagaThumbnail from '@/assets/skins/gugugaga-idle.webp';
@@ -107,24 +108,26 @@ export function AppearanceSection({
       </h2>
 
       <div className="divide-y divide-border rounded-xl border border-border bg-bg-secondary">
-        <label className="appearance-row">
+        <div className="appearance-row">
           <span>
             <Globe />
-            {t('settings.language')}
+            <label htmlFor="settings-language">{t('settings.language')}</label>
           </span>
-          <select
+          <SelectDropdown
+            id="settings-language"
+            className="w-40 max-w-full"
             value={language}
-            onChange={(event) => setLanguage(event.target.value as LanguagePreference)}
-            className="rounded-md border border-border-strong bg-bg-secondary px-2 py-1.5 text-sm text-text-primary"
-          >
-            <option value="system">{t('settings.languageSystem')}</option>
-            {getSupportedLanguages().map((lang) => (
-              <option key={lang} value={lang} lang={lang}>
-                {languageNames[lang]}
-              </option>
-            ))}
-          </select>
-        </label>
+            options={[
+              { value: 'system', label: t('settings.languageSystem') },
+              ...getSupportedLanguages().map((lang) => ({
+                value: lang,
+                label: languageNames[lang],
+                lang,
+              })),
+            ]}
+            onChange={setLanguage}
+          />
+        </div>
         <div className="appearance-row">
           <span id="theme-label">
             <Palette />
