@@ -72,6 +72,30 @@ export function OnboardingOverlay() {
 
     startedRef.current = true;
 
+    // 优先高亮选项旁的子选项展开箭头；没有可展开选项时退回整个任务列表区域
+    const taskOptionsTarget = document.querySelector('[data-onboarding-option-expand]')
+      ? '[data-onboarding-option-expand]'
+      : document.querySelector('[data-skin-slot="task-list"]')
+        ? '[data-skin-slot="task-list"]'
+        : null;
+    const taskOptionsStep: DriveStep | null = taskOptionsTarget
+      ? {
+          element: taskOptionsTarget,
+          popover: {
+            title: t('onboarding.taskOptionsTitle'),
+            description: t('onboarding.taskOptionsMessage'),
+            side: 'right',
+            align: 'center',
+            showButtons: ['next'],
+            doneBtnText: t('onboarding.gotIt'),
+            onNextClick: (_el, _step, { driver: d }) => {
+              tourFinishedRef.current = true;
+              d.moveNext();
+            },
+          },
+        }
+      : null;
+
     const steps: DriveStep[] = [
       {
         element: '#connection-panel',
@@ -108,13 +132,20 @@ export function OnboardingOverlay() {
           side: 'top',
           align: 'center',
           showButtons: ['next'],
+          nextBtnText: t('onboarding.next'),
           doneBtnText: t('onboarding.gotIt'),
           onNextClick: (_el, _step, { driver: d }) => {
-            tourFinishedRef.current = true;
-            d.moveNext();
+            if (taskOptionsStep) {
+              setShowAddTaskPanel(false);
+              setTimeout(() => d.moveNext(), 200);
+            } else {
+              tourFinishedRef.current = true;
+              d.moveNext();
+            }
           },
         },
       },
+      ...(taskOptionsStep ? [taskOptionsStep] : []),
     ];
 
     try {
