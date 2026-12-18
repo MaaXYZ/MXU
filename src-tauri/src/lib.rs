@@ -24,6 +24,17 @@ static BUILD_DONE_AT: OnceLock<Instant> = OnceLock::new();
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "macos")]
+    let (mut owner, socket) = commands::macos_instance::acquire_or_exit()
+        .unwrap_or_else(|e| {
+            early_log::warn(
+                "mxu_lib::macos_instance",
+                &format!("Single-instance check failed: {e}"),
+            );
+            std::process::exit(1);
+        })
+        .unzip();
+
     // 日志目录：exe 目录/debug/logs（与前端日志同目录）
     let logs_dir = commands::utils::get_logs_dir();
 
@@ -70,7 +81,7 @@ pub fn run() {
                 })
                 .build(),
         )
-        .setup(|app| {
+        .setup(move |app| {
             // Tauri 可能在 WebView 创建失败后仍注册逻辑窗口并执行 setup。
             // 此时 HWND 不可用，必须先退出，避免留下托盘和后台服务。
             #[cfg(windows)]
@@ -98,6 +109,10 @@ pub fn run() {
             // 创建接收重复启动唤起消息的窗口
             #[cfg(windows)]
             single_instance::create_message_window(app.handle());
+            #[cfg(target_os = "macos")]
+            if let Some(socket) = socket {
+                commands::macos_instance::listen(app.handle().clone(), socket);
+            }
 
             // 创建 MaaState 并注册为 Tauri 管理状态
             let maa_state = Arc::new(MaaState::default());
@@ -375,6 +390,8 @@ pub fn run() {
             // 系统相关命令
             commands::system::is_elevated,
             commands::system::is_workstation_locked,
+            #[cfg(target_os = "macos")]
+            commands::macos_instance::wait_for_macos_autostart,
             commands::system::is_autostart,
             commands::system::get_start_instance,
             commands::system::has_quit_after_run_flag,
@@ -495,6 +512,8 @@ pub fn run() {
             // 更新后重启会在 Exit 回调之后拉起新进程，须先释放单实例锁
             #[cfg(windows)]
             single_instance::release();
+            #[cfg(target_os = "macos")]
+            drop(owner.take());
         }
     };
 
