@@ -23,6 +23,7 @@ import { generateTaskPipelineOverride } from '@/utils';
 import { OptionEditor, SwitchGrid, switchHasNestedOptions } from './OptionEditor';
 import { ContextMenu, useContextMenu } from './ContextMenu';
 import { Tooltip } from './ui/Tooltip';
+import { UpdatedTag } from './ui/UpdatedTag';
 import { ConfirmDialog } from './ConfirmDialog';
 import {
   buildListItemMenuItems,
@@ -194,7 +195,7 @@ function OptionListRenderer({
   currentControllerName: string | undefined;
   currentResourceName: string | undefined;
 }) {
-  const { projectInterface, resolveI18nText, language } = useAppStore();
+  const { projectInterface, resolveI18nText, language, changedOptionNames } = useAppStore();
   const { t } = useTranslation();
   const langKey = getInterfaceLangKey(language);
 
@@ -266,6 +267,7 @@ function OptionListRenderer({
         currentControllerName,
       );
       const resourceIncompatible = isOptionResourceIncompatible(optionDef, currentResourceName);
+      const isChanged = !isMxuOption && changedOptionNames.includes(optionKey);
 
       return {
         optionKey,
@@ -273,6 +275,7 @@ function OptionListRenderer({
         description,
         isChecked,
         controllerIncompatible: controllerIncompatible || resourceIncompatible,
+        isChanged,
       };
     });
   };
@@ -483,6 +486,8 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
     interfaceTranslations,
     animatingTaskIds,
     removeAnimatingTaskId,
+    changedTaskNames,
+    dismissChangedTask,
   } = useAppStore();
 
   // 获取任务运行状态
@@ -702,6 +707,7 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
   const hasDescription = !!resolvedDescription.html || resolvedDescription.loading;
   // 有选项或有描述时都可以展开
   const canExpand = hasOptions || hasDescription;
+  const isTaskUpdated = changedTaskNames.includes(task.taskName);
 
   // 分组导航：把 option key 解析成显示名，供面包屑第三级使用
   const resolveKeyLabel = useCallback(
@@ -1170,6 +1176,13 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
                     <span className="min-w-0 truncate text-xs text-text-muted">
                       ({originalLabel})
                     </span>
+                  )}
+                  {isTaskUpdated && (
+                    <UpdatedTag
+                      label={t('taskItem.updatedTag')}
+                      title={t('taskItem.updatedHint')}
+                      onDismiss={() => dismissChangedTask(task.taskName)}
+                    />
                   )}
                 </div>
 
