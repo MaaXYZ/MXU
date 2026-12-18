@@ -291,6 +291,9 @@ export default {
     incompatibleController: '不支持当前控制器',
     incompatibleResource: '不支持当前资源',
     supportedControllers: '仅支持: {{controllers}}',
+    // 配置定义变更提醒
+    updatedTag: '已更新',
+    updatedHint: '任务或其选项的配置已更新，请检查；点击标记可消除提醒',
   },
 
   // 选项
@@ -365,6 +368,9 @@ export default {
     checkboxSelectedCount: '已选择 {{count}} 项（{{constraint}}）',
     checkboxMinimumRequired: '至少选择 {{min}} 项（当前 {{count}} 项）',
     checkboxMaximumReached: '最多只能选择 {{max}} 项',
+    // 配置定义变更提醒
+    updatedTag: '已更新',
+    updatedHint: '选项配置已更新，请检查当前设置；点击标记可消除提醒',
   },
 
   // 预设配置

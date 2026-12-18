@@ -24,6 +24,7 @@ import {
   ChevronDown,
   Check,
   ChevronRight,
+  RefreshCw,
 } from 'lucide-react';
 import { getInterfaceLangKey } from '@/i18n';
 import { findSwitchCase } from '@/utils/optionHelpers';
@@ -32,6 +33,7 @@ import { stripInlineRichText } from '@/utils/richText';
 import { SwitchButton, TextInput, FileInput, TimeInput, HotkeyInput } from './FormControls';
 import { RichLabel } from './RichLabel';
 import { Tooltip } from './ui/Tooltip';
+import { UpdatedTag } from './ui/UpdatedTag';
 
 /** 判断 switch 类型的选项是否有子选项 */
 export function switchHasNestedOptions(optionDef: OptionDefinition): boolean {
@@ -151,15 +153,27 @@ function OptionLabelWithIncompatible({
   icon,
   basePath,
   incompatibleReason,
+  isChanged,
+  onDismissChanged,
 }: {
   label: string;
   icon?: string;
   basePath: string;
   incompatibleReason?: string;
+  isChanged?: boolean;
+  onDismissChanged?: () => void;
 }) {
+  const { t } = useTranslation();
   return (
-    <div className="flex items-center gap-1.5">
+    <div className={clsx('flex items-center gap-1.5', isChanged && 'flex-wrap')}>
       <OptionLabel label={label} icon={icon} basePath={basePath} />
+      {isChanged && (
+        <UpdatedTag
+          label={t('optionEditor.updatedTag')}
+          title={t('optionEditor.updatedHint')}
+          onDismiss={onDismissChanged}
+        />
+      )}
       {incompatibleReason && (
         <Tooltip content={incompatibleReason}>
           <AlertCircle className="w-3.5 h-3.5 text-warning flex-shrink-0" />
@@ -400,6 +414,8 @@ export function OptionEditor({
     basePath,
     interfaceTranslations,
     instances,
+    changedOptionNames,
+    dismissChangedOption,
   } = useAppStore();
 
   // 支持 MXU 内置选项定义（检查 optionKey 是否以 __MXU_ 开头）
@@ -432,6 +448,7 @@ export function OptionEditor({
 
   // 全局作用域下顶层值取自 globalOptionValues；否则用传入的 value
   const effectiveValue = globalScope ? (value ?? globalOptionValues[optionKey]) : value;
+  const isChanged = !isMxuOption && changedOptionNames.includes(optionKey);
   // 统一提交入口：全局作用域写 globalOptionValues，否则写任务实例
   const commitOptionValue = (next: OptionValue) => {
     if (globalScope) {
@@ -439,6 +456,8 @@ export function OptionEditor({
     } else {
       setTaskOptionValue(instanceId, taskId, optionKey, next);
     }
+    // 用户已经调整过该选项，消除「已更新」提醒
+    if (isChanged) dismissChangedOption(optionKey);
   };
 
   const langKey = getInterfaceLangKey(language);
@@ -549,6 +568,8 @@ export function OptionEditor({
               icon={optionDef.icon}
               basePath={basePath}
               incompatibleReason={incompatibleReason}
+              isChanged={isChanged}
+              onDismissChanged={() => dismissChangedOption(optionKey)}
             />
             <OptionDescription
               description={optionDescription}
@@ -633,6 +654,8 @@ export function OptionEditor({
           icon={optionDef.icon}
           basePath={basePath}
           incompatibleReason={incompatibleReason}
+          isChanged={isChanged}
+          onDismissChanged={() => dismissChangedOption(optionKey)}
         />
         <OptionDescription
           description={optionDescription}
@@ -736,6 +759,8 @@ export function OptionEditor({
             icon={optionDef.icon}
             basePath={basePath}
             incompatibleReason={incompatibleReason}
+            isChanged={isChanged}
+            onDismissChanged={() => dismissChangedOption(optionKey)}
           />
           <OptionDescription
             description={optionDescription}
@@ -798,6 +823,8 @@ export function OptionEditor({
             icon={optionDef.icon}
             basePath={basePath}
             incompatibleReason={incompatibleReason}
+            isChanged={isChanged}
+            onDismissChanged={() => dismissChangedOption(optionKey)}
           />
           <OptionDescription
             description={optionDescription}
@@ -1519,6 +1546,8 @@ interface SwitchGridItemData {
   description?: string;
   isChecked: boolean;
   controllerIncompatible?: boolean;
+  /** 选项定义是否发生变更（已更新提醒） */
+  isChanged?: boolean;
 }
 
 interface SwitchGridProps {
@@ -1530,31 +1559,37 @@ interface SwitchGridProps {
 
 /** Switch 网格组件：用于显示多个无子选项的 switch */
 export function SwitchGrid({ instanceId, taskId, items, disabled = false }: SwitchGridProps) {
-  const { setTaskOptionValue } = useAppStore();
+  const { setTaskOptionValue, dismissChangedOption } = useAppStore();
   const { t } = useTranslation();
 
-  const handleToggle = (optionKey: string, currentValue: boolean, itemDisabled: boolean) => {
+  const handleToggle = (item: SwitchGridItemData, itemDisabled: boolean) => {
     if (disabled || itemDisabled) return;
-    setTaskOptionValue(instanceId, taskId, optionKey, {
+    setTaskOptionValue(instanceId, taskId, item.optionKey, {
       type: 'switch',
-      value: !currentValue,
+      value: !item.isChecked,
     });
+    if (item.isChanged) dismissChangedOption(item.optionKey);
   };
 
   return (
     <div className="grid grid-cols-4 gap-1">
       {items.map((item) => {
         const itemDisabled = disabled || !!item.controllerIncompatible;
-        const tooltipContent = item.controllerIncompatible
+        const baseTooltipContent = item.controllerIncompatible
           ? item.description
             ? `${t('optionEditor.incompatibleController')} — ${item.description}`
             : t('optionEditor.incompatibleController')
           : item.description;
+        const tooltipContent = item.isChanged
+          ? baseTooltipContent
+            ? `${baseTooltipContent} — ${t('optionEditor.updatedHint')}`
+            : t('optionEditor.updatedHint')
+          : baseTooltipContent;
         return (
           <Tooltip key={item.optionKey} content={tooltipContent}>
             <button
               type="button"
-              onClick={() => handleToggle(item.optionKey, item.isChecked, itemDisabled)}
+              onClick={() => handleToggle(item, itemDisabled)}
               disabled={itemDisabled}
               className={clsx(
                 'px-2 py-1.5 text-xs rounded border transition-colors truncate',
@@ -1565,7 +1600,19 @@ export function SwitchGrid({ instanceId, taskId, items, disabled = false }: Swit
               )}
               title={item.description || stripInlineRichText(item.label)}
             >
-              <RichLabel text={item.label} />
+              <span className="inline-flex items-center gap-1 min-w-0 max-w-full">
+                {item.isChanged && (
+                  <span
+                    className="inline-flex shrink-0 text-warning"
+                    title={t('optionEditor.updatedHint')}
+                    aria-label={t('optionEditor.updatedTag')}
+                    role="img"
+                  >
+                    <RefreshCw className="w-3 h-3" aria-hidden="true" />
+                  </span>
+                )}
+                <RichLabel text={item.label} />
+              </span>
             </button>
           </Tooltip>
         );

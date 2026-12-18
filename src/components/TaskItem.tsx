@@ -20,6 +20,7 @@ import { generateTaskPipelineOverride } from '@/utils';
 import { OptionEditor, SwitchGrid, switchHasNestedOptions } from './OptionEditor';
 import { ContextMenu, useContextMenu } from './ContextMenu';
 import { Tooltip } from './ui/Tooltip';
+import { UpdatedTag } from './ui/UpdatedTag';
 import { ConfirmDialog } from './ConfirmDialog';
 import { buildListItemMenuItems, InlineNameEditor } from './listItemShared';
 import { TriStateCheckbox, getTaskCheckboxState } from './ui/TriStateCheckbox';
@@ -185,7 +186,7 @@ function OptionListRenderer({
   currentControllerName: string | undefined;
   currentResourceName: string | undefined;
 }) {
-  const { projectInterface, resolveI18nText, language } = useAppStore();
+  const { projectInterface, resolveI18nText, language, changedOptionNames } = useAppStore();
   const { t } = useTranslation();
   const langKey = getInterfaceLangKey(language);
 
@@ -257,6 +258,7 @@ function OptionListRenderer({
         currentControllerName,
       );
       const resourceIncompatible = isOptionResourceIncompatible(optionDef, currentResourceName);
+      const isChanged = !isMxuOption && changedOptionNames.includes(optionKey);
 
       return {
         optionKey,
@@ -264,6 +266,7 @@ function OptionListRenderer({
         description,
         isChecked,
         controllerIncompatible: controllerIncompatible || resourceIncompatible,
+        isChanged,
       };
     });
   };
@@ -344,6 +347,8 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
     interfaceTranslations,
     animatingTaskIds,
     removeAnimatingTaskId,
+    changedTaskNames,
+    dismissChangedTask,
   } = useAppStore();
 
   // 获取任务运行状态
@@ -365,6 +370,7 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
         ? buildPretaskDef(pretaskItem)
         : undefined
       : projectInterface?.task.find((t) => t.name === task.taskName);
+  const isTaskUpdated = changedTaskNames.includes(task.taskName);
 
   // 检查任务是否与当前控制器/资源兼容
   // 未选择时，使用第一个控制器/资源作为默认值判断兼容性
@@ -969,6 +975,13 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
                   <span className="min-w-0 truncate text-xs text-text-muted">
                     ({originalLabel})
                   </span>
+                )}
+                {isTaskUpdated && (
+                  <UpdatedTag
+                    label={t('taskItem.updatedTag')}
+                    title={t('taskItem.updatedHint')}
+                    onDismiss={() => dismissChangedTask(task.taskName)}
+                  />
                 )}
               </div>
 

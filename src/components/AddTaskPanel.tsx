@@ -5,6 +5,7 @@ import {
   Search,
   Plus,
   Sparkles,
+  RefreshCw,
   Loader2,
   AlertCircle,
   ChevronsDown,
@@ -46,6 +47,7 @@ function TaskButton({
   task,
   count,
   isNew,
+  isUpdated,
   label,
   langKey,
   basePath,
@@ -57,6 +59,7 @@ function TaskButton({
   task: TaskItem;
   count: number;
   isNew: boolean;
+  isUpdated: boolean;
   label: string;
   langKey: string;
   basePath: string;
@@ -82,8 +85,15 @@ function TaskButton({
 
   // 构建 Tooltip 内容
   const tooltipContent =
-    hasDescription || (disabled && incompatibleReason) ? (
+    hasDescription || (disabled && incompatibleReason) || isUpdated ? (
       <div className="space-y-2">
+        {/* 配置定义变更提示 */}
+        {isUpdated && (
+          <div className="flex items-center gap-1.5 text-warning">
+            <RefreshCw className="w-3 h-3 shrink-0" />
+            <span>{t('taskItem.updatedHint')}</span>
+          </div>
+        )}
         {/* 任务描述 */}
         {resolvedDescription.loading ? (
           <div className="flex items-center gap-1.5 text-text-muted">
@@ -135,6 +145,16 @@ function TaskButton({
             new
           </span>
         )}
+        {/* 配置定义变更标记 - 仅在非禁用且不是新增任务时显示 */}
+        {isUpdated && !isNew && !disabled && (
+          <span
+            className="absolute -top-2 -right-2 flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-warning text-white"
+            title={t('taskItem.updatedHint')}
+          >
+            <RefreshCw className="w-3 h-3" />
+            {t('taskItem.updatedTag')}
+          </span>
+        )}
         <Plus className={clsx('w-4 h-4 shrink-0', disabled ? 'text-text-muted' : 'text-accent')} />
         <span className="min-w-0 flex-1 whitespace-normal [overflow-wrap:anywhere]">{label}</span>
         {count > 0 && (
@@ -179,6 +199,7 @@ export function AddTaskPanel() {
     registerTaskIdName,
     // 新增任务标记
     newTaskNames,
+    changedTaskNames,
     removeNewTaskName,
     addPreAction,
     // 添加任务面板
@@ -500,6 +521,7 @@ export function AddTaskPanel() {
           const count = taskCounts[task.name] || 0;
           const label = resolveI18nText(task.label, langKey) || task.name;
           const isNew = newTaskNames.includes(task.name);
+          const isUpdated = changedTaskNames.includes(task.name);
           const { isIncompatible, reason, supportedControllerHint } = getTaskCompatibility(task);
 
           return (
@@ -508,6 +530,7 @@ export function AddTaskPanel() {
               task={task}
               count={count}
               isNew={isNew}
+              isUpdated={isUpdated}
               label={label}
               langKey={langKey}
               basePath={basePath}
@@ -540,6 +563,7 @@ export function AddTaskPanel() {
               task={taskDef}
               count={count}
               isNew={false}
+              isUpdated={false}
               label={label}
               langKey={langKey}
               basePath={basePath}

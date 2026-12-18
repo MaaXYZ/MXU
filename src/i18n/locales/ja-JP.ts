@@ -297,6 +297,10 @@ export default {
     incompatibleController: '現在のコントローラーに対応していません',
     incompatibleResource: '現在のリソースに対応していません',
     supportedControllers: 'のみ対応: {{controllers}}',
+    // 設定定義の変更通知
+    updatedTag: '更新あり',
+    updatedHint:
+      'タスクまたはオプションの設定が更新されました。確認してください。バッジをクリックすると通知を閉じます。',
   },
 
   // オプション
@@ -372,6 +376,10 @@ export default {
     checkboxSelectedCount: '{{count}} 個選択中（{{constraint}}）',
     checkboxMinimumRequired: '少なくとも {{min}} 個選択してください（現在 {{count}} 個）',
     checkboxMaximumReached: '選択できるのは最大 {{max}} 個です',
+    // 設定定義の変更通知
+    updatedTag: '更新あり',
+    updatedHint:
+      'オプション設定が更新されました。現在の設定を確認してください。バッジをクリックすると通知を閉じます。',
   },
 
   // プリセット

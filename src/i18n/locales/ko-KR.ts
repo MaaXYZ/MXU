@@ -292,6 +292,10 @@ export default {
     incompatibleController: '현재 컨트롤러에서 지원되지 않음',
     incompatibleResource: '현재 리소스에서 지원되지 않음',
     supportedControllers: '지원 대상: {{controllers}}',
+    // 설정 정의 변경 알림
+    updatedTag: '업데이트됨',
+    updatedHint:
+      '작업 또는 옵션 구성이 업데이트되었습니다. 확인해 주세요. 배지를 클릭하면 알림이 사라집니다.',
   },
 
   // 옵션
@@ -367,6 +371,10 @@ export default {
     checkboxSelectedCount: '{{count}}개 선택됨 ({{constraint}})',
     checkboxMinimumRequired: '최소 {{min}}개를 선택하세요 (현재 {{count}}개)',
     checkboxMaximumReached: '최대 {{max}}개까지 선택할 수 있습니다',
+    // 설정 정의 변경 알림
+    updatedTag: '업데이트됨',
+    updatedHint:
+      '옵션 구성이 업데이트되었습니다. 현재 설정을 확인해 주세요. 배지를 클릭하면 알림이 사라집니다.',
   },
 
   // 프리셋

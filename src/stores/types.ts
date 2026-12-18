@@ -251,6 +251,11 @@ export interface AppState {
   setNewTaskNames: (names: string[]) => void;
   removeNewTaskName: (name: string) => void;
   clearNewTaskNames: () => void;
+  // 已变更的任务 / 选项标记（提醒用户检查配置变化，用户可主动消除）
+  changedTaskNames: string[];
+  changedOptionNames: string[];
+  dismissChangedTask: (name: string) => void;
+  dismissChangedOption: (optionKey: string) => void;
 
   // 国际化文本解析
   resolveI18nText: (text: string | undefined, lang: string) => string;

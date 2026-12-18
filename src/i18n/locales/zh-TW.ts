@@ -287,6 +287,9 @@ export default {
     incompatibleController: '不支援目前控制器',
     incompatibleResource: '不支援目前資源',
     supportedControllers: '僅支援: {{controllers}}',
+    // 設定定義變更提醒
+    updatedTag: '已更新',
+    updatedHint: '任務或其選項的設定已更新，請檢查；點擊標記可消除提醒',
   },
 
   // 選項
@@ -361,6 +364,9 @@ export default {
     checkboxSelectedCount: '已選擇 {{count}} 項（{{constraint}}）',
     checkboxMinimumRequired: '至少選擇 {{min}} 項（目前 {{count}} 項）',
     checkboxMaximumReached: '最多只能選擇 {{max}} 項',
+    // 設定定義變更提醒
+    updatedTag: '已更新',
+    updatedHint: '選項設定已更新，請檢查目前設定；點擊標記可消除提醒',
   },
 
   // 預設設定
