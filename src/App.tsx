@@ -1742,7 +1742,8 @@ function AppContent() {
       if (tag === 'input' || tag === 'textarea' || tag === 'select') return true;
       if (el.isContentEditable) return true;
       const role = el.getAttribute?.('role');
-      return role === 'textbox' || role === 'combobox';
+      if (role === 'textbox' || role === 'combobox') return true;
+      return role === 'checkbox' && useAppStore.getState().currentPage === 'settings';
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {

@@ -19,6 +19,7 @@ import { SortableAccentTile } from './SortableAccentTile';
 import { isTauri } from '@/utils/windowUtils';
 import { BuiltinSkinCompanion } from '@/components/skins/BuiltinSkinCompanion';
 import { SelectDropdown } from '@/components/ui/SelectDropdown';
+import { TriStateCheckbox } from '@/components/ui/TriStateCheckbox';
 import deepseekThumbnail from '@/assets/skins/deepseek.png';
 import naiwaThumbnail from '@/assets/skins/naiwa-idle.webp';
 import gugugagaThumbnail from '@/assets/skins/gugugaga-idle.webp';
@@ -237,12 +238,10 @@ export function AppearanceSection({
         )}
         <div className="border-t border-border pt-3">
           <label className="flex cursor-pointer items-center gap-2 text-sm text-text-primary">
-            <input
-              type="checkbox"
-              checked={skinReducedMotion}
-              onChange={(event) => setSkinReducedMotion(event.target.checked)}
+            <TriStateCheckbox
+              state={skinReducedMotion ? 'on' : 'off'}
+              onClick={() => setSkinReducedMotion(!skinReducedMotion)}
               aria-describedby="settings-skin-motion-hint"
-              className="h-4 w-4 accent-accent"
             />
             {t('settings.skinReducedMotion')}
           </label>
