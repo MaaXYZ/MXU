@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef, useEffect, Suspense, lazy } from 'react';
+import { useState, useCallback, useRef, useEffect, Suspense, lazy, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { resolveThemeMode } from '@/themes';
 import {
@@ -48,8 +48,10 @@ const LazyRecentlyClosedPanel = lazy(async () => {
 
 export function TabBar({
   orientation = 'horizontal',
+  leading,
 }: {
   orientation?: 'horizontal' | 'vertical';
+  leading?: ReactNode;
 }) {
   const { t } = useTranslation();
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -69,18 +71,17 @@ export function TabBar({
     instances,
     activeInstanceId,
     createInstance,
-    setActiveInstance,
+    openInstance,
     renameInstance,
     reorderInstances,
     duplicateInstance,
     theme,
     setTheme,
+    currentPage,
     setCurrentPage,
     projectInterface,
     resolveI18nText,
     language,
-    dashboardView,
-    toggleDashboardView,
     updateInfo,
     recentlyClosed,
     downloadStatus,
@@ -99,6 +100,20 @@ export function TabBar({
 
   const { state: menuState, showAt: showMenuAt, hide: hideMenu } = useContextMenu();
 
+  // 标签栏切换方向、改变尺寸或新标签入场缩放结束时，确保当前实例可见。
+  const currentTabId = currentPage === 'main' ? activeInstanceId : null;
+  const currentTabEntering = currentTabId && animatingTabIds.includes(currentTabId);
+  useEffect(() => {
+    if (!currentTabId) return;
+    const tab = tabRefs.current.get(currentTabId);
+    if (!tab?.parentElement) return;
+    const observer = new ResizeObserver(() => {
+      tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    });
+    observer.observe(tab.parentElement);
+    return () => observer.disconnect();
+  }, [currentTabId, currentTabEntering, orientation]);
+
   // 当最近关闭列表为空时，自动关闭面板
   useEffect(() => {
     if (recentlyClosed.length === 0) {
@@ -106,9 +121,9 @@ export function TabBar({
     }
   }, [recentlyClosed.length]);
 
-  const handleNewTab = () => {
-    createInstance(t('instance.defaultName'));
-  };
+  const handleNewTab = useCallback(() => {
+    openInstance(createInstance(t('instance.defaultName')));
+  }, [createInstance, openInstance, t]);
 
   const requestCloseTabs = (ids: string[], name?: string) => {
     if (confirmBeforeDelete) {
@@ -177,6 +192,19 @@ export function TabBar({
     setTheme(currentMode === 'light' ? 'dark' : 'light');
   };
 
+  const pageButtonProps = (page: 'dashboard' | 'settings') => {
+    const active = currentPage === page;
+    return {
+      type: 'button' as const,
+      'aria-pressed': active,
+      onClick: () => setCurrentPage(active ? 'main' : page),
+      className: clsx(
+        'p-2 rounded-md transition-colors',
+        active ? 'bg-accent/10 text-accent' : 'hover:bg-bg-hover text-text-secondary',
+      ),
+    };
+  };
+
   const langKey = getInterfaceLangKey(language);
 
   // 右键菜单处理
@@ -199,13 +227,13 @@ export function TabBar({
           id: 'new',
           label: t('contextMenu.newTab'),
           icon: Plus,
-          onClick: () => createInstance(t('instance.defaultName')),
+          onClick: handleNewTab,
         },
         {
           id: 'duplicate',
           label: t('contextMenu.duplicateTab'),
           icon: Copy,
-          onClick: () => duplicateInstance(instanceId),
+          onClick: () => openInstance(duplicateInstance(instanceId)),
         },
         {
           id: 'export',
@@ -319,7 +347,8 @@ export function TabBar({
     [
       instances,
       t,
-      createInstance,
+      handleNewTab,
+      openInstance,
       duplicateInstance,
       reorderInstances,
       showMenuAt,
@@ -412,6 +441,7 @@ export function TabBar({
           <h2>{t('workspace.instances')}</h2>
         </div>
       )}
+      {leading}
       {/* 标签页区域 */}
       <div
         id="tab-bar-area"
@@ -419,7 +449,7 @@ export function TabBar({
         className="flex-1 flex items-center h-full overflow-x-auto"
       >
         {instances.map((instance, index) => {
-          const isCurrent = !dashboardView && instance.id === activeInstanceId;
+          const isCurrent = instance.id === currentTabId;
           const isAnimatingIn = animatingTabIds.includes(instance.id);
           const isClosing = closingTabIds.includes(instance.id);
 
@@ -436,8 +466,7 @@ export function TabBar({
               onMouseDown={(e) => canReorder && handleMouseDown(e, index)}
               onClick={() => {
                 if (isClosing) return;
-                setActiveInstance(instance.id);
-                if (dashboardView) toggleDashboardView();
+                openInstance(instance.id);
               }}
               onDoubleClick={(e) => handleDoubleClick(e, instance.id, instance.name)}
               onContextMenu={(e) => handleTabContextMenu(e, instance.id, instance.name)}
@@ -459,7 +488,7 @@ export function TabBar({
                   'border-l-2 border-l-accent',
                 isAnimatingIn && 'tab-fade-in',
                 isClosing && 'tab-fade-out',
-                !isAnimatingIn && !isClosing && 'transition-all',
+                !isAnimatingIn && !isClosing && 'transition-colors',
               )}
             >
               {/* 拖拽手柄 - 单标签时禁用 */}
@@ -640,15 +669,7 @@ export function TabBar({
             {rail && <span>{t('recentlyClosed.title')}</span>}
           </button>
         )}
-        <button
-          aria-pressed={dashboardView}
-          onClick={toggleDashboardView}
-          className={clsx(
-            'p-2 rounded-md transition-colors',
-            dashboardView ? 'bg-accent/10 text-accent' : 'hover:bg-bg-hover text-text-secondary',
-          )}
-          title={t('dashboard.toggle')}
-        >
+        <button {...pageButtonProps('dashboard')} title={t('dashboard.toggle')}>
           <LayoutGrid className="w-4 h-4" />
           {rail && <span>{t('dashboard.title')}</span>}
         </button>
@@ -672,12 +693,8 @@ export function TabBar({
             </span>
           )}
         </button>
-        <button
-          onClick={() => setCurrentPage('settings')}
-          className="p-2 rounded-md hover:bg-bg-hover transition-colors"
-          title={t('titleBar.settings')}
-        >
-          <Settings className="w-4 h-4 text-text-secondary" />
+        <button {...pageButtonProps('settings')} title={t('titleBar.settings')}>
+          <Settings className="w-4 h-4" />
           {rail && <span>{t('titleBar.settings')}</span>}
         </button>
       </div>

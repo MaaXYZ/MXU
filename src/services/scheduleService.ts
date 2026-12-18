@@ -59,7 +59,9 @@ function normalizeTriggeredSlotKey(key: string): string | null {
 
 class ScheduleService {
   private intervalId: ReturnType<typeof setInterval> | null = null;
+  private nativeClock: AbortController | null = null;
   private checking = false;
+  private checkPending = false;
   private triggerFn: ScheduleTriggerCallback | null = null;
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -137,19 +139,68 @@ class ScheduleService {
     this.triggerFn = fn;
   }
 
-  start() {
-    if (this.intervalId) return;
+  start(waitForMinute?: () => Promise<void>) {
+    if (this.intervalId || this.nativeClock) return;
 
-    log.info('[调度器] 启动，轮询间隔', CHECK_INTERVAL_MS / 1000, '秒');
-
-    this.check();
-    this.intervalId = setInterval(() => this.check(), CHECK_INTERVAL_MS);
+    if (waitForMinute) {
+      log.info('[调度器] 使用 macOS 原生分钟计时器');
+      this.nativeClock = new AbortController();
+      void this.runNativeClock(waitForMinute, this.nativeClock.signal);
+    } else {
+      this.startPolling();
+    }
+    void this.check();
 
     document.addEventListener('visibilitychange', this.handleVisibilityChange);
     window.addEventListener('focus', this.handleFocus);
   }
 
+  private startPolling() {
+    log.info('[调度器] 启动，轮询间隔', CHECK_INTERVAL_MS / 1000, '秒');
+    this.intervalId = setInterval(() => this.check(), CHECK_INTERVAL_MS);
+  }
+
+  // 原生等待最多一个自然分钟。稍晚于目标边界仍未收到 IPC 回应时切回轮询。
+  private async waitWithTimeout(wait: () => Promise<void>, signal: AbortSignal) {
+    let timer: ReturnType<typeof setTimeout>;
+    let cancel: () => void;
+    const deadline = new Promise<void>((resolve, reject) => {
+      cancel = resolve;
+      timer = setTimeout(
+        () => reject(new Error('minute timer IPC timeout')),
+        60_000 - (Date.now() % 60_000) + 5_000,
+      );
+      signal.addEventListener('abort', cancel, { once: true });
+    });
+    try {
+      await Promise.race([wait(), deadline]);
+    } finally {
+      clearTimeout(timer!);
+      signal.removeEventListener('abort', cancel!);
+    }
+  }
+
+  private async runNativeClock(waitForMinute: () => Promise<void>, signal: AbortSignal) {
+    while (!signal.aborted) {
+      try {
+        await this.waitWithTimeout(waitForMinute, signal);
+      } catch (error) {
+        if (signal.aborted) return;
+        log.warn('[调度器] 原生计时不可用，恢复前端轮询', error);
+        this.nativeClock = null;
+        this.startPolling();
+        void this.check();
+        return;
+      }
+      // 原生等待可能在策略关闭或重新注册后才返回。
+      if (!signal.aborted) void this.check();
+    }
+  }
+
   stop() {
+    this.checkPending = false;
+    this.nativeClock?.abort();
+    this.nativeClock = null;
     if (this.intervalId) {
       clearInterval(this.intervalId);
       this.intervalId = null;
@@ -188,7 +239,12 @@ class ScheduleService {
   }
 
   async check() {
-    if (this.checking || !this.triggerFn) return;
+    if (!this.triggerFn) return;
+    if (this.checking) {
+      // 启动前置操作可能跨分钟，结束后只重新检查当下，不追补过去的时间槽。
+      this.checkPending = true;
+      return;
+    }
     this.checking = true;
 
     try {
@@ -207,12 +263,17 @@ class ScheduleService {
       const { instances } = useAppStore.getState();
 
       for (const inst of instances) {
+        // 上一个实例可能在等待前置操作时跨过分钟边界。
+        if (formatSlotKey(new Date()) !== slotStr) {
+          this.checkPending = true;
+          break;
+        }
         const policies = inst.schedulePolicies || [];
 
         for (const policy of policies) {
-          if (!policy.enabled) continue;
-          if (!policy.weekdays.includes(weekday)) continue;
-          if (!policy.times?.includes(timeStr)) continue;
+          if (!policy?.enabled) continue;
+          if (!Array.isArray(policy.weekdays) || !policy.weekdays.includes(weekday)) continue;
+          if (!Array.isArray(policy.times) || !policy.times.includes(timeStr)) continue;
 
           const slotKey = buildTriggeredSlotKey(inst.id, slotStr);
           if (triggeredSlots.has(slotKey)) break;
@@ -220,7 +281,7 @@ class ScheduleService {
           const freshInst = useAppStore.getState().instances.find((i) => i.id === inst.id);
           if (!freshInst) continue;
 
-          if (freshInst.isRunning) {
+          if (freshInst.isRunning || useAppStore.getState().instanceStarting[inst.id]) {
             log.info(
               `[调度器] 实例 "${inst.name}" 正在运行，跳过时间槽 ${slotStr} 策略 "${policy.name}"`,
             );
@@ -252,6 +313,10 @@ class ScheduleService {
       }
     } finally {
       this.checking = false;
+      if (this.checkPending) {
+        this.checkPending = false;
+        if (this.nativeClock || this.intervalId) void this.check();
+      }
     }
   }
 }

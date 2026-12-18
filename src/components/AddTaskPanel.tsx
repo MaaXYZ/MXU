@@ -35,6 +35,7 @@ import {
 import { getPretaskItems, pretaskName, pretaskItemId, buildPretaskDef } from '@/types/pretasks';
 import { generateId } from '@/stores/helpers';
 import { getProcessNameFromPath } from '@/utils/paths';
+import { buildTaskSearchIndex, searchTasks } from '@/utils/taskSearch';
 import clsx from 'clsx';
 
 const log = loggers.task;
@@ -182,6 +183,7 @@ export function AddTaskPanel() {
     addTaskToInstance,
     addMxuSpecialTask,
     resolveI18nText,
+    interfaceTranslations,
     language,
     basePath,
     registerTaskIdName,
@@ -220,30 +222,18 @@ export function AddTaskPanel() {
   const selectedControllerName = instance?.controllerName || projectInterface?.controller[0]?.name;
   const selectedResourceName = instance?.resourceName || projectInterface?.resource[0]?.name;
 
-  const filteredTasks = useMemo(() => {
-    if (!projectInterface) return [];
-
-    const searchLower = searchQuery.trim().toLowerCase();
-    if (!searchLower) return projectInterface.task;
-
-    return projectInterface.task.filter((task) => {
-      const label = resolveI18nText(task.label, langKey) || task.name;
-      if (
-        task.name.toLowerCase().includes(searchLower) ||
-        label.toLowerCase().includes(searchLower)
-      ) {
-        return true;
-      }
-
-      // 描述仅匹配直接文本；文件路径 / URL 形式的描述不参与搜索，避免误命中路径字符串
-      const description = task.description ? resolveI18nText(task.description, langKey) : '';
-      return (
-        !!description &&
-        detectContentType(description) === 'text' &&
-        description.toLowerCase().includes(searchLower)
-      );
-    });
-  }, [projectInterface, searchQuery, resolveI18nText, langKey]);
+  const translations = interfaceTranslations[langKey];
+  const searchIndex = useMemo(
+    () =>
+      projectInterface
+        ? buildTaskSearchIndex(projectInterface, translations, detectContentType)
+        : [],
+    [projectInterface, translations],
+  );
+  const filteredTasks = useMemo(
+    () => searchTasks(searchIndex, searchQuery),
+    [searchIndex, searchQuery],
+  );
 
   // 检查任务是否与当前控制器/资源兼容
   const getTaskCompatibility = (task: TaskItem) => {

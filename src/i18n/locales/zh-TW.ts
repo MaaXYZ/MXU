@@ -1,5 +1,6 @@
 export default {
   pi: {
+    harmonyModifiers: '鴻蒙裝置不支援組合快捷鍵。',
     missingHotkeyKey: '快速鍵「{{combo}}」缺少 {{placeholder}} 引用的按鍵。',
     PI_DISPLAY_OPTIONS_INVALID: '請只設定一種截圖縮放模式，並使用正整數尺寸。',
     PI_DISPLAY_OPTIONS_UNSUPPORTED: '目前的 MaaFramework 不支援此截圖模式，請更新資源包。',
@@ -34,7 +35,6 @@ export default {
     device: '裝置',
     inspector: '裝置與執行狀態',
     selection: '已選 {{selected}} / {{total}}',
-    back: '返回工作區',
   },
   titleBar: {
     newTab: '新標籤頁',
@@ -468,6 +468,16 @@ export default {
     frameworkVersionRequired: '此連線需要 MaaFramework {{version}} 或更新版本',
     methodInvalid: 'interface.json 中的 {{field}} 值無效，請依 PI 協定指定一種支援的方式。',
     windowRegexInvalid: '請檢查 interface.json 中的視窗比對正規表示式。',
+    browserEndpoint: '請輸入 CDP 位址',
+    browserExecutable: '瀏覽器執行檔路徑（選填）',
+    browserProfile: '瀏覽器使用者資料目錄（選填）',
+    childBusy: '正在連線 Windows 子桌面，請稍候。',
+    childFailed: '無法連線 Windows 子桌面，請檢查系統授權。',
+    childSessionHint:
+      '連線後，可在全螢幕預覽中點選操作或結束應用程式。停止任務或中斷連線不會關閉應用程式。',
+    childLaunchHint: '此程式在主桌面執行。若要在子桌面啟動應用程式，請使用專案提供的啟動任務。',
+    childTerminateHint:
+      '依名稱結束處理程序也可能關閉主桌面的同名程式。建議使用專案提供的關閉任務。',
     customControllerNotDeclared: '目前專案未宣告所選的自訂控制器。',
     customConfigInvalid: '請檢查 interface.json 中自訂控制器的 library 和 config 欄位。',
     customLibraryInvalid: '自訂控制器動態程式庫必須是專案目錄中可讀取的檔案。',
@@ -729,7 +739,6 @@ export default {
   dashboard: {
     title: '中控台',
     toggle: '中控台檢視',
-    exit: '退出中控台',
     instances: '個執行個體',
     noInstances: '暫無執行個體',
     running: '執行中',

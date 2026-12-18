@@ -358,10 +358,7 @@ export function LogsPanel() {
         {view === 'history' ? (
           activeInstanceId && <RunHistoryView instanceId={activeInstanceId} />
         ) : visibleLogs.length === 0 ? (
-          <div
-            data-skin-slot="empty-logs"
-            className="h-full flex items-center justify-center text-text-muted"
-          >
+          <div className="h-full flex items-center justify-center text-text-muted">
             {t('logs.noLogs')}
           </div>
         ) : (

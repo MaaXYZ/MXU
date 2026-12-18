@@ -56,6 +56,7 @@ import {
   isDebugVersion,
 } from '@/services/updateService';
 import { initTelemetry, isTelemetryBlockedByBuild } from '@/services/telemetryService';
+import { scheduleService } from '@/services/scheduleService';
 import { runAutoUpdateCheck } from '@/services/autoUpdateCheck';
 import type { ProjectInterface } from '@/types/interface';
 import { useTranslation } from 'react-i18next';
@@ -126,9 +127,6 @@ function dispatchAutoStartTasks(onSettled?: (started: boolean) => void) {
 
 type LoadingState = 'loading' | 'success' | 'error';
 
-// 页面过渡动画时长（ms）
-const PAGE_TRANSITION_DURATION = 120;
-
 const LazySettingsPage = lazy(async () => {
   const module = await import('@/components/SettingsPage');
   return { default: module.SettingsPage };
@@ -183,13 +181,10 @@ function AppContent() {
   );
   const blobUrlRef = useRef<string | undefined>(undefined);
 
-  // 页面过渡状态
-  const [isSettingsExiting, setIsSettingsExiting] = useState(false);
-  const [isDashboardExiting, setIsDashboardExiting] = useState(false);
-
   const { t } = useTranslation();
   const isMobile = useIsMobile();
   const useInstanceRail = useMediaQuery('(min-width: 1200px)');
+  const [mobileNavSlot, setMobileNavSlot] = useState<HTMLDivElement | null>(null);
   const workspaceRef = useRef<HTMLDivElement>(null);
 
   // 启用 MAA 回调日志监听
@@ -217,13 +212,10 @@ function AppContent() {
     createInstance,
     theme,
     currentPage,
-    setCurrentPage,
     projectInterface,
     interfaceTranslations,
     language,
     sidePanelExpanded,
-    dashboardView,
-    setDashboardView,
     setWindowSize: setWindowSizeStore,
     setWindowPosition: setWindowPositionStore,
     setUpdateInfo,
@@ -258,13 +250,10 @@ function AppContent() {
       createInstance: state.createInstance,
       theme: state.theme,
       currentPage: state.currentPage,
-      setCurrentPage: state.setCurrentPage,
       projectInterface: state.projectInterface,
       interfaceTranslations: state.interfaceTranslations,
       language: state.language,
       sidePanelExpanded: state.sidePanelExpanded,
-      dashboardView: state.dashboardView,
-      setDashboardView: state.setDashboardView,
       setWindowSize: state.setWindowSize,
       setWindowPosition: state.setWindowPosition,
       setUpdateInfo: state.setUpdateInfo,
@@ -288,6 +277,20 @@ function AppContent() {
       scheduledUpdateCheckTime: state.scheduledUpdateCheckTime,
     })),
   );
+
+  // 与窗口可见性及页面无关。没有启用的计划时无需唤醒 WebView。
+  const macScheduleEnabled = useAppStore(
+    (state) =>
+      state.backendOS === 'macos' &&
+      state.instances.some((instance) =>
+        instance.schedulePolicies?.some((p) => p?.enabled && p.weekdays?.length && p.times?.length),
+      ),
+  );
+  useEffect(() => {
+    if (!isTauri() || loadingState !== 'success' || !macScheduleEnabled) return;
+    scheduleService.start(() => invoke<void>('wait_for_schedule_minute'));
+    return () => scheduleService.stop();
+  }, [loadingState, macScheduleEnabled]);
 
   // 转换背景图片为 Blob URL
   useEffect(() => {
@@ -363,24 +366,6 @@ function AppContent() {
       }
     };
   }, [backgroundImage]);
-
-  // 带退出动画的设置页面关闭
-  const closeSettingsWithAnimation = useCallback(() => {
-    setIsSettingsExiting(true);
-    setTimeout(() => {
-      setCurrentPage('main');
-      setIsSettingsExiting(false);
-    }, PAGE_TRANSITION_DURATION);
-  }, [setCurrentPage]);
-
-  // 带退出动画的中控台关闭
-  const closeDashboardWithAnimation = useCallback(() => {
-    setIsDashboardExiting(true);
-    setTimeout(() => {
-      setDashboardView(false);
-      setIsDashboardExiting(false);
-    }, PAGE_TRANSITION_DURATION);
-  }, [setDashboardView]);
 
   const isResizingRef = useRef(false);
 
@@ -1507,9 +1492,10 @@ function AppContent() {
     };
   }, [theme]);
 
-  // 回到主界面时，根据状态弹出相应的弹窗
+  // 离开设置时恢复更新提示，实例与中控台互切时不重复弹出。
+  const isSettingsPage = currentPage === 'settings';
   useEffect(() => {
-    if (currentPage === 'main') {
+    if (!isSettingsPage) {
       // 下载完成：弹出安装模态框
       if (downloadStatus === 'completed') {
         setShowInstallConfirmModal(true);
@@ -1520,7 +1506,7 @@ function AppContent() {
       }
     }
   }, [
-    currentPage,
+    isSettingsPage,
     updateInfo?.hasUpdate,
     updateInfo?.errorCode,
     downloadStatus,
@@ -1935,6 +1921,13 @@ function AppContent() {
     </>
   );
 
+  const toolbar = (
+    <Toolbar
+      showAddPanel={showAddTaskPanel}
+      onToggleAddPanel={() => setShowAddTaskPanel(!showAddTaskPanel)}
+    />
+  );
+
   const addTaskPanel = (
     <div
       id="add-task-panel"
@@ -1947,49 +1940,6 @@ function AppContent() {
       </div>
     </div>
   );
-
-  // 设置页面
-  if (currentPage === 'settings') {
-    return (
-      <div
-        data-skin-slot="app"
-        className={`h-full flex flex-col bg-bg-primary relative ${backgroundImageDataUrl ? 'has-background-image' : ''}`}
-      >
-        <BackgroundOverlay imageDataUrl={backgroundImageDataUrl} opacity={backgroundOpacity} />
-        <div className="relative z-10 h-full flex flex-col">
-          <ConnectionLostOverlay />
-          <TitleBar />
-          <WebUIBetaBanner />
-          {/* 安装确认模态框 - 在设置页面也需要能弹出 */}
-          {showInstallConfirmModal && (
-            <Suspense fallback={null}>
-              <LazyInstallConfirmModal />
-            </Suspense>
-          )}
-          <div
-            key="settings-page"
-            className={`flex-1 min-h-0 flex flex-col ${isSettingsExiting ? 'page-slide-right-exit' : 'page-slide-right-enter'}`}
-          >
-            <Suspense fallback={null}>
-              <LazySettingsPage onClose={closeSettingsWithAnimation} />
-            </Suspense>
-          </div>
-          {/*
-          让全局快捷键（开始/结束任务）在设置页也能触发：
-          Toolbar 内部监听 mxu-start-tasks / mxu-stop-tasks 并复用既有启动/停止逻辑。
-          这里不显示 Toolbar，仅用于挂载快捷键处理逻辑。
-        */}
-          <div className="hidden">
-            <Toolbar
-              showAddPanel={showAddTaskPanel}
-              onToggleAddPanel={() => setShowAddTaskPanel(!showAddTaskPanel)}
-            />
-          </div>
-        </div>
-        {toaster}
-      </div>
-    );
-  }
 
   // 计算显示标题（根据 ProjectInterface V2 协议）
   const getDisplayTitle = () => {
@@ -2060,7 +2010,7 @@ function AppContent() {
         )}
 
         {/* 新用户引导覆盖层 - 仅在右侧面板可见时显示 */}
-        {!onboardingCompleted && !rightPanelCollapsed && !dashboardView && (
+        {!onboardingCompleted && !rightPanelCollapsed && currentPage === 'main' && (
           <Suspense fallback={null}>
             <LazyOnboardingOverlay />
           </Suspense>
@@ -2102,18 +2052,25 @@ function AppContent() {
         )}
 
         <div className={`flex flex-1 min-h-0 min-w-0 ${useInstanceRail ? 'flex-row' : 'flex-col'}`}>
-          <TabBar orientation={useInstanceRail ? 'vertical' : 'horizontal'} />
+          <TabBar
+            orientation={useInstanceRail ? 'vertical' : 'horizontal'}
+            leading={isMobile && <div className="contents" ref={setMobileNavSlot} />}
+          />
 
-          {/* 中控台视图 */}
-          {dashboardView ? (
-            <div
-              key="dashboard-view"
-              className={`flex-1 min-w-0 min-h-0 ${isDashboardExiting ? 'page-slide-top-exit' : 'page-slide-top-enter'}`}
-            >
-              <Suspense fallback={null}>
-                <LazyDashboardView onClose={closeDashboardWithAnimation} />
-              </Suspense>
-            </div>
+          {currentPage !== 'main' ? (
+            <>
+              {/* 切换设置和中控台时保持快捷键、托盘和定时任务监听，只有内容区重新挂载。 */}
+              {toolbar}
+              <div key={currentPage} className="flex-1 min-w-0 min-h-0 page-slide-top-enter">
+                <Suspense fallback={null}>
+                  {isSettingsPage ? (
+                    <LazySettingsPage mobileNavSlot={mobileNavSlot} />
+                  ) : (
+                    <LazyDashboardView />
+                  )}
+                </Suspense>
+              </div>
+            </>
           ) : isMobile ? (
             /* 移动端竖屏布局：单列纵向堆叠 */
             <div
@@ -2154,10 +2111,7 @@ function AppContent() {
               {addTaskPanel}
 
               {/* 工具栏（任务列表下方） */}
-              <Toolbar
-                showAddPanel={showAddTaskPanel}
-                onToggleAddPanel={() => setShowAddTaskPanel(!showAddTaskPanel)}
-              />
+              {toolbar}
             </div>
           ) : (
             /* 桌面端横向分栏布局 */
@@ -2181,10 +2135,7 @@ function AppContent() {
                 {addTaskPanel}
 
                 {/* 底部工具栏 */}
-                <Toolbar
-                  showAddPanel={showAddTaskPanel}
-                  onToggleAddPanel={() => setShowAddTaskPanel(!showAddTaskPanel)}
-                />
+                {toolbar}
               </div>
 
               {/* 分隔条 Resizer */}

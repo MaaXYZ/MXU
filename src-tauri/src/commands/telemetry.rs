@@ -1044,7 +1044,7 @@ fn record_node_event(
     // 另外 node_id 对不上也不结算，宁可不写也不写错
     let duration_ms = matches!(
         message,
-        "Node.PipelineNode.Succeeded" | "Node.PipelineNode.Failed"
+        "Node.PipelineNode.Succeeded" | "Node.PipelineNode.Failed" | "Node.PipelineNode.Cancelled"
     )
     .then(|| {
         run.last_steps
@@ -1088,7 +1088,9 @@ fn record_node_event(
     };
 
     let span = task_span.start_child("mxu.node", node);
-    span.set_status(if message.ends_with(".Failed") {
+    span.set_status(if message.ends_with(".Cancelled") {
+        SpanStatus::Cancelled
+    } else if message.ends_with(".Failed") {
         SpanStatus::InternalError
     } else {
         SpanStatus::Ok
@@ -1995,6 +1997,26 @@ fn finish_run(instance_id: &str, forced_status: Option<SpanStatus>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancellation_requires_its_own_trace_opt_in() {
+        for stage in [
+            "PipelineNode",
+            "RecognitionNode",
+            "ActionNode",
+            "NextList",
+            "Recognition",
+            "Action",
+            "WaitFreezes",
+        ] {
+            let cancelled = format!("Node.{stage}.Cancelled");
+            let mut detail =
+                serde_json::json!({"focus": {format!("Node.{stage}.Failed"): {"trace": true}}});
+            assert!(!resolve_trace(&detail, &cancelled));
+            detail["focus"][&cancelled] = serde_json::json!({"trace": true});
+            assert!(resolve_trace(&detail, &cancelled));
+        }
+    }
 
     fn failure_report() -> TaskFailureReport {
         TaskFailureReport {

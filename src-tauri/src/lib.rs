@@ -6,6 +6,8 @@ mod mxu_actions;
 pub mod screenshot_service;
 #[cfg(windows)]
 pub mod single_instance;
+#[cfg(windows)]
+mod sleep_inhibitor;
 mod tray;
 mod web_server;
 pub mod ws_broadcast;
@@ -272,6 +274,10 @@ pub fn run() {
                 }
             }
 
+            // 任务运行期间阻止系统休眠与息屏
+            #[cfg(windows)]
+            sleep_inhibitor::spawn_monitor(maa_state.clone());
+
             // DLL 加载完成后再注册 maa_state（确保 lib_dir 已设置）
             app.manage(maa_state);
 
@@ -289,6 +295,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::log_secrets::register_log_secrets,
+            #[cfg(target_os = "macos")]
+            commands::system::wait_for_schedule_minute,
             commands::focus::pending_focus,
             commands::focus::acknowledge_focus,
             // Maa 核心命令
@@ -298,6 +306,7 @@ pub fn run() {
             commands::maa_core::maa_check_version,
             commands::maa_core::maa_find_adb_devices,
             commands::ios::maa_find_ios_devices,
+            commands::pi_controller::maa_find_controller_targets,
             commands::maa_core::maa_find_win32_windows,
             commands::maa_core::maa_find_wlroots_sockets,
             commands::maa_core::maa_find_gamescope_instances,
@@ -461,6 +470,16 @@ pub fn run() {
     let final_exit_code = requested_exit_code.clone();
 
     let on_event = move |_app_handle: &tauri::AppHandle, event: tauri::RunEvent| {
+        // 关闭到托盘后主窗口仍在，点击 Dock 图标时复用托盘的恢复逻辑。
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen {
+            has_visible_windows: false,
+            ..
+        } = &event
+        {
+            tray::show_main_window(_app_handle);
+        }
+
         if let tauri::RunEvent::ExitRequested { code, .. } = &event {
             log::info!("[exit] Exit requested, code={:?}", code);
             #[cfg(windows)]
@@ -471,6 +490,9 @@ pub fn run() {
         if matches!(event, tauri::RunEvent::Exit) {
             log::info!("[exit] Event loop exiting, running final cleanup");
             commands::focus::cancel_all();
+            if let Some(state) = _app_handle.try_state::<Arc<MaaState>>() {
+                commands::maa_core::close_controller_sessions(&state);
+            }
             #[cfg(target_os = "macos")]
             commands::notification::shutdown_macos_notifications();
             commands::telemetry::on_app_exit();

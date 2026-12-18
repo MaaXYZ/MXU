@@ -58,6 +58,9 @@
 [data-orientation='vertical'] [data-skin-slot='tabs-tools'] svg {
   flex: none;
 }
+[data-orientation='vertical'] [data-skin-slot='tabs-tools'] > button[aria-pressed='true'] {
+  color: var(--color-accent-text);
+}
 [data-orientation='vertical'] [data-skin-slot='tabs-new'] {
   width: 100%;
   height: auto;
@@ -362,9 +365,6 @@
   gap: 0.75rem;
   padding: 1rem clamp(0.875rem, 2vw, 2rem);
   border-bottom: 1px solid var(--color-border);
-  background: var(--mxu-bg-secondary, var(--color-bg-secondary));
-}
-.settings-header {
   background: var(--mxu-bg-secondary, var(--color-bg-secondary));
 }
 .settings-sections h2 {

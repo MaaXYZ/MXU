@@ -6,10 +6,15 @@ import { CSS } from '@dnd-kit/utilities';
 import { useAppStore } from '@/stores/appStore';
 import { ContextMenu, useContextMenu } from './ContextMenu';
 import { ConfirmDialog } from './ConfirmDialog';
-import { buildListItemMenuItems, InlineNameEditor } from './listItemShared';
+import {
+  buildListItemMenuItems,
+  ChildSessionProgramHint,
+  InlineNameEditor,
+} from './listItemShared';
 import type { ActionConfig } from '@/types/interface';
 import clsx from 'clsx';
 import { FileField, TextField, SwitchField } from './FormControls';
+import { TriStateCheckbox } from './ui/TriStateCheckbox';
 
 interface ActionItemProps {
   instanceId: string;
@@ -110,8 +115,8 @@ export function ActionItem({
     updatePreAction(instanceId, action.id, updates);
   };
 
-  const handleToggleEnabled = (e: React.MouseEvent) => {
-    e.stopPropagation();
+  const handleToggleEnabled = (e?: React.MouseEvent) => {
+    e?.stopPropagation();
     if (disabled) return;
     updateAction({ enabled: !currentAction.enabled });
   };
@@ -216,21 +221,12 @@ export function ActionItem({
         </div>
 
         {/* 启用复选框 */}
-        <label
-          className={clsx(
-            'flex items-center',
-            disabled ? 'cursor-not-allowed opacity-50' : 'cursor-pointer',
-          )}
+        <TriStateCheckbox
+          title={displayName}
+          state={currentAction.enabled ? 'on' : 'off'}
+          disabled={disabled}
           onClick={handleToggleEnabled}
-        >
-          <input
-            type="checkbox"
-            checked={currentAction.enabled}
-            onChange={() => {}}
-            disabled={disabled}
-            className="w-4 h-4 rounded border-border-strong accent-accent disabled:cursor-not-allowed"
-          />
-        </label>
+        />
 
         {/* 名称 + 展开区域 */}
         <div className="flex-1 flex items-center min-w-0">
@@ -328,6 +324,8 @@ export function ActionItem({
           </button>
         )}
       </div>
+
+      <ChildSessionProgramHint instanceId={instanceId} />
 
       {/* 展开面板 */}
       <div

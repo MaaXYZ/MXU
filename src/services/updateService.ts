@@ -990,7 +990,7 @@ interface ExtractErrorPayload {
   corrupt: boolean;
 }
 
-// Rust 端 apply_full_update 失败时返回的错误
+// Rust 端 apply_incremental_update / apply_full_update 失败时返回的错误
 interface ApplyUpdateErrorPayload {
   message: string;
   /** 是否已回滚到更新前的状态 */
@@ -1112,7 +1112,7 @@ async function installDmg({ zipPath, newVersion, onProgress }: InstallUpdateOpti
  * 1. 对 macOS 应用执行整包更新，其他独立安装程序由系统打开
  * 2. 否则解压更新包（支持 zip/tar.gz/tgz），包不存在或已损坏时放弃该包
  * 3. 检查是否为增量包（存在 changes.json）
- * 4. 增量包：删除 deleted 文件，复制覆盖
+ * 4. 增量包：移走 deleted 文件后逐个覆盖复制，失败时回滚到更新前的状态
  * 5. 全量包：移走同名文件夹后复制，失败时回滚到更新前的状态
  * 6. 清理临时文件
  * 7. 如果失败且未能回滚，尝试兜底：创建 v版本号 文件夹
