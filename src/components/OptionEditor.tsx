@@ -62,6 +62,7 @@ function OptionCollapseArrow({
   return (
     <button
       type="button"
+      data-onboarding-option-expand
       onClick={(e) => {
         // 所在行整体点击会切换开关/下拉框，必须阻止冒泡
         e.stopPropagation();

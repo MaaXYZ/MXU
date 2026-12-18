@@ -1241,7 +1241,6 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
                     {/* 展开/折叠箭头 */}
                     <button
                       type="button"
-                      data-onboarding-task-expand
                       aria-controls={detailId}
                       aria-expanded={task.expanded}
                       aria-label={[
