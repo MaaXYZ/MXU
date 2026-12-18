@@ -1,7 +1,8 @@
 // MXU 配置文件结构 (mxu.json)
 
-import type { ActionConfig, OptionValue } from './interface';
+import type { ActionConfig, OptionValue, SavedDeviceInfo } from './interface';
 import type { AccentColor, CustomAccent } from '@/themes/types';
+import type { BuiltinSkinId } from '@/skins/types';
 
 export const DEFAULT_MAX_LOGS_PER_INSTANCE = 500;
 
@@ -25,25 +26,11 @@ export interface SavedTask {
   optionValues: Record<string, OptionValue>;
   /** 任务卡片是否展开；缺省 = 收起，向后兼容 */
   expanded?: boolean;
-  /** 各选项的子选项折叠状态（optionKey → 是否折叠）；缺省 = 展开，向后兼容 */
+  /** 各选项的子选项折叠状态（optionKey → 是否折叠）。缺省时：顶层分组折叠、更深的子选项展开 */
   collapsedOptions?: Record<string, boolean>;
 }
 
-// 保存的设备信息
-export interface SavedDeviceInfo {
-  // ADB 设备：保存设备名称
-  adbDeviceName?: string;
-  // ADB 设备：保存设备地址（新配置优先，旧配置仍可按名称匹配）
-  adbDeviceAddress?: string;
-  // Win32/MacOS/Gamepad：保存窗口名称
-  windowName?: string;
-  // WlRoots：保存 Wayland socket 路径
-  wlrSocketPath?: string;
-  // PlayCover：保存地址
-  playcoverAddress?: string;
-  /** Win32 连接窗口对应的进程可执行文件路径 */
-  connectedProgramPath?: string;
-}
+export type { SavedDeviceInfo } from './interface';
 
 /** 旧版单个前置程序配置（不含 id，用于向后兼容读取） */
 export interface LegacyActionConfig {
@@ -136,6 +123,10 @@ export interface HotkeySettings {
 export interface AppSettings {
   theme: 'light' | 'dark' | 'system';
   accentColor?: AccentColor; // 强调色
+  /** 内置皮肤；旧配置或未知标识按 default 处理。 */
+  skinId?: BuiltinSkinId;
+  /** 手动减少皮肤动效；系统的减少动效设置始终优先。 */
+  skinReducedMotion?: boolean;
   language: 'system' | 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'ko-KR';
   backgroundImage?: string; // 背景图片路径
   backgroundOpacity?: number; // 背景图片不透明度 (0-100)
@@ -144,6 +135,8 @@ export interface AppSettings {
   /** 每个实例最多保留的日志条数（超出自动丢弃最旧的） */
   maxLogsPerInstance?: number;
   autoClearLogsOnLaunch?: boolean;
+  scheduledUpdateCheckEnabled?: boolean; // 是否每天定时检查更新，默认关闭
+  scheduledUpdateCheckTime?: string; // 每天检查更新的本地时间（HH:mm），默认 08:00
   windowSize?: WindowSize;
   windowPosition?: WindowPosition; // 窗口位置
   mirrorChyan?: MirrorChyanSettings;
@@ -165,6 +158,7 @@ export interface AppSettings {
   allowLanAccess?: boolean; // Web UI 允许局域网访问（绑定 0.0.0.0，重启生效）
   webServerPort?: number; // Web 服务器监听端口（默认 12701，重启生效）
   minimizeToTray?: boolean; // 关闭时最小化到托盘（默认 false）
+  singleInstance?: boolean; // 多开检测：同一目录已运行时唤起已有窗口（仅 Windows，默认 true，重启生效）
   autoStartInstanceId?: string; // 启动后自动执行的实例 ID（为空或 undefined 表示不自动执行）
   autoRunOnLaunch?: boolean; // 非开机自启动的手动启动场景下，是否也自动执行选定的实例（默认 false）
   autoStartRemovedInstanceName?: string; // 被删除的自动执行配置名称（用于提示用户）
@@ -205,6 +199,14 @@ export const defaultWindowSize: WindowSize = {
   width: 1000,
   height: 618,
 };
+
+export const defaultScheduledUpdateCheckTime = '08:00';
+
+export function normalizeScheduledUpdateCheckTime(value: unknown): string {
+  return typeof value === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(value)
+    ? value
+    : defaultScheduledUpdateCheckTime;
+}
 
 // 默认 MirrorChyan 设置
 export const defaultMirrorChyanSettings: MirrorChyanSettings = {
@@ -248,10 +250,14 @@ export const defaultConfig: MxuConfig = {
   settings: {
     theme: 'system',
     accentColor: defaultAccentColor,
+    skinId: 'default',
+    skinReducedMotion: false,
     language: 'system',
     confirmBeforeDelete: false,
     maxLogsPerInstance: DEFAULT_MAX_LOGS_PER_INSTANCE,
     autoClearLogsOnLaunch: false,
+    scheduledUpdateCheckEnabled: false,
+    scheduledUpdateCheckTime: defaultScheduledUpdateCheckTime,
     windowSize: defaultWindowSize,
     mirrorChyan: defaultMirrorChyanSettings,
     helpImproveSoftware: true,

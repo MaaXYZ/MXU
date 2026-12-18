@@ -4,12 +4,13 @@ import type {
   TaskItem,
   OptionDefinition,
   ControllerType,
+  ControllerPlatform,
   PresetItem,
   GroupItem,
   InterfaceSettingSection,
   PretaskItem,
 } from '@/types/interface';
-import { normalizePretaskConfigs } from '@/types/interface';
+import { isControllerType, normalizePretaskConfigs } from '@/types/interface';
 import { loggers } from '@/utils/logger';
 import { parseJsonc } from '@/utils/jsonc';
 import { isTauri } from '@/utils/paths';
@@ -29,7 +30,7 @@ interface ImportableInterface {
   preset?: PresetItem[];
   /** v2.4.0: 支持导入 group */
   group?: GroupItem[];
-  /** MXU 扩展：支持导入 setting */
+  /** v2.8.0: 支持导入 setting */
   setting?: InterfaceSettingSection[];
   /** v2.7.0: 支持导入 pretask */
   pretask?: PretaskItem | PretaskItem[];
@@ -39,7 +40,7 @@ export interface LoadResult {
   interface: ProjectInterface;
   translations: Record<string, Record<string, string>>;
   basePath: string;
-  dataPath: string; // 数据目录（macOS: ~/Library/Application Support/MXU/，其他平台同 basePath）
+  dataPath: string; // 数据目录（macOS: Application Support；Linux 启用 xdg-data-dir feature: $XDG_DATA_HOME/{项目名}；否则同 basePath）
   webServerPort?: number; // 后端 Web 服务器实际监听端口（浏览器模式下用于 WS 直连）
   backendOS?: string; // 后端真实 OS（用于控制器过滤、更新匹配等；Tauri/HTTP 路径填充，dev 预览为空）
   backendArch?: string; // 后端真实架构
@@ -256,7 +257,7 @@ function mergeImported(pi: ProjectInterface, imported: ImportableInterface): voi
     log.info(`合并了 ${Object.keys(imported.option).length} 个导入的 option`);
   }
 
-  // MXU 扩展：合并 setting 数组（追加到末尾，保持导入顺序）
+  // v2.8.0: 合并 setting 数组（追加到末尾，保持导入顺序）
   if (imported.setting && imported.setting.length > 0) {
     pi.setting = [...(pi.setting || []), ...imported.setting];
     log.info(`合并了 ${imported.setting.length} 个导入的 setting`);
@@ -341,41 +342,47 @@ async function processImports(
 // ============================================================================
 
 /**
- * 根据 OS 字符串计算平台标志
+ * 识别控制器所在的宿主平台
  * @param os 后端真实 OS（如 "windows"/"macos"/"linux"）；空串时回退到浏览器 navigator.platform（仅纯前端 dev 预览，无后端）
  *
  * 注意：控制器过滤必须以后端 OS 为准（WebUI 可被异构 OS 的浏览器远程访问），
  * 不得直接使用 navigator.platform，否则会导致远程浏览器与后端 OS 不一致时过滤错误。
  */
-function getPlatformFlags(os: string) {
-  const platform = os ? os.toLowerCase() : navigator.platform.toLowerCase();
-  return {
-    isWindows: platform.includes('win'),
-    isMacOS: platform === 'macos' || platform.includes('mac'),
-    isLinux: platform.includes('linux'),
-  };
+function getHostPlatform(os: string): ControllerPlatform | undefined {
+  if (os) {
+    const host = os.toLowerCase();
+    if (host === 'windows' || host === 'macos' || host === 'linux' || host === 'android')
+      return host;
+    return undefined;
+  }
+  const platform = navigator.platform.toLowerCase();
+  if (/android/i.test(navigator.userAgent)) return 'android';
+  if (platform.startsWith('win')) return 'windows';
+  if (platform.includes('mac')) return 'macos';
+  if (platform.includes('linux')) return 'linux';
+  return undefined;
 }
 
 /**
  * 获取指定平台不支持的控制器类型集合
- * @param os 后端真实 OS；空串时回退到浏览器平台（dev 预览）
  */
-function getUnsupportedControllerTypes(os: string): Set<ControllerType> {
-  const { isWindows, isMacOS, isLinux } = getPlatformFlags(os);
+function getUnsupportedControllerTypes(
+  platform: ControllerPlatform | undefined,
+): Set<ControllerType> {
   const unsupported = new Set<ControllerType>();
   // 非 Windows 系统不支持 Win32 和 Gamepad
-  if (!isWindows) {
+  if (platform !== 'windows') {
     unsupported.add('Win32');
+    unsupported.add('Win32ChildSession');
     unsupported.add('Gamepad');
   }
   // 非 macOS 系统不支持原生 macOS 控制器和 PlayCover
-  if (!isMacOS) {
+  if (platform !== 'macos') {
     unsupported.add('MacOS');
     unsupported.add('PlayCover');
   }
-  // 非 Linux 系统不支持 WlRoots 和 Linux 控制器
-  if (!isLinux) {
-    unsupported.add('WlRoots');
+  // 非 Linux 系统不支持 Linux 控制器
+  if (platform !== 'linux') {
     unsupported.add('Linux');
   }
   return unsupported;
@@ -387,23 +394,25 @@ function getUnsupportedControllerTypes(os: string): Set<ControllerType> {
  * @param os 后端真实 OS；空串时回退到浏览器平台（dev 预览）
  */
 function filterControllersByPlatform(pi: ProjectInterface, os: string): void {
-  // WlRoots 已废弃：仍保留兼容（类型合法），但打印 deprecated 提示
-  for (const c of pi.controller) {
-    if (c.type === 'WlRoots') {
-      log.warn(`[interface] 控制器 "${c.name}" 使用了已废弃的 WlRoots 类型，请迁移到 Linux 控制器`);
-    }
-  }
-
-  const unsupported = getUnsupportedControllerTypes(os);
-  if (unsupported.size === 0) return;
+  const platform = getHostPlatform(os);
+  const unsupported = getUnsupportedControllerTypes(platform);
 
   const originalCount = pi.controller.length;
-  pi.controller = pi.controller.filter((c) => !unsupported.has(c.type));
+  const filteredTypes = new Set<string>();
+  pi.controller = pi.controller.filter((c) => {
+    const matchesHost =
+      c.type !== 'Custom' ||
+      c.platforms === undefined ||
+      (platform !== undefined && Array.isArray(c.platforms) && c.platforms.includes(platform));
+    if (isControllerType(c.type) && !unsupported.has(c.type) && matchesHost) return true;
+    filteredTypes.add(String(c.type));
+    return false;
+  });
   const filteredCount = originalCount - pi.controller.length;
 
   if (filteredCount > 0) {
     log.info(
-      `平台过滤: 移除了 ${filteredCount} 个不支持的控制器 (不支持的类型: ${[...unsupported].join(', ')})`,
+      `平台过滤: 移除了 ${filteredCount} 个不支持的控制器 (不支持的类型: ${[...filteredTypes].join(', ')})`,
     );
   }
 }
@@ -445,7 +454,7 @@ export async function autoLoadInterface(): Promise<LoadResult> {
     const basePath = relativeBasePath ? `${exeDir}/${relativeBasePath}` : exeDir;
     log.info('basePath (绝对路径):', basePath);
 
-    // 获取数据目录（macOS 使用 Application Support，其他平台同 basePath）
+    // 获取数据目录（macOS 使用 Application Support，Linux 启用 xdg-data-dir feature 时使用 XDG，否则同 basePath）
     const dataPath = await getDataDir();
     log.info('dataPath (数据目录):', dataPath);
 
@@ -509,7 +518,8 @@ export async function autoLoadInterface(): Promise<LoadResult> {
       }
     };
 
-    // 1. 先通过 Vite proxy（相对路径）尝试（短超时，proxy 正常时应很快）
+    // 1. 优先页面同源（反向代理 / Vite proxy），加载成功后继续使用该地址。
+    setBackendPort(0);
     let apiResult = await tryFetchInterface('/api/interface', 2000);
 
     // 2. proxy 失败时，并行探测后端端口范围（使用页面 hostname 而非 localhost，以支持局域网访问）

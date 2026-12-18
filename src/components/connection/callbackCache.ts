@@ -1,4 +1,5 @@
 import { maaService } from '@/services/maaService';
+import { getTaskCallbackResult, type TaskCallbackResult } from '@/utils/maaCallbackRouting';
 import { loggers } from '@/utils/logger';
 
 const log = loggers.maa;
@@ -11,10 +12,10 @@ const ctrlCallbackCache = new Map<number, CallbackResult>();
 // 资源加载结果缓存
 const resCallbackCache = new Map<number, CallbackResult>();
 // 任务执行结果缓存
-const taskCallbackCache = new Map<number, CallbackResult>();
+const taskCallbackCache = new Map<number, TaskCallbackResult>();
 
 // 等待中的任务结果订阅者
-const taskResultWaiters = new Map<number, Set<(result: CallbackResult) => void>>();
+const taskResultWaiters = new Map<number, Set<(result: TaskCallbackResult) => void>>();
 
 // 缓存清理超时时间（30秒）
 const CACHE_CLEANUP_TIMEOUT = 30000;
@@ -64,13 +65,7 @@ export function startGlobalCallbackListener(): Promise<void> {
 
       // 缓存任务执行结果，并通知等待中的监视器
       if (details.task_id !== undefined) {
-        let result: CallbackResult | null = null;
-
-        if (message === 'Tasker.Task.Succeeded') {
-          result = 'succeeded';
-        } else if (message === 'Tasker.Task.Failed') {
-          result = 'failed';
-        }
+        const result = getTaskCallbackResult(message, details.reason, details.status);
 
         if (result) {
           taskCallbackCache.set(details.task_id, result);
@@ -78,7 +73,7 @@ export function startGlobalCallbackListener(): Promise<void> {
 
           const waiters = taskResultWaiters.get(details.task_id);
           if (waiters) {
-            waiters.forEach((resolve) => resolve(result!));
+            waiters.forEach((resolve) => resolve(result));
             taskResultWaiters.delete(details.task_id);
           }
         }
@@ -203,12 +198,11 @@ export async function waitForTaskResult(
     timeoutMs?: number;
     signal?: AbortSignal;
   },
-): Promise<CallbackResult> {
+): Promise<TaskCallbackResult> {
   void startGlobalCallbackListener().catch(() => {});
 
   const cached = taskCallbackCache.get(taskId);
   if (cached) {
-    taskCallbackCache.delete(taskId);
     return cached;
   }
 
@@ -238,9 +232,8 @@ export async function waitForTaskResult(
       signal?.removeEventListener('abort', handleAbort);
     };
 
-    const handleResult = (result: CallbackResult) => {
+    const handleResult = (result: TaskCallbackResult) => {
       cleanup();
-      taskCallbackCache.delete(taskId);
       resolve(result);
     };
 
@@ -249,7 +242,8 @@ export async function waitForTaskResult(
       reject(createAbortError());
     };
 
-    const waiters = taskResultWaiters.get(taskId) || new Set<(result: CallbackResult) => void>();
+    const waiters =
+      taskResultWaiters.get(taskId) || new Set<(result: TaskCallbackResult) => void>();
     waiters.add(handleResult);
     taskResultWaiters.set(taskId, waiters);
 

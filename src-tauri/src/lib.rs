@@ -1,15 +1,26 @@
 pub mod commands;
+pub mod early_log;
+#[cfg(windows)]
+pub mod elevation;
 mod mxu_actions;
 pub mod screenshot_service;
+#[cfg(windows)]
+pub mod single_instance;
+#[cfg(windows)]
+mod sleep_inhibitor;
 mod tray;
 mod web_server;
 pub mod ws_broadcast;
 
 use commands::{AppConfigState, MaaState};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 use tauri::Manager;
 use tauri_plugin_log::{RotationStrategy, Target, TargetKind, TimezoneStrategy};
 use ws_broadcast::WsBroadcast;
+
+/// Tauri 应用构建完成的时刻，用于统计主 WebView 创建耗时
+static BUILD_DONE_AT: OnceLock<Instant> = OnceLock::new();
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -19,10 +30,8 @@ pub fn run() {
     // 确保日志目录存在
     let _ = std::fs::create_dir_all(&logs_dir);
 
-    // 自动迁移旧版注册表自启动到任务计划程序
-    //TODO：26年2月写的，应该过几个月这自动迁移就能去除了，等旧版的都更上来
-    #[cfg(windows)]
-    commands::system::migrate_legacy_autostart();
+    early_log::info("mxu_lib", "[startup] 开始构建 Tauri 应用");
+    let build_start = Instant::now();
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -30,6 +39,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
@@ -53,6 +63,11 @@ pub fn run() {
                 })
                 .timezone_strategy(TimezoneStrategy::UseLocal)
                 .level(log::LevelFilter::Debug)
+                .format(|out, message, record| {
+                    out.finish(format_args!("[{}][{}][{}] {}",
+                        chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+                        record.level(), record.target(), commands::log_secrets::redact(&message.to_string())));
+                })
                 .build(),
         )
         .setup(|app| {
@@ -72,6 +87,18 @@ pub fn run() {
                 return Ok(());
             }
 
+            log::info!(
+                "[startup] 主 WebView 已创建，耗时 {}ms，WebView2 运行时版本: {}",
+                BUILD_DONE_AT
+                    .get()
+                    .map_or(0, |at| at.elapsed().as_millis()),
+                tauri::webview_version().unwrap_or_else(|e| format!("获取失败: {e}"))
+            );
+
+            // 创建接收重复启动唤起消息的窗口
+            #[cfg(windows)]
+            single_instance::create_message_window(app.handle());
+
             // 创建 MaaState 并注册为 Tauri 管理状态
             let maa_state = Arc::new(MaaState::default());
 
@@ -85,6 +112,13 @@ pub fn run() {
             match commands::utils::get_exe_directory() {
                 Ok(exe_dir) => {
                     app_config.load_interface(&exe_dir);
+
+                    // 确定自启动计划任务名并迁移旧版自启动配置（依赖 interface 中的项目名）
+                    #[cfg(windows)]
+                    {
+                        let project_name = app_config.project_name.lock().unwrap().clone();
+                        commands::system::migrate_legacy_autostart(project_name.as_deref());
+                    }
                 }
                 Err(e) => {
                     log::warn!("AppConfigState: could not get exe dir: {}", e);
@@ -166,25 +200,44 @@ pub fn run() {
                 }
             }
 
-            // 启动时异步清理 cache/old 目录（更新残留的旧文件），不阻塞应用启动
-            if let Ok(data_dir) = commands::get_data_dir() {
-                let old_dir = std::path::Path::new(&data_dir).join("cache").join("old");
-                if old_dir.exists() {
-                    std::thread::spawn(move || {
+            // 启动时异步清理 cache/old 目录（安装目录旧文件与数据目录的更新包归档），
+            // 不阻塞应用启动
+            let mut old_dirs: Vec<_> = [
+                commands::update::get_old_dir(),
+                commands::update::get_data_old_dir(),
+            ]
+            .into_iter()
+            .flatten()
+            .filter(|dir| dir.exists())
+            .collect();
+            old_dirs.sort();
+            old_dirs.dedup();
+            if !old_dirs.is_empty() {
+                std::thread::spawn(move || {
+                    // 与全量更新互斥：更新期间安装目录 cache/old 中是回滚备份
+                    let _guard = commands::update::OLD_DIR_LOCK
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    for old_dir in old_dirs {
                         let (deleted, failed) = commands::cleanup_dir_contents(&old_dir);
                         if deleted > 0 || failed > 0 {
                             if failed == 0 {
-                                log::info!("Cleaned up cache/old: {} items deleted", deleted);
+                                log::info!(
+                                    "Cleaned up {}: {} items deleted",
+                                    old_dir.display(),
+                                    deleted
+                                );
                             } else {
                                 log::warn!(
-                                    "Cleaned up cache/old: {} deleted, {} failed",
+                                    "Cleaned up {}: {} deleted, {} failed",
+                                    old_dir.display(),
                                     deleted,
                                     failed
                                 );
                             }
                         }
-                    });
-                }
+                    }
+                });
             }
 
             // 启动时自动加载 MaaFramework DLL
@@ -221,6 +274,10 @@ pub fn run() {
                 }
             }
 
+            // 任务运行期间阻止系统休眠与息屏
+            #[cfg(windows)]
+            sleep_inhibitor::spawn_monitor(maa_state.clone());
+
             // DLL 加载完成后再注册 maa_state（确保 lib_dir 已设置）
             app.manage(maa_state);
 
@@ -229,15 +286,27 @@ pub fn run() {
                 log::error!("Failed to initialize system tray: {}", e);
             }
 
+            #[cfg(target_os = "macos")]
+            if let Err(e) = commands::notification::initialize_macos_notifications(app.handle()) {
+                log::warn!("[MXU_NOTIFY] Failed to initialize badge synchronization: {}", e);
+            }
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::log_secrets::register_log_secrets,
+            #[cfg(target_os = "macos")]
+            commands::system::wait_for_schedule_minute,
+            commands::focus::pending_focus,
+            commands::focus::acknowledge_focus,
             // Maa 核心命令
             commands::maa_core::maa_init,
             commands::maa_core::maa_set_resource_dir,
             commands::maa_core::maa_get_version,
             commands::maa_core::maa_check_version,
             commands::maa_core::maa_find_adb_devices,
+            commands::ios::maa_find_ios_devices,
+            commands::pi_controller::maa_find_controller_targets,
             commands::maa_core::maa_find_win32_windows,
             commands::maa_core::maa_find_wlroots_sockets,
             commands::maa_core::maa_find_gamescope_instances,
@@ -284,15 +353,21 @@ pub fn run() {
             commands::state::push_log,
             commands::state::get_all_logs,
             commands::state::clear_instance_logs,
+            // 运行历史记录
+            commands::run_history::get_run_history,
+            commands::run_history::save_run_history,
+            commands::run_history::clear_run_history,
             // 更新安装命令
             commands::update::extract_zip,
+            commands::update::validate_update_target,
             commands::update::check_changes_json,
             commands::update::apply_incremental_update,
             commands::update::apply_full_update,
             commands::update::cleanup_extract_dir,
             commands::update::fallback_update,
-            commands::update::move_file_to_old,
+            commands::update::move_update_package_to_old,
             commands::update::cleanup_update_artifacts,
+            commands::update::current_exe_exists,
             // 下载命令
             commands::download::get_github_release_by_version,
             commands::download::download_file,
@@ -303,6 +378,7 @@ pub fn run() {
             commands::system::is_autostart,
             commands::system::get_start_instance,
             commands::system::has_quit_after_run_flag,
+            commands::system::should_skip_startup_tasks,
             commands::system::restart_as_admin,
             commands::system::maa_set_save_draw,
             commands::system::open_file,
@@ -329,7 +405,8 @@ pub fn run() {
             commands::tray::update_tray_icon,
             commands::tray::update_tray_tooltip,
             // 配置同步命令（WebUI 实时同步）
-            commands::app_config::notify_config_changed,
+            commands::app_config::get_config_snapshot,
+            commands::app_config::save_config_snapshot,
             commands::app_config::take_config_recovery_notice,
             // 系统通知命令
             commands::notification::send_system_notification,
@@ -339,17 +416,37 @@ pub fn run() {
         ])
         .on_window_event(|window, event| {
             match event {
+                #[cfg(target_os = "macos")]
+                tauri::WindowEvent::Focused(true) => {
+                    commands::notification::mark_macos_notifications_read();
+                }
                 // 窗口关闭请求：检查是否最小化到托盘
                 tauri::WindowEvent::CloseRequested { api, .. } => {
-                    if tray::handle_close_requested(window.app_handle()) {
+                    let minimize_to_tray = tray::handle_close_requested(window.app_handle());
+                    log::info!(
+                        "[exit] Window '{}' close requested, minimize_to_tray={}",
+                        window.label(),
+                        minimize_to_tray
+                    );
+                    if minimize_to_tray {
                         api.prevent_close();
                     }
                 }
                 // 窗口销毁时清理所有 agent 子进程
                 tauri::WindowEvent::Destroyed => {
+                    log::info!(
+                        "[exit] Window '{}' destroyed, cleaning up agent children",
+                        window.label()
+                    );
+                    let start = std::time::Instant::now();
                     if let Some(state) = window.try_state::<Arc<MaaState>>() {
                         state.cleanup_all_agent_children();
                     }
+                    log::info!(
+                        "[exit] Window '{}' cleanup finished in {}ms",
+                        window.label(),
+                        start.elapsed().as_millis()
+                    );
                 }
                 _ => {}
             }
@@ -357,20 +454,47 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
 
+    let _ = BUILD_DONE_AT.set(Instant::now());
+    log::info!(
+        "[startup] Tauri 应用构建完成，耗时 {}ms，开始创建主 WebView",
+        build_start.elapsed().as_millis()
+    );
+
     #[cfg(windows)]
     let requested_exit_code = std::rc::Rc::new(std::cell::Cell::new(None));
     #[cfg(windows)]
     let final_exit_code = requested_exit_code.clone();
 
     let on_event = move |_app_handle: &tauri::AppHandle, event: tauri::RunEvent| {
-        #[cfg(windows)]
+        // 关闭到托盘后主窗口仍在，点击 Dock 图标时复用托盘的恢复逻辑。
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen {
+            has_visible_windows: false,
+            ..
+        } = &event
+        {
+            tray::show_main_window(_app_handle);
+        }
+
         if let tauri::RunEvent::ExitRequested { code, .. } = &event {
+            log::info!("[exit] Exit requested, code={:?}", code);
+            #[cfg(windows)]
             requested_exit_code.set(*code);
         }
 
         // 退出前收尾遥测（结束 Session 与悬挂 Transaction 并 flush）
         if matches!(event, tauri::RunEvent::Exit) {
+            log::info!("[exit] Event loop exiting, running final cleanup");
+            commands::focus::cancel_all();
+            if let Some(state) = _app_handle.try_state::<Arc<MaaState>>() {
+                commands::maa_core::close_controller_sessions(&state);
+            }
+            #[cfg(target_os = "macos")]
+            commands::notification::shutdown_macos_notifications();
             commands::telemetry::on_app_exit();
+            // 更新后重启会在 Exit 回调之后拉起新进程，须先释放单实例锁
+            #[cfg(windows)]
+            single_instance::release();
         }
     };
 
@@ -379,7 +503,12 @@ pub fn run() {
         // tauri-runtime-wry 2.9.3 的 ControlFlow::Exit 丢失请求的退出码。
         // 先让事件循环完成退出回调和框架清理，再向操作系统报告该退出码。
         let runtime_exit_code = app.run_return(on_event);
-        std::process::exit(final_exit_code.get().unwrap_or(runtime_exit_code));
+        let exit_code = final_exit_code.get().unwrap_or(runtime_exit_code);
+        log::info!(
+            "[exit] Event loop returned, exiting process with code {}",
+            exit_code
+        );
+        std::process::exit(exit_code);
     }
     #[cfg(not(windows))]
     app.run(on_event);

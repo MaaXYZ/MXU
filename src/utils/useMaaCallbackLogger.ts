@@ -3,23 +3,35 @@
  * 监听 maa-callback 事件并将相关信息添加到日志面板
  */
 
-import { useEffect, useRef } from 'react';
+import { createElement, useEffect, useRef } from 'react';
+import { toast } from 'sonner';
+import { useFocusStore } from '@/stores/focusStore';
+import { redactLogText } from '@/utils/logSecrets';
 import { useTranslation } from 'react-i18next';
 import { maaService, type MaaCallbackDetails } from '@/services/maaService';
-import { useAppStore, type LogType } from '@/stores/appStore';
+import { useAppStore, type LogEntry } from '@/stores/appStore';
 import { loggers } from '@/utils/logger';
 import i18n, { getInterfaceLangKey } from '@/i18n';
-import { getMxuSpecialTask } from '@/types/specialTasks';
+import { getMxuSpecialTask, MXU_POWER_ENTRY } from '@/types/specialTasks';
+import {
+  flushRunHistory,
+  markRunTaskFinished,
+  markRunTaskStarted,
+} from '@/services/runHistoryService';
 import { isTauri } from '@/utils/paths';
 import { isDesktopWindowControllerType, getLinuxDeviceName } from '@/utils/controller';
 import * as wsService from '@/services/wsService';
 import {
   resolveI18nText,
-  detectContentType,
   resolveContent,
   markdownToHtmlWithLocalImages,
 } from '@/services/contentResolver';
 import { hasRichTextFeatures } from '@/utils/richText';
+import {
+  formatResourceLoadErrors,
+  getCallbackInstanceId,
+  getTaskCallbackResult,
+} from '@/utils/maaCallbackRouting';
 import type { FocusTemplate, FocusDisplayChannel } from '@/types/interface';
 
 const log = loggers.app;
@@ -48,9 +60,8 @@ function htmlToPlainText(html: string): string {
 }
 
 /**
- * v2.3.0: toast/notification 渠道 - 使用系统通知。
- * Tauri 桌面端经 Rust 侧 notify-rust 发送（WebView2 的 Web Notification API
- * 权限恒为 denied 且无权限弹窗，直接调用会静默失效）；
+ * v2.3.0: notification 渠道使用系统通知，toast 使用应用内轻提示。
+ * Tauri 桌面端通过统一的 Rust 通知入口发送，并将富文本转换为纯文本；
  * Web 端保留浏览器 Notification API。
  */
 async function dispatchFocusNotification(message: string) {
@@ -60,14 +71,15 @@ async function dispatchFocusNotification(message: string) {
       await invoke('send_system_notification', { title: 'MXU', body: htmlToPlainText(message) });
       return;
     }
+
     if (!('Notification' in window)) return;
     if (Notification.permission === 'granted') {
-      new Notification('MXU', { body: message });
+      new Notification('MXU', { body: htmlToPlainText(message) });
     } else if (Notification.permission !== 'denied' && !focusNotificationPermissionRequested) {
       focusNotificationPermissionRequested = true;
       const perm = await Notification.requestPermission();
       if (perm === 'granted') {
-        new Notification('MXU', { body: message });
+        new Notification('MXU', { body: htmlToPlainText(message) });
       }
     }
   } catch (error) {
@@ -93,14 +105,12 @@ function parseFocusEntry(
   };
 }
 
-// Focus 消息的占位符替换（不包含 {image}，由专门函数处理）
+// 使用回调详情替换 Focus 消息占位符
 function replaceFocusPlaceholders(
   template: string,
   details: MaaCallbackDetails & Record<string, unknown>,
 ): string {
   return template.replace(/\{(\w+)\}/g, (match, key) => {
-    // {image} 由专门的函数处理，这里跳过
-    if (key === 'image') return match;
     const value = details[key];
     if (value !== undefined && value !== null) {
       return String(value);
@@ -111,73 +121,24 @@ function replaceFocusPlaceholders(
 
 /**
  * 解析 focus 消息内容
- * 支持国际化（$开头）、URL、文件路径、Markdown 格式、{image} 截图占位符
+ * 支持国际化（$开头）、URL、文件路径、Markdown 格式
  * @param template 模板字符串
  * @param details 回调详情（用于占位符替换）
- * @param instanceId 实例 ID（用于获取截图）
  */
-async function resolveFocusContent(
+export async function resolveFocusContent(
   template: string,
   details: MaaCallbackDetails & Record<string, unknown>,
-  instanceId: string,
 ): Promise<{ message: string; html?: string }> {
   const state = useAppStore.getState();
-  const langKey = getInterfaceLangKey(state.language);
-  const translations = state.interfaceTranslations[langKey];
+  const translations = state.interfaceTranslations[getInterfaceLangKey(state.language)];
   const basePath = state.basePath;
-
-  // 1. 替换普通占位符（不包含 {image}）
-  let withPlaceholders = replaceFocusPlaceholders(template, details);
-
-  // 2. 处理 {image} 占位符 - 获取控制器缓存的截图（带超时保护）
-  if (withPlaceholders.includes('{image}')) {
-    try {
-      // 添加超时保护，避免长时间阻塞
-      const timeoutPromise = new Promise<string>((_, reject) => {
-        setTimeout(() => reject(new Error('获取截图超时')), 5000);
-      });
-      const imagePromise = maaService.getCachedImage(instanceId);
-
-      const imageDataUrl = await Promise.race([imagePromise, timeoutPromise]);
-      if (imageDataUrl) {
-        // 直接替换为 data URL，用户可自行组装到 Markdown/HTML 中
-        withPlaceholders = withPlaceholders.replace(/\{image\}/g, imageDataUrl);
-      } else {
-        withPlaceholders = withPlaceholders.replace(/\{image\}/g, '');
-      }
-    } catch (err) {
-      log.warn('获取截图失败:', err);
-      withPlaceholders = withPlaceholders.replace(/\{image\}/g, '');
-    }
-  }
-
-  // 3. 处理国际化
-  const resolved = resolveI18nText(withPlaceholders, translations);
-
-  // 4. 检测内容类型
-  const contentType = detectContentType(resolved);
-
-  // 5. 如果是直接文本，检查是否包含富文本特征
-  if (contentType === 'text') {
-    // 判定规则集中在 utils/richText，避免各处各写一套正则
-    if (hasRichTextFeatures(resolved)) {
-      const html = await markdownToHtmlWithLocalImages(resolved, basePath);
-      return { message: resolved, html };
-    }
-    return { message: resolved };
-  }
-
-  // 6. 加载外部内容（URL 或文件）
-  try {
-    const loadedContent = await resolveContent(resolved, { translations, basePath });
-    // 将加载的内容转换为 HTML（支持 Markdown）
-    const html = await markdownToHtmlWithLocalImages(loadedContent, basePath);
-    return { message: loadedContent, html };
-  } catch (err) {
-    log.warn(`加载 focus 内容失败 [${resolved}]:`, err);
-    // 加载失败时返回原始文本
-    return { message: resolved };
-  }
+  const source = replaceFocusPlaceholders(resolveI18nText(template, translations), details);
+  const message = redactLogText(
+    replaceFocusPlaceholders(await resolveContent(source, { basePath }), details),
+  );
+  return hasRichTextFeatures(message)
+    ? { message, html: await markdownToHtmlWithLocalImages(message, basePath) }
+    : { message };
 }
 
 // 检查是否是连接动作
@@ -210,8 +171,6 @@ function inferCtrlInfoFromInstance(
     return { type: 'window', name: savedDevice?.windowName };
   } else if (controller.type === 'Adb') {
     return { type: 'device', name: savedDevice?.adbDeviceName };
-  } else if (controller.type === 'WlRoots') {
-    return { type: 'device', name: savedDevice?.wlrSocketPath };
   } else if (controller.type === 'Linux') {
     // 按当前配置实际需要的设备派生名称：不依赖 gamescope 的配置（如 Portal+Uinput）
     // 会忽略残留的 savedDevice.gamescopeDisplayNo，避免显示过期的 `gamescope-<n>`。
@@ -256,17 +215,28 @@ export function useMaaCallbackLogger() {
     // 设置回调监听
     const setupListener = async () => {
       try {
-        const unlisten = await maaService.onCallback((message, details) => {
+        const unlisten = await maaService.onCallback((message, details, sourceInstanceId) => {
           // 组件已卸载则忽略
           if (cancelled) return;
 
-          // 获取当前活动实例 ID
-          const currentActiveId = useAppStore.getState().activeInstanceId;
-          if (!currentActiveId) return;
+          // 事件属于产生它的实例，与用户当前查看哪个标签页无关。
+          const instanceId = getCallbackInstanceId(
+            sourceInstanceId,
+            useAppStore.getState().instances,
+          );
+          if (!instanceId) {
+            // 无来源的全局/旧版事件以及已销毁实例的迟到回调仅用于诊断。
+            log.debug(
+              'Ignoring callback without a live source instance:',
+              message,
+              sourceInstanceId,
+            );
+            return;
+          }
 
-          // 根据消息类型处理
+          // 根据消息类型处理（focus 的异步内容与截图也使用同一来源）
           handleCallback(
-            currentActiveId,
+            instanceId,
             message,
             details as MaaCallbackDetails & Record<string, unknown>,
             t,
@@ -351,7 +321,7 @@ function handleCallback(
   message: string,
   details: MaaCallbackDetails & Record<string, unknown>,
   t: (key: string, options?: Record<string, unknown>) => string,
-  addLog: (instanceId: string, log: { type: LogType; message: string; html?: string }) => void,
+  addLog: (instanceId: string, log: Omit<LogEntry, 'id' | 'timestamp'>) => void,
 ) {
   // 获取 ID 名称映射函数
   const { getCtrlName, getCtrlType, getResName, getResBatchInfo } = useAppStore.getState();
@@ -364,53 +334,80 @@ function handleCallback(
   if (focusEntry) {
     const { content: focusTemplate, displayChannels } = focusEntry;
 
-    // 如果包含 {image} 占位符，先快速显示不含图片的版本，避免阻塞
-    const hasImagePlaceholder = focusTemplate.includes('{image}');
-    if (hasImagePlaceholder && displayChannels.includes('log')) {
-      const tempMessage = replaceFocusPlaceholders(focusTemplate, details).replace(
-        /\{image\}/g,
-        '[图片加载中...]',
-      );
-      addLog(instanceId, { type: 'focus', message: tempMessage });
-    }
-
-    resolveFocusContent(focusTemplate, details, instanceId)
+    resolveFocusContent(focusTemplate, details)
       .then((resolved) => {
-        // 根据 display 渠道分发消息；toast 与 notification 同为系统通知，去重避免双发
-        let notificationDispatched = false;
-        for (const channel of displayChannels) {
+        // 同一消息只展示一个对话框，modal 由后端确认门控制流水线。
+        let dialogDispatched = false;
+        for (const channel of new Set(displayChannels)) {
           switch (channel) {
             case 'log':
-              if (!hasImagePlaceholder) {
-                addLog(instanceId, {
-                  type: 'focus',
-                  message: resolved.message,
-                  html: resolved.html,
-                });
-              }
+              addLog(instanceId, {
+                type: 'focus',
+                message: resolved.message,
+                html: resolved.html,
+              });
               break;
             case 'toast':
+              toast(
+                resolved.html
+                  ? createElement('div', {
+                      className: 'prose prose-sm',
+                      dangerouslySetInnerHTML: { __html: resolved.html },
+                    })
+                  : resolved.message,
+              );
+              break;
             case 'notification':
-              if (!notificationDispatched) {
-                notificationDispatched = true;
-                dispatchFocusNotification(resolved.message);
-              }
+              void dispatchFocusNotification(resolved.html ?? resolved.message);
               break;
             case 'dialog':
             case 'modal':
-              // dialog 和 modal 当前都作为 log 处理，将来可扩展为弹窗
-              addLog(instanceId, { type: 'focus', message: resolved.message, html: resolved.html });
+              if (dialogDispatched) break;
+              dialogDispatched = true;
+              useFocusStore.getState().enqueue({
+                id:
+                  typeof details.__mxu_focus_id === 'string'
+                    ? details.__mxu_focus_id
+                    : `dialog-${crypto.randomUUID()}`,
+                instanceId,
+                message: resolved.message,
+                html: resolved.html,
+                blocking: typeof details.__mxu_focus_id === 'string',
+              });
               break;
           }
         }
       })
       .catch((err) => {
         log.warn('Failed to resolve focus content:', err);
-        if (!hasImagePlaceholder && displayChannels.includes('log')) {
+        if (displayChannels.includes('log')) {
           addLog(instanceId, { type: 'focus', message: focusTemplate });
         }
       });
 
+    return;
+  }
+
+  const taskResult = getTaskCallbackResult(message, details.reason, details.status);
+  if (taskResult) {
+    const isStopRequest = details.entry === 'MaaTaskerPostStop';
+    const name = isStopRequest
+      ? t('logs.messages.stopTask')
+      : getTaskDisplayName(instanceId, details.task_id, details.entry) || details.entry || '';
+    const terminalLog = {
+      succeeded: { type: 'success', key: 'logs.messages.taskSucceeded' },
+      failed: { type: 'error', key: 'logs.messages.taskFailed' },
+      cancelled: { type: 'info', key: 'logs.messages.taskCancelled' },
+    } as const;
+    const { type, key } = terminalLog[taskResult];
+    addLog(instanceId, {
+      type,
+      message: t(key, { name }),
+      taskId: isStopRequest ? undefined : details.task_id,
+    });
+    if (!isStopRequest && details.task_id !== undefined) {
+      markRunTaskFinished(instanceId, details.task_id, taskResult);
+    }
     return;
   }
 
@@ -517,9 +514,13 @@ function handleCallback(
       const inferredName = inferResInfoFromInstance(instanceId);
       const resourceName = registeredName || inferredName;
       const resourceLabel = [resourceName, details.path].filter(Boolean).join(' ') || '';
+      const diagnostics = formatResourceLoadErrors(details.errors);
       addLog(instanceId, {
         type: 'error',
-        message: `${t('logs.messages.resourceFailed', { name: resourceLabel })} ${t('logs.messages.resourceFailedHint')}`,
+        message: [
+          t('logs.messages.resourceFailed', { name: resourceLabel }),
+          ...(diagnostics.length ? diagnostics : [t('logs.messages.resourceFailedHint')]),
+        ].join('\n'),
       });
       break;
     }
@@ -536,50 +537,19 @@ function handleCallback(
       }
       // 使用改进的任务名查找逻辑，避免 entry 覆盖和竞态问题
       const taskName = getTaskDisplayName(instanceId, details.task_id, details.entry);
+      if (details.task_id !== undefined) {
+        markRunTaskStarted(instanceId, details.task_id, taskName);
+      }
       addLog(instanceId, {
         type: 'info',
         message: t('logs.messages.taskStarting', {
           name: taskName || details.entry || '',
         }),
       });
-      break;
-    }
-
-    case 'Tasker.Task.Succeeded': {
-      // 特殊处理内部停止任务
-      if (details.entry === 'MaaTaskerPostStop') {
-        addLog(instanceId, {
-          type: 'success',
-          message: t('logs.messages.taskSucceeded', { name: t('logs.messages.stopTask') }),
-        });
-        break;
+      // 电源操作（如关机）会直接结束进程，提前写入运行历史避免丢失
+      if (details.entry === MXU_POWER_ENTRY) {
+        flushRunHistory(instanceId);
       }
-      const taskName = getTaskDisplayName(instanceId, details.task_id, details.entry);
-      addLog(instanceId, {
-        type: 'success',
-        message: t('logs.messages.taskSucceeded', {
-          name: taskName || details.entry || '',
-        }),
-      });
-      break;
-    }
-
-    case 'Tasker.Task.Failed': {
-      // 特殊处理内部停止任务
-      if (details.entry === 'MaaTaskerPostStop') {
-        addLog(instanceId, {
-          type: 'error',
-          message: t('logs.messages.taskFailed', { name: t('logs.messages.stopTask') }),
-        });
-        break;
-      }
-      const taskName = getTaskDisplayName(instanceId, details.task_id, details.entry);
-      addLog(instanceId, {
-        type: 'error',
-        message: t('logs.messages.taskFailed', {
-          name: taskName || details.entry || '',
-        }),
-      });
       break;
     }
 
@@ -598,6 +568,14 @@ function handleCallback(
     case 'Node.NextList.Succeeded':
     case 'Node.NextList.Failed':
       // 没有 focus 配置时不显示这些消息
+      break;
+
+    // ==================== MXU 自身消息 ====================
+    case 'MXU.Agent.Exited':
+      addLog(instanceId, {
+        type: 'error',
+        message: t('logs.messages.agentExited', { status: details.exit_status ?? '' }),
+      });
       break;
 
     default:
@@ -680,7 +658,7 @@ export function useMaaAgentLogger() {
   };
 
   const emitAgentLog = (instanceId: string, mergedLine: string) => {
-    resolveFocusContent(mergedLine, {} as MaaCallbackDetails & Record<string, unknown>, instanceId)
+    resolveFocusContent(mergedLine, {} as MaaCallbackDetails & Record<string, unknown>)
       .then((resolved) => {
         addLog(instanceId, {
           type: 'agent',

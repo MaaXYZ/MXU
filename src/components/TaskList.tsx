@@ -1,8 +1,9 @@
-import { useCallback, useRef, useEffect } from 'react';
+import { isTaskSelectedForRun } from '@/utils/taskRunFilter';
+import { PiIcon } from './PiContent';
+import { useCallback, useRef, useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   DndContext,
-  closestCenter,
   KeyboardSensor,
   PointerSensor,
   useSensor,
@@ -34,7 +35,7 @@ import { TaskItem } from './TaskItem';
 import { ActionItem } from './ActionItem';
 import { ContextMenu, useContextMenu, type MenuItem } from './ContextMenu';
 import type { SavedTask } from '@/types/config';
-import type { PresetItem } from '@/types/interface';
+import type { PresetItem, SelectedTask } from '@/types/interface';
 import { getInterfaceLangKey } from '@/i18n';
 import { useResolvedContent } from '@/services/contentResolver';
 import {
@@ -44,13 +45,21 @@ import {
   importTabConfigFromFile,
   getImportErrorType,
 } from '@/utils/tabExportImport';
-import { generateId, initializeAllOptionValues, sanitizeOptionValues } from '@/stores/helpers';
+import {
+  generateId,
+  initializeAllOptionValues,
+  getCurrentControllerAndResource,
+  sanitizeOptionValues,
+} from '@/stores/helpers';
 import { decryptPasswordOptionValues } from '@/utils/passwordOptionValues';
-import { isPretaskName } from '@/types/pretasks';
+import { isQueueTaskVisible, isQueueTaskCompatible, isPretaskName } from '@/types/pretasks';
+import { isPresetCompatible } from '@/utils/presetCompatibility';
 import { loggers } from '@/utils/logger';
 import { toast } from 'sonner';
 import clsx from 'clsx';
 import { getAllMxuSpecialTasks, getAllMxuSpecialTasksOptions } from '@/types/specialTasks.ts';
+import { taskCollisionDetection } from '@/utils/taskSorting';
+import { BuiltinSkinDecor } from './skins/BuiltinSkinDecor';
 
 /** 单个预设卡片 */
 function PresetCard({ preset, onApply }: { preset: PresetItem; onApply: () => void }) {
@@ -80,7 +89,10 @@ function PresetCard({ preset, onApply }: { preset: PresetItem; onApply: () => vo
       )}
     >
       <div className="flex items-center gap-2 mb-1.5">
-        <Sparkles className="w-4 h-4 text-accent flex-shrink-0" />
+        <PiIcon
+          icon={preset.icon}
+          fallback={<Sparkles className="w-4 h-4 text-accent flex-shrink-0" />}
+        />
         <span className="text-sm font-medium text-text-primary truncate">{label}</span>
         <span className="text-xs text-text-muted ml-auto flex-shrink-0">
           {enabledCount}/{totalCount} {t('preset.taskCount')}
@@ -228,14 +240,10 @@ function ImportConfigButton({ instanceId }: { instanceId: string }) {
 }
 
 /** 预设选择器 - 任务列表为空时显示 */
-function PresetSelector({ instanceId }: { instanceId: string }) {
-  const { projectInterface, applyPreset, skipPreset, renameInstance, resolveI18nText, language } =
-    useAppStore();
+function PresetSelector({ instanceId, presets }: { instanceId: string; presets: PresetItem[] }) {
+  const { applyPreset, skipPreset, renameInstance, resolveI18nText, language } = useAppStore();
   const { t } = useTranslation();
   const langKey = getInterfaceLangKey(language);
-
-  const presets = projectInterface?.preset;
-  if (!presets || presets.length === 0) return null;
 
   return (
     <div className="flex flex-col items-center gap-4 p-6">
@@ -271,8 +279,26 @@ function PresetSelector({ instanceId }: { instanceId: string }) {
   );
 }
 
+function TaskQueueHeading({ tasks }: { tasks: SelectedTask[] }) {
+  const { t } = useTranslation();
+  return (
+    <header className="queue-heading">
+      <h1>{t('taskList.title')}</h1>
+      {tasks.length > 0 && (
+        <span>
+          {t('workspace.selection', {
+            selected: tasks.filter(isTaskSelectedForRun).length,
+            total: tasks.length,
+          })}
+        </span>
+      )}
+    </header>
+  );
+}
+
 export function TaskList() {
   const { t } = useTranslation();
+  const state = useAppStore();
   const {
     getActiveInstance,
     reorderTasks,
@@ -285,10 +311,22 @@ export function TaskList() {
     clearLastAddedTaskId,
     projectInterface,
     skippedPresetInstanceIds,
-  } = useAppStore();
+  } = state;
 
   const instance = getActiveInstance();
   const isInstanceRunning = instance?.isRunning || false;
+  // 当前控制器/资源，未选择时回退到第一个
+  const { controllerName, resourceName } = getCurrentControllerAndResource(
+    state,
+    instance?.id ?? '',
+  );
+  const tasks = useMemo(
+    () =>
+      instance?.selectedTasks.filter((task) =>
+        isQueueTaskVisible(projectInterface, task.taskName, controllerName, resourceName),
+      ) ?? [],
+    [instance?.selectedTasks, projectInterface, controllerName, resourceName],
+  );
   const { state: menuState, showAt: showMenuAt, hide: hideMenu } = useContextMenu();
   const { importFromClipboard, importFromFile } = useImportConfigActions(instance?.id ?? '');
 
@@ -358,8 +396,11 @@ export function TaskList() {
       if (!instance) return;
       const position = { x: e.clientX, y: e.clientY };
 
-      const tasks = instance.selectedTasks;
-      const hasEnabledTasks = tasks.some((t) => t.enabled || t.runOnce);
+      const selectableTasks = tasks.filter((task) =>
+        isQueueTaskCompatible(projectInterface, task.taskName, controllerName, resourceName),
+      );
+      const allEnabled =
+        selectableTasks.length > 0 && selectableTasks.every((task) => task.enabled);
       const hasExpandedTasks = tasks.some((t) => t.expanded);
       const hasTasks = tasks.length > 0;
       const projectName = projectInterface?.name;
@@ -381,9 +422,10 @@ export function TaskList() {
               { id: 'divider-1', label: '', divider: true },
               {
                 id: 'select-all',
-                label: hasEnabledTasks ? t('contextMenu.deselectAll') : t('contextMenu.selectAll'),
-                icon: hasEnabledTasks ? Square : CheckSquare,
-                onClick: () => selectAllTasks(instance.id, !hasEnabledTasks),
+                disabled: selectableTasks.length === 0,
+                label: allEnabled ? t('contextMenu.deselectAll') : t('contextMenu.selectAll'),
+                icon: allEnabled ? Square : CheckSquare,
+                onClick: () => selectAllTasks(instance.id, !allEnabled),
               },
               {
                 id: 'collapse-all',
@@ -479,61 +521,52 @@ export function TaskList() {
       projectInterface,
       importFromClipboard,
       importFromFile,
+      tasks,
+      controllerName,
+      resourceName,
     ],
   );
 
   if (!instance) {
     return (
-      <div className="flex-1 flex items-center justify-center text-text-muted">
-        {t('taskList.noTasks')}
-      </div>
-    );
-  }
-
-  const tasks = instance.selectedTasks;
-  // pretask 伪任务作为卡片置于前置程序之上，其余任务保持在下方
-  const pretaskTasks = tasks.filter((t) => isPretaskName(t.taskName));
-  const normalTasks = tasks.filter((t) => !isPretaskName(t.taskName));
-
-  const preActions = instance.preActions ?? [];
-  const showPreActions = preActions.length > 0;
-  const canReorderPreActions = !isInstanceRunning && preActions.length > 1;
-  const hasPresets =
-    (projectInterface?.preset?.length ?? 0) > 0 && !skippedPresetInstanceIds.has(instance.id);
-
-  if (tasks.length === 0 && !showPreActions) {
-    return (
       <>
-        <div className="flex-1 overflow-y-auto" onContextMenu={handleListContextMenu}>
-          {hasPresets ? (
-            <PresetSelector instanceId={instance.id} />
-          ) : (
-            <div className="h-full flex flex-col items-center justify-center text-text-muted gap-3">
-              <ListTodo className="w-12 h-12 opacity-30" />
-              <p className="text-sm">{t('taskList.noTasks')}</p>
-              <p className="text-xs">{t('taskList.dragToReorder')}</p>
-              <ImportConfigButton instanceId={instance.id} />
-            </div>
-          )}
+        <TaskQueueHeading tasks={tasks} />
+        <div
+          data-skin-slot="task-list"
+          className="flex-1 flex items-center justify-center text-text-muted"
+        >
+          {t('taskList.noTasks')}
         </div>
-        {menuState.isOpen && (
-          <ContextMenu items={menuState.items} position={menuState.position} onClose={hideMenu} />
-        )}
       </>
     );
   }
 
-  if (tasks.length === 0) {
+  // pretask 伪任务作为卡片置于前置程序之上，其余任务保持在下方
+  const pretaskTasks = tasks.filter((t) => isPretaskName(t.taskName));
+  const normalTasks = tasks.filter((t) => !isPretaskName(t.taskName));
+  const hasVisibleTasks = pretaskTasks.length > 0 || normalTasks.length > 0;
+
+  const preActions = instance.preActions ?? [];
+  const showPreActions = preActions.length > 0;
+  const canReorderPreActions = !isInstanceRunning && preActions.length > 1;
+  const presets = (projectInterface?.preset ?? []).filter((preset) =>
+    isPresetCompatible(preset, controllerName),
+  );
+  const hasPresets = presets.length > 0 && !skippedPresetInstanceIds.has(instance.id);
+
+  if (!hasVisibleTasks) {
     return (
       <>
+        <TaskQueueHeading tasks={tasks} />
         <div
-          className="flex-1 flex flex-col overflow-y-auto p-3 gap-2"
+          data-skin-slot="task-list"
+          className={clsx('flex-1 overflow-y-auto', showPreActions && 'flex flex-col p-3 gap-2')}
           onContextMenu={handleListContextMenu}
         >
           {showPreActions && (
             <DndContext
               sensors={sensors}
-              collisionDetection={closestCenter}
+              collisionDetection={taskCollisionDetection}
               onDragEnd={handlePreActionDragEnd}
               modifiers={[restrictHorizontalMovement]}
             >
@@ -541,7 +574,7 @@ export function TaskList() {
                 items={preActions.map((a) => a.id)}
                 strategy={verticalListSortingStrategy}
               >
-                <div className="space-y-2">
+                <div data-skin-slot="task-stack" className="space-y-2">
                   {preActions.map((action, idx) => (
                     <ActionItem
                       key={action.id}
@@ -559,13 +592,34 @@ export function TaskList() {
           )}
 
           {hasPresets ? (
-            <PresetSelector instanceId={instance.id} />
+            <>
+              <PresetSelector instanceId={instance.id} presets={presets} />
+              <BuiltinSkinDecor slot="tasks" />
+            </>
           ) : (
-            <div className="flex-1 flex flex-col items-center justify-center text-text-muted gap-3 min-h-[120px]">
-              <ListTodo className="w-12 h-12 opacity-30" />
-              <p className="text-sm">{t('taskList.noTasks')}</p>
-              <p className="text-xs">{t('taskList.dragToReorder')}</p>
+            <div
+              data-skin-slot="empty-tasks"
+              className={clsx(
+                'flex flex-col items-center justify-center text-text-muted gap-3',
+                showPreActions ? 'flex-1 min-h-[120px]' : 'h-full',
+              )}
+            >
+              <span className="queue-empty-icon">
+                <ListTodo aria-hidden="true" />
+              </span>
+              <p className="text-base font-semibold text-text-primary">{t('taskList.noTasks')}</p>
+              <button
+                type="button"
+                className="queue-add-button"
+                onClick={() => setShowAddTaskPanel(true)}
+                aria-expanded={showAddTaskPanel}
+                aria-controls="add-task-panel"
+              >
+                <Plus className="size-4" />
+                {t('taskList.addTask')}
+              </button>
               <ImportConfigButton instanceId={instance.id} />
+              <BuiltinSkinDecor slot="tasks" />
             </div>
           )}
         </div>
@@ -578,18 +632,22 @@ export function TaskList() {
 
   return (
     <>
+      <TaskQueueHeading tasks={tasks} />
       <div
         ref={scrollContainerRef}
-        className="flex-1 overflow-y-auto overflow-x-hidden p-3"
+        data-skin-slot="task-list"
+        // 顶部内边距下沉到内层：滚动容器自身不能有 padding-top，
+        // 否则吸顶的任务标题上方会露出一条滚过去的内容残影。
+        className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-3 pb-3"
         onClick={() => showAddTaskPanel && setShowAddTaskPanel(false)}
         onContextMenu={handleListContextMenu}
       >
-        <div className="space-y-2">
+        <div data-skin-slot="task-groups" className="space-y-2 pt-3">
           {/* 前置任务（pretask）卡片：位于前置程序之上 */}
           {pretaskTasks.length > 0 && (
             <DndContext
               sensors={sensors}
-              collisionDetection={closestCenter}
+              collisionDetection={taskCollisionDetection}
               onDragEnd={handleDragEnd}
               modifiers={[restrictHorizontalMovement]}
             >
@@ -597,7 +655,7 @@ export function TaskList() {
                 items={pretaskTasks.map((t) => t.id)}
                 strategy={verticalListSortingStrategy}
               >
-                <div className="space-y-2">
+                <div data-skin-slot="task-stack" className="space-y-2">
                   {pretaskTasks.map((task) => (
                     <TaskItem key={task.id} instanceId={instance.id} task={task} />
                   ))}
@@ -610,7 +668,7 @@ export function TaskList() {
           {showPreActions && (
             <DndContext
               sensors={sensors}
-              collisionDetection={closestCenter}
+              collisionDetection={taskCollisionDetection}
               onDragEnd={handlePreActionDragEnd}
               modifiers={[restrictHorizontalMovement]}
             >
@@ -633,10 +691,14 @@ export function TaskList() {
             </DndContext>
           )}
 
+          {normalTasks.length === 0 && hasPresets && (
+            <PresetSelector instanceId={instance.id} presets={presets} />
+          )}
+
           {/* 任务列表 */}
           <DndContext
             sensors={sensors}
-            collisionDetection={closestCenter}
+            collisionDetection={taskCollisionDetection}
             onDragEnd={handleDragEnd}
             modifiers={[restrictHorizontalMovement]}
           >
@@ -644,7 +706,7 @@ export function TaskList() {
               items={normalTasks.map((t) => t.id)}
               strategy={verticalListSortingStrategy}
             >
-              <div className="space-y-2">
+              <div data-skin-slot="task-stack" className="space-y-2">
                 {normalTasks.map((task) => (
                   <TaskItem key={task.id} instanceId={instance.id} task={task} />
                 ))}
@@ -652,6 +714,7 @@ export function TaskList() {
             </SortableContext>
           </DndContext>
         </div>
+        <BuiltinSkinDecor slot="tasks" />
       </div>
       {menuState.isOpen && (
         <ContextMenu items={menuState.items} position={menuState.position} onClose={hideMenu} />

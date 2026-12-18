@@ -1,5 +1,5 @@
 import type { OptionValue, OptionDefinition, PresetOptionValue, TaskItem } from '@/types/interface';
-import { findSwitchCase } from '@/utils/optionHelpers';
+import { getSelectedCasesWithOptions } from '@/utils/optionHelpers';
 import type { AppState } from './types';
 
 /** 生成唯一 ID */
@@ -147,23 +147,8 @@ export const initializeAllOptionValues = (
     result[optKey] = createDefaultOptionValue(optDef);
 
     // 处理嵌套选项：根据当前默认值找到对应的 case，递归初始化其子选项
-    if (optDef.type === 'switch' || optDef.type === 'select' || !optDef.type) {
-      const currentValue = result[optKey];
-      let selectedCase;
-
-      if (optDef.type === 'switch' && 'cases' in optDef) {
-        const isChecked = currentValue.type === 'switch' && currentValue.value;
-        selectedCase = findSwitchCase(optDef.cases, isChecked);
-      } else if ('cases' in optDef) {
-        const caseName =
-          currentValue.type === 'select' ? currentValue.caseName : optDef.cases?.[0]?.name;
-        selectedCase = optDef.cases?.find((c) => c.name === caseName);
-      }
-
-      // 递归初始化嵌套选项
-      if (selectedCase?.option && selectedCase.option.length > 0) {
-        initializeAllOptionValues(selectedCase.option, allOptions, result);
-      }
+    for (const selectedCase of getSelectedCasesWithOptions(optDef, result[optKey])) {
+      initializeAllOptionValues(selectedCase.option ?? [], allOptions, result);
     }
   }
 
@@ -225,6 +210,14 @@ export const getCurrentControllerAndResource = (
     state.selectedResource[instanceId] || instance?.resourceName || pi?.resource[0]?.name;
 
   return { controllerName, resourceName };
+};
+
+export const isWin32ChildSession = (state: AppState, instanceId: string) => {
+  const { controllerName } = getCurrentControllerAndResource(state, instanceId);
+  return (
+    state.projectInterface?.controller.find((c) => c.name === controllerName)?.type ===
+    'Win32ChildSession'
+  );
 };
 
 /** 检查任务是否与指定控制器/资源兼容 */

@@ -15,6 +15,7 @@
 //! - 节点是否上报由 PI v2.9.1 的 `focus.trace` 决定：失败节点默认报，其余消息需显式开启。
 //! - 外层 SavedTask 终态失败时再产生一条可聚类的 Error Event，并可附任务级诊断证据。
 
+use super::run_completion::TaskOutcome;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -247,6 +248,9 @@ impl PendingFailureWorkers {
 const MAX_TRACED_NODES_PER_TASK: u32 = 1000;
 /// 退出时给已经开始压缩的附件一个短暂完成窗口；超时则发送无附件兜底事件。
 const FAILURE_WORKER_DRAIN_TIMEOUT: Duration = Duration::from_millis(750);
+/// 退出时等待 Sentry 客户端关闭的上限。SDK 关闭传输层时会无超时地等待在飞请求，
+/// 网络黑洞下可达数分钟，超时后放弃等待，随进程退出。
+const TELEMETRY_SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
 /// MaaFramework may finish writing an on_error screenshot shortly after the terminal
 /// callback. Poll only inside the task's evidence epoch and stop promptly on shutdown.
 const IMAGE_SETTLE_TIMEOUT: Duration = Duration::from_secs(1);
@@ -566,14 +570,38 @@ pub fn on_app_exit() {
 
     sentry::end_session_with_status(sentry::protocol::SessionStatus::Exited);
 
-    // 丢弃守卫触发 flush（上限为 shutdown_timeout）
-    if let Ok(mut slot) = TELEMETRY_GUARD.lock() {
-        *slot = None;
+    // 丢弃守卫触发 flush 与传输层关闭；关闭会等在飞请求结束，放到辅助线程并限时等待
+    let guard = TELEMETRY_GUARD.lock().ok().and_then(|mut slot| slot.take());
+    let mut shutdown_completed = true;
+    if let Some(guard) = guard {
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        // 线程创建失败时闭包会在当前线程被丢弃，ManuallyDrop 保证此时 guard 被泄漏而不是同步关闭
+        let guard = std::mem::ManuallyDrop::new(guard);
+        let spawned = std::thread::Builder::new()
+            .name("telemetry-shutdown".into())
+            .spawn(move || {
+                drop(std::mem::ManuallyDrop::into_inner(guard));
+                let _ = done_tx.send(());
+            });
+        shutdown_completed = match spawned {
+            Ok(_) => done_rx.recv_timeout(TELEMETRY_SHUTDOWN_WAIT).is_ok(),
+            Err(err) => {
+                log::warn!("[telemetry] 无法创建关闭线程: {err}");
+                false
+            }
+        };
+        if !shutdown_completed {
+            log::warn!(
+                "[telemetry] 客户端关闭超过 {:?}，放弃等待在飞请求",
+                TELEMETRY_SHUTDOWN_WAIT
+            );
+        }
     }
     log::info!(
-        "[telemetry] 已结束 Session 并 flush workers_completed={} fallback_events={}",
+        "[telemetry] 已结束 Session 并 flush workers_completed={} fallback_events={} shutdown_completed={}",
         workers_completed,
-        fallback_count
+        fallback_count,
+        shutdown_completed
     );
 }
 
@@ -594,6 +622,8 @@ fn do_init(config: &TelemetryInitConfig) {
     FAILURE_WORKERS_CLOSING.store(false, Ordering::SeqCst);
 
     let options = sentry::ClientOptions::new()
+        .before_send(super::log_secrets::redact_serializable)
+        .before_send_log(super::log_secrets::redact_serializable)
         .dsn(&config.dsn)
         .release(config.release.clone())
         .environment(config.environment.clone())
@@ -1014,7 +1044,7 @@ fn record_node_event(
     // 另外 node_id 对不上也不结算，宁可不写也不写错
     let duration_ms = matches!(
         message,
-        "Node.PipelineNode.Succeeded" | "Node.PipelineNode.Failed"
+        "Node.PipelineNode.Succeeded" | "Node.PipelineNode.Failed" | "Node.PipelineNode.Cancelled"
     )
     .then(|| {
         run.last_steps
@@ -1058,7 +1088,9 @@ fn record_node_event(
     };
 
     let span = task_span.start_child("mxu.node", node);
-    span.set_status(if message.ends_with(".Failed") {
+    span.set_status(if message.ends_with(".Cancelled") {
+        SpanStatus::Cancelled
+    } else if message.ends_with(".Failed") {
         SpanStatus::InternalError
     } else {
         SpanStatus::Ok
@@ -1097,14 +1129,14 @@ fn retain_failure_signals(
 }
 
 /// 单个 SavedTask 结束：为 child Span 打结果并 finish。
-pub fn on_task_finished(instance_id: &str, maa_task_id: i64, success: bool) {
+pub fn on_task_finished(instance_id: &str, maa_task_id: i64, outcome: TaskOutcome) {
     if !is_active() {
         return;
     }
 
     let report = if let Ok(mut runs) = RUNS.lock() {
         if let Some(run) = runs.get_mut(instance_id) {
-            if !success {
+            if outcome == TaskOutcome::Failed {
                 run.has_failed = true;
             }
             let task = run.metas.remove(&maa_task_id).unwrap_or_default();
@@ -1122,16 +1154,17 @@ pub fn on_task_finished(instance_id: &str, maa_task_id: i64, success: bool) {
                 .get(&maa_task_id)
                 .map(|span| span.get_trace_context());
             if let Some(span) = run.children.remove(&maa_task_id) {
-                span.set_data("result", if success { "success" } else { "failure" }.into());
-                span.set_status(if success {
-                    sentry::protocol::SpanStatus::Ok
-                } else {
-                    sentry::protocol::SpanStatus::InternalError
-                });
+                let status = match outcome {
+                    TaskOutcome::Succeeded => SpanStatus::Ok,
+                    TaskOutcome::Failed => SpanStatus::InternalError,
+                    TaskOutcome::Cancelled => SpanStatus::Cancelled,
+                };
+                span.set_data("result", result_label(status).into());
+                span.set_status(status);
                 span.finish();
             }
 
-            if success {
+            if outcome != TaskOutcome::Failed {
                 None
             } else {
                 let (
@@ -1741,7 +1774,9 @@ fn build_diagnostic_log_records(
     }
 
     let timestamp = SystemTime::now();
-    let chunks = serialized_log_chunks(&source.content, &attributes, context.trace_id, timestamp);
+    // Redact before splitting: a password spanning chunk boundaries must not leak as fragments.
+    let content = super::log_secrets::redact(&source.content);
+    let chunks = serialized_log_chunks(&content, &attributes, context.trace_id, timestamp);
     let chunk_count = chunks.len() as u64;
     chunks
         .into_iter()
@@ -1895,9 +1930,12 @@ fn unix_time_ms(time: SystemTime) -> Option<u64> {
         .map(|duration| duration.as_millis() as u64)
 }
 
-/// 整批运行结束：finish Transaction。
-pub fn on_run_finished(instance_id: &str) {
-    finish_run(instance_id, None);
+/// 整批运行结束；提交失败也必须失败，即使没有任务 Failed 回调。
+pub fn on_run_finished(instance_id: &str, succeeded: bool) {
+    finish_run(
+        instance_id,
+        (!succeeded).then_some(SpanStatus::InternalError),
+    );
 }
 
 /// 用户取消 / 停止：以 cancelled 结束 Transaction。
@@ -1959,6 +1997,26 @@ fn finish_run(instance_id: &str, forced_status: Option<SpanStatus>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancellation_requires_its_own_trace_opt_in() {
+        for stage in [
+            "PipelineNode",
+            "RecognitionNode",
+            "ActionNode",
+            "NextList",
+            "Recognition",
+            "Action",
+            "WaitFreezes",
+        ] {
+            let cancelled = format!("Node.{stage}.Cancelled");
+            let mut detail =
+                serde_json::json!({"focus": {format!("Node.{stage}.Failed"): {"trace": true}}});
+            assert!(!resolve_trace(&detail, &cancelled));
+            detail["focus"][&cancelled] = serde_json::json!({"trace": true});
+            assert!(resolve_trace(&detail, &cancelled));
+        }
+    }
 
     fn failure_report() -> TaskFailureReport {
         TaskFailureReport {
@@ -2113,6 +2171,38 @@ mod tests {
         assert!(linked_event_ids
             .iter()
             .all(|linked| linked == &expected_event_id));
+    }
+
+    #[test]
+    fn diagnostic_password_is_redacted_before_log_chunking() {
+        let secret = "unique-chunk-password-".repeat(1024);
+        super::super::log_secrets::register(&[secret.clone()]);
+        let source = task_diagnostics::DiagnosticLog {
+            source: "maafw.log".to_string(),
+            kind: "maafw",
+            raw_bytes: secret.len() as u64,
+            content: format!("before{secret}after"),
+        };
+        let records = build_diagnostic_log_records(
+            &source,
+            DiagnosticLogContext {
+                event_id: "00000000000000000000000000000000",
+                run_id: "run-redaction",
+                maa_task_id: 42,
+                task_name: "DailyTask",
+                failure_node: "EnterBattle",
+                failure_stage: "recognition",
+                trace_id: None,
+                span_id: None,
+            },
+        );
+        assert_eq!(
+            records
+                .iter()
+                .map(|record| record.body.as_str())
+                .collect::<String>(),
+            "before******after"
+        );
     }
 
     #[test]

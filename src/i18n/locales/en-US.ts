@@ -1,4 +1,17 @@
 export default {
+  pi: {
+    harmonyModifiers: 'HarmonyOS does not support hotkey combinations.',
+    missingHotkeyKey: 'Hotkey "{{combo}}" has no key for {{placeholder}}.',
+    PI_DISPLAY_OPTIONS_INVALID:
+      'Configure one screenshot scaling mode with positive integer dimensions.',
+    PI_DISPLAY_OPTIONS_UNSUPPORTED:
+      'This MaaFramework does not support the selected screenshot mode. Update the resource package.',
+  },
+  focus: {
+    title: 'Project notification',
+    confirmFailed: 'Could not confirm the notification. Please try again.',
+  },
+
   // Common
   common: {
     confirm: 'Confirm',
@@ -22,6 +35,13 @@ export default {
   },
 
   // Title bar
+  workspace: {
+    instances: 'Instances',
+    navigation: 'Workspace navigation',
+    device: 'Device',
+    inspector: 'Device & activity',
+    selection: '{{selected}} of {{total}} selected',
+  },
   titleBar: {
     newTab: 'New Tab',
     closeTab: 'Close Tab',
@@ -45,11 +65,28 @@ export default {
   },
 
   // Settings
+  skin: {
+    gugugagaScene: 'Gugugaga’s snowfield',
+    regionLabel: 'Skin companion',
+    state: {
+      idle: 'Idle',
+      running: 'Running',
+      success: 'Completed',
+      error: 'Failed',
+    },
+    feed: 'Feed rice',
+    poke: 'Play laughter',
+    cheer: 'Cheer on',
+    reducedMotion: 'Motion reduced',
+  },
+
   settings: {
     title: 'Settings',
     appearance: 'Appearance',
     hotkeys: 'Hotkeys',
     general: 'General',
+    scheduledUpdateCheck: 'Scheduled Update Checks',
+    scheduledUpdateCheckTime: 'Daily Check Time (Local Time)',
     taskSettings: 'Task Settings',
     taskSettingsEmpty: 'No settings available to display',
     language: 'Language',
@@ -63,6 +100,18 @@ export default {
     themeDark: 'Dark',
     accentColor: 'Accent Color',
     themeSystem: 'System',
+    skin: 'Built-in Skins',
+    skinHint:
+      'Choose a color palette and character stickers for your workspace. Try the character’s action in the preview.',
+    skinAssetLicense: 'Asset source and license',
+    skinDefault: 'Default',
+    skinDeepseek: 'Blue Fat Fish',
+    skinNaiwa: 'Naiwa',
+    skinGugugaga: 'Gugugaga',
+    skinReducedMotion: 'Reduce skin motion',
+    skinReducedMotionHint:
+      'Reduce continuous animation. Your system’s reduced motion preference also applies.',
+    skinPreview: 'Skin preview',
     showOptionPreview: 'Show Option Preview',
     showOptionPreviewHint: 'Display quick preview of options in the task list',
     openLogDir: 'Open Log Directory',
@@ -104,6 +153,9 @@ export default {
     hotkeysGlobalRegisterFailed: 'Failed to register global hotkey {{combo}}: {{error}}',
     minimizeToTray: 'Minimize to tray on close',
     minimizeToTrayHint: 'Hide to system tray instead of exiting when clicking close button',
+    singleInstance: 'Multi-instance detection',
+    singleInstanceHint:
+      'When already running from the same folder, bring the existing window to the front instead of starting a new instance (takes effect after restart)',
     autoStart: 'Launch at startup',
     autoStartHint: 'Automatically start this application when the system boots',
     autoStartInstance: 'Auto-execute on startup',
@@ -254,6 +306,11 @@ export default {
       resourceFailed: 'Resource loading failed',
       startFailed: 'Failed to start tasks',
       alreadyRunning: 'Tasks are already running or a pre-action is still in progress',
+      taskerStopping: 'Tasks are stopping. Wait for cleanup to finish before starting again.',
+      queueAlreadyRunning:
+        'Tasks are already running. Stop the current queue before starting a new run.',
+      instanceReplaced:
+        'This instance was replaced while processing the request. Select it again and retry.',
       taskNotFound: 'The specified task does not exist or has been deleted',
       noRunnableTasks: 'No runnable tasks; check the task definitions and entry configuration',
       workstationLocked: 'The computer is locked. Please unlock it before running tasks.',
@@ -269,6 +326,7 @@ export default {
 
   // Task item
   taskItem: {
+    jumpToGroup: 'Back to the start of {{name}}',
     options: 'Options',
     noOptions: 'No configurable options',
     enabled: 'Enabled',
@@ -296,6 +354,7 @@ export default {
       pending: 'Pending',
       running: 'Running',
       succeeded: 'Completed',
+      cancelled: 'Cancelled',
       failed: 'Failed',
     },
     // Task compatibility
@@ -415,11 +474,12 @@ export default {
     selectController: 'Select Controller',
     adb: 'Android Device',
     win32: 'Windows Window',
-    wlroots: 'WlRoots (Linux)',
     linux: 'Linux',
     portal: 'Portal',
     uinputWidth: 'Width (px)',
     uinputHeight: 'Height (px)',
+    uinputDimensionsRequired:
+      'Enter valid UInput screen width and height (positive integers) first.',
     playcover: 'PlayCover (macOS)',
     macos: 'macOS Window',
     macosPermissionsRequired:
@@ -436,12 +496,36 @@ export default {
     connected: 'Connected',
     disconnected: 'Disconnected',
     connectionFailed: 'Connection failed',
+    connectionSuperseded:
+      'The connection request was cancelled because the instance was removed or a newer connection was requested.',
     refreshDevices: 'Refresh Devices',
     refreshWindows: 'Refresh Windows',
     refresh: 'Refresh Devices',
     connect: 'Connect',
     disconnect: 'Disconnect',
     selectDevice: 'Select a device',
+    frameworkVersionRequired: 'This connection requires MaaFramework {{version}} or later',
+    methodInvalid: 'Invalid {{field}} in interface.json. Specify one method supported by PI.',
+    windowRegexInvalid: 'Check the window matching regular expressions in interface.json.',
+    browserEndpoint: 'Enter a CDP endpoint',
+    browserExecutable: 'Browser executable (optional)',
+    browserProfile: 'Browser user data directory (optional)',
+    childBusy: 'A Windows child session is already starting.',
+    childFailed: 'Could not connect to the Windows child session. Check system permissions.',
+    childSessionHint:
+      'Once connected, click in the fullscreen preview to use or close apps. Stopping tasks or disconnecting leaves apps running.',
+    childLaunchHint:
+      'This program runs on the main desktop. To launch an app on the child desktop, use the project’s launch task.',
+    childTerminateHint:
+      'Ending processes by name may also close apps with the same name on the main desktop. Use the project’s exit task instead.',
+    customControllerNotDeclared: 'This project does not declare the selected custom controller.',
+    customConfigInvalid:
+      'Check the custom controller’s library and config fields in interface.json.',
+    customLibraryInvalid:
+      'The custom controller library must be a readable file inside the installed project.',
+    iosCaptureMethodInvalid:
+      'Use Stream or ScreenshotService for iOS capture, or combine them with | or a comma.',
+    iosToolkitRequired: 'Install MaaToolkit alongside MaaFramework to discover iOS devices.',
     selectWindow: 'Select a window',
     noDevices: 'No devices found',
     noWindows: 'No windows found',
@@ -478,6 +562,7 @@ export default {
 
   // Screenshot preview
   screenshot: {
+    streamFailed: 'Live screenshots stopped after repeated capture failures.',
     title: 'Live Screenshot',
     autoRefresh: 'Auto Refresh',
     noScreenshot: 'No screenshot',
@@ -501,6 +586,8 @@ export default {
 
   // Logs
   logs: {
+    compactTitle: 'Logs',
+    compactHistory: 'History',
     title: 'Logs',
     clear: 'Clear',
     autoscroll: 'Auto Scroll',
@@ -510,6 +597,27 @@ export default {
     expand: 'Expand panels above',
     collapse: 'Collapse panels above',
     scrollToLogs: 'View logs',
+    // 运行历史记录
+    history: {
+      title: 'History',
+      empty: 'No history yet',
+      loadFailed: 'Failed to load history',
+      back: 'Back',
+      today: 'Today',
+      yesterday: 'Yesterday',
+      stopped: 'Stopped',
+      notRun: 'Not run',
+      prelude: 'Preparation',
+      other: 'Other',
+      logCount: '{{count}} logs',
+      expandAll: 'Expand all',
+      collapseAll: 'Collapse all',
+      durationHours: '{{h}}h {{m}}m',
+      durationMinutes: '{{m}}m {{s}}s',
+      durationSeconds: '{{s}}s',
+      clear: 'Clear history',
+      clearConfirm: 'Clear all history for this instance? This cannot be undone.',
+    },
     // Log messages
     messages: {
       // Connection messages
@@ -527,6 +635,7 @@ export default {
       // Task messages
       taskStarting: 'Task started: {{name}}',
       taskSucceeded: 'Task completed: {{name}}',
+      taskCancelled: 'Task cancelled: {{name}}',
       taskFailed: 'Task failed: {{name}}',
       stopTask: 'Stop Task',
       // Schedule messages
@@ -536,6 +645,8 @@ export default {
       agentStarted: 'Agent started',
       agentConnected: 'Agent connected',
       agentDisconnected: 'Agent disconnected',
+      agentExited:
+        'Agent process exited unexpectedly ({{status}}), tasks stopped. Please check whether system memory is full, free some memory and try again',
       agentFailed: 'Agent start failed',
       agentLogFloodWarning:
         'Agent is in a log flood state. To avoid performance issues, log display has been paused. The complete log is available in the local log file.',
@@ -600,7 +711,7 @@ export default {
     openLogDir: 'Open Log Dir',
     exportLogs: 'Export Logs',
     exportLogsHint:
-      'Pack logs and config into a zip archive, keeping newest debug images until it reaches about 24.5 MB; when "Save debug images" is on, vision images are also included',
+      'Export logs, configuration, debug images, and any MaaTrace sessions in ZIP volumes of about 24.5 MB each.',
     exportingLogs: 'Exporting logs...',
     logsExported: 'Logs exported',
     exportLogsFailed: 'Failed to export logs',
@@ -631,6 +742,20 @@ export default {
 
   // Config self-heal notices
   config: {
+    syncSaveFailed:
+      'The host could not save the configuration. Automatic saves are paused. Export your draft, or fix the problem and retry sync.',
+    draftStorageFailed:
+      'Local draft storage is unavailable. Closing this page will lose these edits. Export your unsaved changes first.',
+    draftExportFailed:
+      'Unable to export the unsaved configuration. The draft is still available; please try again.',
+    syncReloadFailed:
+      'Unable to load the host configuration. Local edits are preserved; retry synchronization before saving.',
+    retrySync: 'Retry sync',
+    unsavedDraft:
+      'Unsaved configuration changes were kept as a local draft. Export it to review and recover your edits.',
+    exportUnsavedDraft: 'Export unsaved changes',
+    syncConflict:
+      'Configuration changed elsewhere or could not be saved. Reloading the host configuration; please review it before editing again.',
     recoveredFromBackup:
       'The config file was corrupted and has been restored from the {{time}} backup',
     recoveryFailed:
@@ -640,7 +765,7 @@ export default {
   // Welcome dialog
   welcome: {
     dismiss: 'Got it',
-    viewAgain: 'View welcome message',
+    viewAgain: 'View announcements',
   },
 
   // Onboarding
@@ -673,7 +798,6 @@ export default {
   dashboard: {
     title: 'Dashboard',
     toggle: 'Dashboard View',
-    exit: 'Exit Dashboard',
     instances: 'instances',
     noInstances: 'No instances',
     running: 'Running',
@@ -730,6 +854,10 @@ export default {
     later: 'Remind Later',
     dismiss: 'Skip This Version',
     noReleaseNotes: 'No release notes available',
+    viewReleaseNotes: 'View release notes for the current version',
+    hideReleaseNotes: 'Hide release notes',
+    loadingReleaseNotes: 'Loading release notes...',
+    loadReleaseNotesFailed: 'Failed to load release notes. Please check your network and try again',
     checkFailed: 'Failed to check for updates',
     checkFailedHint: 'Please check your network connection and try again',
     downloading: 'Downloading',
@@ -746,6 +874,18 @@ export default {
     installing: 'Installing update...',
     installComplete: 'Installation Complete',
     installFailed: 'Installation Failed',
+    installErrors: {
+      gzipValidationFailed: 'Failed to validate the gzip archive',
+      packageMissing: 'Update package not found. Please download it again.',
+      packageCorrupt: 'The update package is corrupted. Please download it again. ({{detail}})',
+      extractFailed:
+        'Failed to extract the update package. It may have been blocked by security software. ({{detail}})',
+      rolledBack: 'Update failed. The previous version has been restored. ({{detail}})',
+      exeMissing:
+        'The program file is missing. It may have been deleted or quarantined by security software. Add the installation folder to the security software allowlist, then download the update again.',
+    },
+    signedAppUpdateUnsupported:
+      'In-place updates inside a macOS app bundle are unavailable. Quit the app and install the complete new version; manually replaced files require re-signing. The downloaded update is kept.',
     installNow: 'Install Now',
     installUpdate: 'Install Update',
     installStages: {
@@ -963,6 +1103,9 @@ export default {
     tempTitle: 'Looks like you ran it directly from the archive',
     tempDescription:
       'The program is running from a temporary folder. It may disappear when closed. Please extract the archive to a folder first, then run the program from there.',
+    missingInterfaceTitle: 'Run the program from the extracted folder',
+    missingInterfaceDescription:
+      'Extract the entire archive, then double-click the program in the extracted folder. Do not copy the executable on its own. To launch it from your desktop, right-click the executable in that folder and select “Send to” → “Desktop (create shortcut)”.',
     hint: 'Tip: We recommend extracting to a dedicated folder like "D:\\MaaXXX". Avoid Desktop or Downloads for easier management.',
     exit: 'Exit',
   },

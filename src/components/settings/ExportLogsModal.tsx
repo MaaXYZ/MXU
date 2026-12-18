@@ -1,6 +1,7 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Loader2, CheckCircle, XCircle, Archive, FolderOpen, Copy, Check } from 'lucide-react';
+import { ModalPortal, useModalFocusTrap } from '@/components/ui/Modal';
 
 type ExportStatus = 'exporting' | 'success' | 'error';
 
@@ -23,6 +24,17 @@ export function ExportLogsModal({
 }: ExportLogsModalProps) {
   const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const canClose = status !== 'exporting';
+
+  useModalFocusTrap({
+    active: show,
+    containerRef: panelRef,
+    initialFocusRef: panelRef,
+    onEscape: () => {
+      if (canClose) onClose();
+    },
+  });
 
   const handleCopy = useCallback(async () => {
     if (!zipPath) return;
@@ -37,14 +49,17 @@ export function ExportLogsModal({
 
   if (!show) return null;
 
-  const canClose = status !== 'exporting';
-
-  return (
+  const dialog = (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm animate-in fade-in duration-200"
       onClick={canClose ? onClose : undefined}
     >
       <div
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={t('debug.exportLogs')}
+        tabIndex={-1}
         className="mxu-overlay-surface w-full max-w-sm mx-4 bg-bg-secondary rounded-xl shadow-2xl border border-border overflow-hidden animate-in zoom-in-95 duration-200"
         onClick={(e) => e.stopPropagation()}
       >
@@ -57,7 +72,7 @@ export function ExportLogsModal({
         </div>
 
         {/* 内容区 */}
-        <div className="p-4 space-y-4">
+        <div className="p-4 space-y-4" aria-live="polite">
           {status === 'exporting' && (
             <div className="flex items-center gap-3 text-sm text-text-primary">
               <Loader2 className="w-5 h-5 animate-spin text-accent" />
@@ -107,7 +122,7 @@ export function ExportLogsModal({
             {status === 'success' && onOpen && (
               <button
                 onClick={onOpen}
-                className="flex items-center gap-1.5 px-4 py-2 text-sm bg-accent text-white hover:bg-accent-hover rounded-lg transition-colors"
+                className="flex items-center gap-1.5 px-4 py-2 text-sm accent-action rounded-lg transition-colors"
               >
                 <FolderOpen className="w-4 h-4" />
                 {t('common.open')}
@@ -124,4 +139,6 @@ export function ExportLogsModal({
       </div>
     </div>
   );
+
+  return <ModalPortal>{dialog}</ModalPortal>;
 }

@@ -1,8 +1,11 @@
-import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
+import { preferredScrollBehavior } from '@/utils/scroll';
+import { PiIcon } from './PiContent';
+import { useId, useState, useCallback, useMemo, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import {
+  CornerLeftUp,
   GripVertical,
   ChevronRight,
   X,
@@ -22,15 +25,24 @@ import { ContextMenu, useContextMenu } from './ContextMenu';
 import { Tooltip } from './ui/Tooltip';
 import { UpdatedTag } from './ui/UpdatedTag';
 import { ConfirmDialog } from './ConfirmDialog';
-import { buildListItemMenuItems, InlineNameEditor } from './listItemShared';
+import {
+  buildListItemMenuItems,
+  ChildSessionProgramHint,
+  InlineNameEditor,
+} from './listItemShared';
 import { TriStateCheckbox, getTaskCheckboxState } from './ui/TriStateCheckbox';
 import { taskStartService } from '@/services/taskStartService';
 import type { MenuItem } from './ContextMenu';
 import type { SelectedTask, CaseItem } from '@/types/interface';
-import { isMxuSpecialTask, getMxuSpecialTask, findMxuOptionByKey } from '@/types/specialTasks';
+import {
+  isMxuSpecialTask,
+  getMxuSpecialTask,
+  findMxuOptionByKey,
+  MXU_LAUNCH_TASK_NAME,
+  MXU_KILLPROC_TASK_NAME,
+} from '@/types/specialTasks';
 import { isPretaskName, getPretaskItem, buildPretaskDef } from '@/types/pretasks';
 import { getInterfaceLangKey } from '@/i18n';
-import { stripInlineRichText } from '@/utils/richText';
 import clsx from 'clsx';
 import { loggers } from '@/utils/logger';
 import { isPasswordInput } from '@/utils/passwordOptionValues';
@@ -49,9 +61,6 @@ function OptionPreviewTag({
   const truncateText = (text: string, max: number) =>
     text.length > max ? text.slice(0, max) + '…' : text;
 
-  // label 可能含行内 Markdown（图标等），预览标签空间有限，统一按纯文本处理
-  const plainLabel = stripInlineRichText(label);
-
   return (
     <span
       className={clsx(
@@ -59,12 +68,12 @@ function OptionPreviewTag({
         'text-text-tertiary',
         'max-w-[140px]',
       )}
-      title={`${plainLabel}: ${value}`}
+      title={`${label}: ${value}`}
     >
       {type === 'switch' ? (
         // Switch 类型：显示选项名 + 状态圆点
         <>
-          <span className="truncate">{truncateText(plainLabel, 6)}</span>
+          <span className="truncate">{truncateText(label, 6)}</span>
           <span
             className={clsx(
               'w-1.5 h-1.5 rounded-full flex-shrink-0',
@@ -75,7 +84,7 @@ function OptionPreviewTag({
       ) : (
         // Select/Input 类型：显示选项名: 值
         <>
-          <span className="truncate flex-shrink-0">{truncateText(plainLabel, 4)}</span>
+          <span className="truncate flex-shrink-0">{truncateText(label, 4)}</span>
           <span className="flex-shrink-0">:</span>
           <span className="truncate">{truncateText(value, 6)}</span>
         </>
@@ -272,52 +281,180 @@ function OptionListRenderer({
   };
 
   return (
-    <div className="space-y-4">
+    <div className="task-options">
       {groups.map((group, index) => {
-        if (group.type === 'switchGrid') {
-          return (
-            <SwitchGrid
-              key={`grid-${index}`}
-              instanceId={instanceId}
-              taskId={taskId}
-              items={buildSwitchGridItems(group.optionKeys)}
-              disabled={disabled}
-            />
-          );
-        }
-        const optionDef = getOptionDef(group.optionKey);
-        const optionControllerIncompatible = isOptionControllerIncompatible(
-          optionDef,
-          currentControllerName,
-        );
-        const optionResourceIncompatible = isOptionResourceIncompatible(
-          optionDef,
-          currentResourceName,
-        );
-        const optionIncompatible = optionControllerIncompatible || optionResourceIncompatible;
-        const parentIncompatibilityReason = optionControllerIncompatible
-          ? 'controller'
-          : optionResourceIncompatible
-            ? 'resource'
-            : undefined;
+        const anchorKey = group.type === 'switchGrid' ? `__grid_${index}` : group.optionKey;
+        const anchorDef =
+          group.type === 'switchGrid'
+            ? getOptionDef(group.optionKeys[0])
+            : getOptionDef(group.optionKey);
+        const anchorIsMxu =
+          (group.type === 'switchGrid' ? group.optionKeys[0] : group.optionKey)?.startsWith(
+            '__MXU_',
+          ) ?? false;
+        const anchorLabel = anchorDef
+          ? anchorIsMxu
+            ? t(anchorDef.label || '')
+            : resolveI18nText(anchorDef.label, langKey) || ''
+          : '';
         return (
-          <OptionEditor
-            key={group.optionKey}
-            instanceId={instanceId}
-            taskId={taskId}
-            optionKey={group.optionKey}
-            value={optionValues[group.optionKey]}
-            disabled={disabled || optionIncompatible}
-            controllerIncompatible={optionIncompatible}
-            parentIncompatibilityReason={parentIncompatibilityReason}
-          />
+          <div
+            key={anchorKey}
+            data-group-anchor={anchorKey}
+            data-group-label={
+              anchorLabel || (group.type === 'switchGrid' ? group.optionKeys[0] : anchorKey)
+            }
+          >
+            {group.type === 'switchGrid' ? (
+              <SwitchGrid
+                instanceId={instanceId}
+                taskId={taskId}
+                items={buildSwitchGridItems(group.optionKeys)}
+                disabled={disabled}
+              />
+            ) : (
+              <OptionEditor
+                instanceId={instanceId}
+                taskId={taskId}
+                optionKey={group.optionKey}
+                value={optionValues[group.optionKey]}
+                disabled={disabled || isGroupOptionIncompatible(group.optionKey)}
+                controllerIncompatible={isGroupOptionIncompatible(group.optionKey)}
+                parentIncompatibilityReason={
+                  isOptionControllerIncompatible(
+                    getOptionDef(group.optionKey),
+                    currentControllerName,
+                  )
+                    ? 'controller'
+                    : isOptionResourceIncompatible(
+                          getOptionDef(group.optionKey),
+                          currentResourceName,
+                        )
+                      ? 'resource'
+                      : undefined
+                }
+              />
+            )}
+          </div>
         );
       })}
     </div>
   );
+
+  function isGroupOptionIncompatible(optionKey: string): boolean {
+    const def = getOptionDef(optionKey);
+    return (
+      isOptionControllerIncompatible(def, currentControllerName) ||
+      isOptionResourceIncompatible(def, currentResourceName)
+    );
+  }
+}
+
+/** 只在选项滚到吸顶标题下方时显示当前位置。未吸顶的其他任务不参与定位。 */
+function useGroupNav(
+  panelRef: React.RefObject<HTMLDivElement | null>,
+  cardRef: React.RefObject<HTMLDivElement | null>,
+  enabled: boolean,
+) {
+  const [active, setActive] = useState<{
+    anchor: HTMLElement;
+    label: string;
+    subKey?: string;
+  } | null>(null);
+
+  useEffect(() => {
+    const panel = panelRef.current;
+    const sticky = cardRef.current?.querySelector<HTMLElement>('[data-task-sticky]');
+    const scroller = panel?.closest<HTMLElement>('[data-skin-slot="task-list"]');
+    if (!enabled || !panel || !sticky || !scroller) {
+      setActive(null);
+      return;
+    }
+
+    let observer: IntersectionObserver | undefined;
+    let frame = 0;
+    const attach = () => {
+      observer?.disconnect();
+      observer = undefined;
+      const anchors = Array.from(panel.querySelectorAll<HTMLElement>('[data-group-anchor]'));
+      const nested = anchors.map((a) => a.querySelectorAll<HTMLElement>('[data-option-depth="1"]'));
+      const top = Math.round(sticky.getBoundingClientRect().height) + 2;
+      if (nested.filter((group) => group.length).length < 2 || scroller.clientHeight <= top) {
+        setActive(null);
+        return;
+      }
+
+      // 在吸顶标题下方观察 1px 横线。分组和子项会分别进出，且不一定在同一批回调中。
+      const current = new Set<HTMLElement>();
+      observer = new IntersectionObserver(
+        (entries, source) => {
+          if (source !== observer) return;
+          for (const entry of entries) {
+            const el = entry.target as HTMLElement;
+            if (entry.isIntersecting) current.add(el);
+            else current.delete(el);
+          }
+          const targets = Array.from(current).reverse();
+          const anchor = targets.find((el) => el.hasAttribute('data-group-anchor'));
+          const label = anchor?.dataset.groupLabel;
+          if (!anchor || !label) {
+            setActive(null);
+            return;
+          }
+          const subKey = targets.find((el) => el !== anchor && anchor.contains(el))?.dataset
+            .optionKey;
+          setActive({ anchor, label, subKey });
+        },
+        {
+          root: scroller,
+          rootMargin: `-${top}px 0px -${scroller.clientHeight - top - 1}px 0px`,
+        },
+      );
+      for (const anchor of anchors) observer.observe(anchor);
+      for (const group of nested) for (const child of group) observer.observe(child);
+    };
+
+    // 选项值变化可能等高替换子树，单靠尺寸观察无法更新锚点。
+    const schedule = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(attach);
+    };
+    const resize = new ResizeObserver(schedule);
+    resize.observe(scroller);
+    resize.observe(sticky);
+    const changes = new MutationObserver(schedule);
+    changes.observe(panel, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['data-group-label', 'data-option-key'],
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      changes.disconnect();
+      resize.disconnect();
+      observer?.disconnect();
+      observer = undefined;
+    };
+  }, [enabled, panelRef, cardRef]);
+
+  if (!enabled || !active) return null;
+  const jumpTo = () => {
+    const scroller = panelRef.current?.closest('[data-skin-slot="task-list"]');
+    const sticky = cardRef.current?.querySelector('[data-task-sticky]');
+    if (!scroller || !sticky || !active.anchor.isConnected) return;
+    const top =
+      scroller.scrollTop +
+      active.anchor.getBoundingClientRect().top -
+      scroller.getBoundingClientRect().top -
+      sticky.getBoundingClientRect().height;
+    scroller.scrollTo({ top: Math.max(0, top), behavior: preferredScrollBehavior() });
+  };
+  return { label: active.label, subKey: active.subKey, jumpTo };
 }
 
 export function TaskItem({ instanceId, task }: TaskItemProps) {
+  const detailId = useId();
   const { t } = useTranslation();
   const [isEditing, setIsEditing] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
@@ -342,6 +479,8 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
     showOptionPreview,
     instanceTaskRunStatus,
     instances,
+    selectedController,
+    selectedResource,
     findMaaTaskIdBySelectedTaskId,
     basePath,
     interfaceTranslations,
@@ -361,6 +500,7 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
   // 获取任务定义 - 支持 MXU 内置特殊任务与 pretask 前置任务
   const isMxuTask = isMxuSpecialTask(task.taskName);
   const isPretask = isPretaskName(task.taskName);
+  const killSelf = task.optionValues.__MXU_KILLPROC_SELF_OPTION__;
   const mxuSpecialTask = isMxuTask ? getMxuSpecialTask(task.taskName) : null;
   const pretaskItem = isPretask ? getPretaskItem(projectInterface, task.taskName) : undefined;
   const taskDef = isMxuTask
@@ -370,12 +510,15 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
         ? buildPretaskDef(pretaskItem)
         : undefined
       : projectInterface?.task.find((t) => t.name === task.taskName);
-  const isTaskUpdated = changedTaskNames.includes(task.taskName);
 
   // 检查任务是否与当前控制器/资源兼容
   // 未选择时，使用第一个控制器/资源作为默认值判断兼容性
-  const currentControllerName = instance?.controllerName || projectInterface?.controller[0]?.name;
-  const currentResourceName = instance?.resourceName || projectInterface?.resource[0]?.name;
+  const currentControllerName =
+    selectedController[instanceId] ||
+    instance?.controllerName ||
+    projectInterface?.controller[0]?.name;
+  const currentResourceName =
+    selectedResource[instanceId] || instance?.resourceName || projectInterface?.resource[0]?.name;
   const langKey = getInterfaceLangKey(language);
 
   const isControllerIncompatible = useMemo(() => {
@@ -471,14 +614,17 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
     }
 
     // 生成新的 pipeline override 并调用后端
-    const pipelineOverride = generateTaskPipelineOverride(
-      task,
-      projectInterface,
-      currentControllerName,
-      currentResourceName,
-      useAppStore.getState().globalOptionValues,
-    );
-    maaService.overridePipeline(instanceId, maaTaskId, pipelineOverride).catch((err) => {
+    const updatePipeline = async () => {
+      const pipelineOverride = generateTaskPipelineOverride(
+        task,
+        projectInterface,
+        currentControllerName,
+        currentResourceName,
+        useAppStore.getState().globalOptionValues,
+      );
+      await maaService.overridePipeline(instanceId, maaTaskId, pipelineOverride);
+    };
+    updatePipeline().catch((err) => {
       loggers.task.error('Failed to override pipeline:', err);
     });
   }, [
@@ -524,11 +670,14 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
     transition,
   };
 
-  // 合并 sortable ref 和动画 ref
+  // 合并 sortable ref、动画 ref 与分组导航用的卡片 ref
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
   const setRefs = useCallback(
     (node: HTMLDivElement | null) => {
       setNodeRef(node);
       animationElementRef.current = node;
+      cardRef.current = node;
     },
     [setNodeRef],
   );
@@ -558,6 +707,36 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
   const hasDescription = !!resolvedDescription.html || resolvedDescription.loading;
   // 有选项或有描述时都可以展开
   const canExpand = hasOptions || hasDescription;
+  const isTaskUpdated = changedTaskNames.includes(task.taskName);
+
+  // 分组导航：把 option key 解析成显示名，供面包屑第三级使用
+  const resolveKeyLabel = useCallback(
+    (key: string) => {
+      const isMxuOption = key.startsWith('__MXU_');
+      const def = isMxuOption ? findMxuOptionByKey(key) : projectInterface?.option?.[key];
+      if (!def) return '';
+      return isMxuOption ? t(def.label || key) : resolveI18nText(def.label, langKey) || key;
+    },
+    [projectInterface?.option, resolveI18nText, langKey, t],
+  );
+  // 至少存在 2 个「带子选项的顶层分组」时，面包屑才有意义；
+  // 只有 1 个分组或者全是平铺叶子项时收起这套导航，避免噪音。
+  const hasNestedGroups = useMemo(() => {
+    const keys = taskDef?.option ?? [];
+    const groupCount = keys.filter((key) => {
+      const isMxuOption = key.startsWith('__MXU_');
+      const def = isMxuOption ? findMxuOptionByKey(key) : projectInterface?.option?.[key];
+      if (!def) return false;
+      if (def.type === 'switch') return switchHasNestedOptions(def);
+      const cases = (def as { cases?: CaseItem[] }).cases;
+      return Boolean(cases?.some((item) => (item.option?.length ?? 0) > 0));
+    }).length;
+    return groupCount >= 2;
+  }, [taskDef?.option, projectInterface?.option]);
+
+  const navEnabled = canExpand && Boolean(task.expanded) && hasNestedGroups;
+  const nav = useGroupNav(panelRef, cardRef, navEnabled);
+  const subLabel = nav?.subKey && resolveKeyLabel(nav.subKey);
 
   // 生成选项预览信息（最多显示3个）
   const optionPreviews = useMemo(() => {
@@ -823,6 +1002,7 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
   // 状态指示器颜色
   const getStatusIndicatorClass = (): string => {
     switch (taskRunStatus) {
+      case 'cancelled':
       case 'pending':
         return 'bg-text-muted';
       case 'running':
@@ -841,6 +1021,9 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
     return (
       <div
         ref={setRefs}
+        data-skin-slot="task-item"
+        data-task-status={taskRunStatus}
+        data-expanded={task.expanded}
         style={style}
         onContextMenu={handleContextMenu}
         className={clsx(
@@ -876,205 +1059,264 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
   return (
     <div
       ref={setRefs}
+      data-skin-slot="task-item"
+      data-task-status={taskRunStatus}
+      data-expanded={task.expanded}
+      data-task-enabled={task.enabled ? 'true' : 'false'}
+      data-task-title={displayName}
       style={style}
       onContextMenu={handleContextMenu}
       className={clsx(
-        'group bg-bg-secondary rounded-lg border border-border transition-shadow relative overflow-hidden',
+        // overflow-clip 裁圆角：折叠时左侧状态竖条是直角块，不裁会盖住圆角；
+        // 展开时还要给 sticky 头部让路（clip 不建滚动容器，不影响 sticky）
+        'group bg-bg-secondary rounded-lg border border-border transition-shadow relative overflow-clip',
         isDragging && 'shadow-lg opacity-50',
         taskRunStatus === 'running' && 'task-item-running',
         isAnimating && 'animate-task-slide-in',
       )}
     >
-      {/* 任务状态指示器（左侧竖条） */}
-      {taskRunStatus !== 'idle' && (
-        <div
-          className={clsx(
-            'absolute left-0 top-0 bottom-0 w-1.5 transition-colors',
-            getStatusIndicatorClass(),
-          )}
-          title={t(`taskItem.status.${taskRunStatus}`)}
-        />
-      )}
-
-      {/* 任务头部 */}
-      <div className="flex items-center gap-2 p-3">
-        {/* 拖拽手柄 */}
-        <div
-          {...attributes}
-          {...(canReorder ? listeners : {})}
-          className={clsx(
-            'p-1 rounded',
-            canReorder
-              ? 'cursor-grab active:cursor-grabbing hover:bg-bg-hover'
-              : 'cursor-not-allowed opacity-30',
-          )}
-        >
-          <GripVertical className="w-4 h-4 text-text-muted" />
-        </div>
-
-        {/* 启用复选框 - 运行时或不兼容时禁用 */}
-        <div
-          className={clsx(
-            'flex items-center relative',
-            isInstanceRunning || isIncompatible ? 'opacity-50' : '',
-          )}
-          title={
-            isIncompatible
-              ? incompatibleReason
-              : checkboxState === 'once'
-                ? t('taskItem.runOnceHint')
-                : undefined
-          }
-        >
-          <TriStateCheckbox
-            state={checkboxState}
-            disabled={isInstanceRunning || isIncompatible}
-            onClick={handleCheckboxClick}
-            onContextMenu={handleCheckboxContextMenu}
-          />
-          {/* 不兼容警告图标 */}
-          {isIncompatible && (
-            <AlertCircle className="w-3.5 h-3.5 text-warning absolute -top-1 -right-1 pointer-events-none" />
-          )}
-        </div>
-
-        {/* 任务名称 + 展开区域容器 */}
-        <div className="flex-1 flex items-center min-w-0">
-          {isEditing ? (
-            <InlineNameEditor
-              value={editName}
-              onChange={setEditName}
-              onSave={handleSaveEdit}
-              onCancel={handleCancelEdit}
-              placeholder={originalLabel}
-            />
-          ) : (
-            <>
-              {/* 任务名称：单击切换选中 */}
-              <div
-                className={clsx(
-                  'flex items-center gap-1 min-w-0 overflow-hidden',
-                  isInstanceRunning || isIncompatible ? 'cursor-not-allowed' : 'cursor-pointer',
-                )}
-                onClick={handleNameClick}
-                title={t('taskItem.clickToToggle')}
-              >
-                <span
-                  className={clsx(
-                    'min-w-0 text-sm font-medium truncate',
-                    task.enabled
-                      ? 'text-text-primary'
-                      : task.runOnce
-                        ? 'text-accent'
-                        : 'text-text-muted',
-                  )}
-                >
-                  {displayName}
-                </span>
-                {task.customName && (
-                  <span className="min-w-0 truncate text-xs text-text-muted">
-                    ({originalLabel})
-                  </span>
-                )}
-                {isTaskUpdated && (
-                  <UpdatedTag
-                    label={t('taskItem.updatedTag')}
-                    title={t('taskItem.updatedHint')}
-                    onDismiss={() => dismissChangedTask(task.taskName)}
-                  />
-                )}
-              </div>
-
-              {/* 不带选项的任务：直接显示不兼容警告 */}
-              {!canExpand && isIncompatible && (
-                <div className="flex-1 flex items-center gap-1.5 mx-2 overflow-hidden">
-                  <Tooltip content={supportedControllerHint || undefined}>
-                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-xs text-warning">
-                      <AlertCircle className="w-3 h-3" />
-                      {incompatibleReason}
-                    </span>
-                  </Tooltip>
-                </div>
-              )}
-
-              {/* 展开/折叠点击区域（包含选项预览） */}
-              {canExpand && (
-                <div
-                  onClick={() => toggleTaskExpanded(instanceId, task.id)}
-                  className="flex-1 min-w-0 flex items-center self-stretch min-h-[28px] cursor-pointer"
-                  title={task.expanded ? t('taskItem.collapse') : t('taskItem.expand')}
-                >
-                  {/* 选项预览标签 - 未展开时显示：不兼容时显示警告，否则显示选项预览 */}
-                  {!task.expanded && (
-                    <div className="flex-1 flex items-center gap-1.5 mx-2 overflow-hidden">
-                      {isIncompatible ? (
-                        <Tooltip content={supportedControllerHint || undefined}>
-                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-xs text-warning">
-                            <AlertCircle className="w-3 h-3" />
-                            {incompatibleReason}
-                          </span>
-                        </Tooltip>
-                      ) : (
-                        showOptionPreview &&
-                        optionPreviews.length > 0 &&
-                        optionPreviews.map((preview) => (
-                          <OptionPreviewTag
-                            key={preview.key}
-                            label={preview.label}
-                            value={preview.value}
-                            type={preview.type}
-                          />
-                        ))
-                      )}
-                    </div>
-                  )}
-                  {/* 展开/折叠箭头 */}
-                  <div className="flex shrink-0 items-center justify-end pl-2 ml-auto">
-                    <ChevronRight
-                      className={clsx(
-                        'w-4 h-4 text-text-secondary transition-transform duration-150 ease-out',
-                        task.expanded && 'rotate-90',
-                      )}
-                    />
-                  </div>
-                </div>
-              )}
-            </>
-          )}
-        </div>
-
-        {/* 删除按钮 - hover 时显示，运行时隐藏 */}
-        {!isEditing && canDelete && (
-          <button
-            onClick={() => {
-              if (!confirmBeforeDelete) {
-                removeTaskFromInstance(instanceId, task.id);
-                return;
-              }
-              setShowDeleteConfirm(true);
-            }}
-            className={clsx(
-              'p-1 rounded opacity-0 group-hover:opacity-100 transition-all',
-              'text-text-muted hover:bg-error/10 hover:text-error',
-            )}
-            title={t('taskItem.remove')}
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
+      {/* 吸顶块：标题行 +（展开时）面包屑，保证滚动时始终能定位 */}
+      <div
+        data-task-sticky
+        className={clsx(
+          'bg-bg-secondary',
+          // sticky 只在展开时需要；折叠卡片没有可滚动内容，省掉每张卡的 sticky 计算
+          task.expanded
+            ? 'sticky top-0 z-10 rounded-t-[inherit] border-b border-border'
+            : 'rounded-[inherit]',
         )}
+      >
+        <div data-skin-slot="task-item-head" className="relative flex items-center gap-2 p-3">
+          {/* 任务状态指示器 */}
+          {taskRunStatus !== 'idle' && (
+            <div
+              role="img"
+              aria-label={t(`taskItem.status.${taskRunStatus}`)}
+              className={clsx('task-status-mark', getStatusIndicatorClass())}
+              title={t(`taskItem.status.${taskRunStatus}`)}
+            />
+          )}
+
+          {/* 拖拽手柄 */}
+          <div
+            {...attributes}
+            {...(canReorder ? listeners : {})}
+            className={clsx(
+              'p-1 rounded',
+              canReorder
+                ? 'cursor-grab active:cursor-grabbing hover:bg-bg-hover'
+                : 'cursor-not-allowed opacity-30',
+            )}
+          >
+            <GripVertical className="w-4 h-4 text-text-muted" />
+          </div>
+
+          {/* 启用复选框 - 运行时或不兼容时禁用 */}
+          <div
+            className={clsx(
+              'flex items-center relative',
+              isInstanceRunning || isIncompatible ? 'opacity-50' : '',
+            )}
+            title={
+              isIncompatible
+                ? incompatibleReason
+                : checkboxState === 'once'
+                  ? t('taskItem.runOnceHint')
+                  : undefined
+            }
+          >
+            <TriStateCheckbox
+              title={displayName}
+              state={checkboxState}
+              disabled={isInstanceRunning || isIncompatible}
+              onClick={handleCheckboxClick}
+              onContextMenu={handleCheckboxContextMenu}
+            />
+            {/* 不兼容警告图标 */}
+            {isIncompatible && (
+              <AlertCircle className="w-3.5 h-3.5 text-warning absolute -top-1 -right-1 pointer-events-none" />
+            )}
+          </div>
+
+          <PiIcon icon={taskDef?.icon} />
+          {/* 任务名称 + 展开区域容器 */}
+          <div className="flex-1 flex items-center min-w-0">
+            {isEditing ? (
+              <InlineNameEditor
+                value={editName}
+                onChange={setEditName}
+                onSave={handleSaveEdit}
+                onCancel={handleCancelEdit}
+                placeholder={originalLabel}
+              />
+            ) : (
+              <>
+                {/* 任务名称：单击切换选中 */}
+                <div
+                  className={clsx(
+                    'flex items-center gap-1 min-w-0 overflow-hidden',
+                    isInstanceRunning || isIncompatible ? 'cursor-not-allowed' : 'cursor-pointer',
+                  )}
+                  onClick={handleNameClick}
+                  title={t('taskItem.clickToToggle')}
+                >
+                  <span
+                    className={clsx(
+                      'min-w-0 text-sm font-medium truncate',
+                      task.enabled
+                        ? 'text-text-primary'
+                        : task.runOnce
+                          ? 'text-accent'
+                          : 'text-text-muted',
+                    )}
+                  >
+                    {displayName}
+                  </span>
+                  {task.customName && (
+                    <span className="min-w-0 truncate text-xs text-text-muted">
+                      ({originalLabel})
+                    </span>
+                  )}
+                  {isTaskUpdated && (
+                    <UpdatedTag
+                      label={t('taskItem.updatedTag')}
+                      title={t('taskItem.updatedHint')}
+                      onDismiss={() => dismissChangedTask(task.taskName)}
+                    />
+                  )}
+                </div>
+
+                {/* 不带选项的任务：直接显示不兼容警告 */}
+                {!canExpand && isIncompatible && (
+                  <div className="flex-1 flex items-center gap-1.5 mx-2 overflow-hidden">
+                    <Tooltip content={supportedControllerHint || undefined}>
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-xs text-warning">
+                        <AlertCircle className="w-3 h-3" />
+                        {incompatibleReason}
+                      </span>
+                    </Tooltip>
+                  </div>
+                )}
+
+                {/* 展开/折叠点击区域（包含选项预览） */}
+                {canExpand && (
+                  <div
+                    onClick={() => toggleTaskExpanded(instanceId, task.id)}
+                    className="flex-1 min-w-6 flex items-center self-stretch min-h-[28px] cursor-pointer"
+                    title={task.expanded ? t('taskItem.collapse') : t('taskItem.expand')}
+                  >
+                    {/* 选项预览标签 - 未展开时显示：不兼容时显示警告，否则显示选项预览 */}
+                    {!task.expanded && (
+                      <div className="flex-1 flex items-center gap-1.5 mx-2 overflow-hidden">
+                        {isIncompatible ? (
+                          <Tooltip content={supportedControllerHint || undefined}>
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-xs text-warning">
+                              <AlertCircle className="w-3 h-3" />
+                              {incompatibleReason}
+                            </span>
+                          </Tooltip>
+                        ) : (
+                          showOptionPreview &&
+                          optionPreviews.length > 0 &&
+                          optionPreviews.map((preview) => (
+                            <OptionPreviewTag
+                              key={preview.key}
+                              label={preview.label}
+                              value={preview.value}
+                              type={preview.type}
+                            />
+                          ))
+                        )}
+                      </div>
+                    )}
+                    {/* 展开时：面包屑占住标题与箭头之间的空位（不再单独占一行） */}
+                    {nav && (
+                      <button
+                        type="button"
+                        className="task-group-jump ml-2 inline-flex min-w-0 overflow-hidden items-center gap-1 rounded px-1.5 min-h-6 text-xs text-text-secondary hover:bg-bg-hover hover:text-text-primary"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          nav.jumpTo();
+                        }}
+                        aria-label={t('taskItem.jumpToGroup', { name: nav.label })}
+                        title={t('taskItem.jumpToGroup', { name: nav.label })}
+                      >
+                        <CornerLeftUp aria-hidden="true" className="size-3 shrink-0" />
+                        <span className="truncate">{nav.label}</span>
+                        {subLabel && (
+                          <>
+                            <ChevronRight aria-hidden="true" className="size-3 shrink-0" />
+                            <span className="truncate">{subLabel}</span>
+                          </>
+                        )}
+                      </button>
+                    )}
+                    {/* 展开/折叠箭头 */}
+                    <button
+                      type="button"
+                      aria-controls={detailId}
+                      aria-expanded={task.expanded}
+                      aria-label={[
+                        displayName,
+                        t(task.expanded ? 'taskItem.collapse' : 'taskItem.expand'),
+                      ].join(' ')}
+                      className="flex shrink-0 items-center justify-end min-h-7 pl-2 ml-auto"
+                    >
+                      <ChevronRight
+                        className={clsx(
+                          'w-4 h-4 text-text-secondary transition-transform duration-150 ease-out',
+                          task.expanded && 'rotate-90',
+                        )}
+                      />
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+
+          {/* 删除按钮 - 悬停或聚焦时显示，运行时隐藏 */}
+          {!isEditing && canDelete && (
+            <button
+              onClick={() => {
+                if (!confirmBeforeDelete) {
+                  removeTaskFromInstance(instanceId, task.id);
+                  return;
+                }
+                setShowDeleteConfirm(true);
+              }}
+              className={clsx(
+                'p-1 rounded row-action transition-all',
+                'text-text-muted hover:bg-error/10 hover:text-error',
+              )}
+              title={t('taskItem.remove')}
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
       </div>
+
+      {(task.taskName === MXU_LAUNCH_TASK_NAME || isPretask) && (
+        <ChildSessionProgramHint instanceId={instanceId} />
+      )}
+      {task.taskName === MXU_KILLPROC_TASK_NAME &&
+        killSelf?.type === 'switch' &&
+        !killSelf.value && <ChildSessionProgramHint instanceId={instanceId} terminate />}
 
       {/* 展开面板（描述和/或选项）- 使用 grid 动画实现平滑展开/折叠 */}
       {canExpand && (
         <div
           className="grid transition-[grid-template-rows] duration-150 ease-out"
+          id={detailId}
+          inert={!task.expanded}
           style={{ gridTemplateRows: task.expanded ? '1fr' : '0fr' }}
         >
           <div className={clsx('min-h-0', task.expanded ? 'overflow-visible' : 'overflow-hidden')}>
-            <div className="border-t border-border bg-bg-tertiary p-3 rounded-b-lg">
+            <div ref={panelRef} className="task-details bg-bg-tertiary">
               {/* 任务描述 */}
               {hasDescription && (
-                <div className={hasOptions || isIncompatible ? 'mb-5' : ''}>
+                <div className={hasOptions || isIncompatible ? 'mb-3' : ''}>
                   <DescriptionContent
                     html={resolvedDescription.html}
                     loading={resolvedDescription.loading}

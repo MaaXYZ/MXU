@@ -1,5 +1,9 @@
 import type { KeyboardEvent } from 'react';
+import { useTranslation } from 'react-i18next';
+import { useAppStore } from '@/stores/appStore';
+import { isWin32ChildSession } from '@/stores/helpers';
 import {
+  AlertTriangle,
   ChevronUp,
   ChevronDown,
   ChevronsUp,
@@ -14,6 +18,30 @@ import {
 } from 'lucide-react';
 import type { MenuItem } from './ContextMenu';
 import clsx from 'clsx';
+
+export function ChildSessionProgramHint({
+  instanceId,
+  terminate = false,
+}: {
+  instanceId: string;
+  terminate?: boolean;
+}) {
+  const { t } = useTranslation();
+  const childSession = useAppStore((state) => isWin32ChildSession(state, instanceId));
+  if (!childSession) return null;
+
+  return (
+    <p
+      className={clsx(
+        'flex items-start gap-1.5 px-3 py-2 text-xs leading-relaxed',
+        terminate ? 'bg-error/10 text-error' : 'bg-warning/10 text-warning',
+      )}
+    >
+      <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+      {t(terminate ? 'controller.childTerminateHint' : 'controller.childLaunchHint')}
+    </p>
+  );
+}
 
 // ---------------------------------------------------------------------------
 // 右键菜单构建器 — TaskItem 和 ActionItem 复用
