@@ -617,6 +617,9 @@ export default {
     tabBarTitle: '管理多個配置',
     tabBarMessage:
       '透過頂部標籤頁可以新建或切換不同的配置——例如一個用於日常掛機，另一個用於即時小工具，各配置的任務和裝置設定互相獨立。',
+    taskOptionsTitle: '展開任務選項',
+    taskOptionsMessage:
+      '任務卡片預設摺疊，點擊卡片右側的箭頭即可展開或收起選項，查看並設定該任務的詳細設定。',
     next: '下一步',
     prev: '上一步',
     gotIt: '知道了',

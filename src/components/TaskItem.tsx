@@ -987,6 +987,7 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
               {/* 展开/折叠点击区域（包含选项预览） */}
               {canExpand && (
                 <div
+                  data-onboarding-task-expand
                   onClick={() => toggleTaskExpanded(instanceId, task.id)}
                   className="flex-1 min-w-0 flex items-center self-stretch min-h-[28px] cursor-pointer"
                   title={task.expanded ? t('taskItem.collapse') : t('taskItem.expand')}

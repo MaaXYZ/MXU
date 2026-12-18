@@ -72,6 +72,30 @@ export function OnboardingOverlay() {
 
     startedRef.current = true;
 
+    // 优先高亮可展开任务卡片上的展开区域；没有可展开任务时退回整个任务列表区域
+    const taskOptionsTarget = document.querySelector('[data-onboarding-task-expand]')
+      ? '[data-onboarding-task-expand]'
+      : document.getElementById('task-list')
+        ? '#task-list'
+        : null;
+    const taskOptionsStep: DriveStep | null = taskOptionsTarget
+      ? {
+          element: taskOptionsTarget,
+          popover: {
+            title: t('onboarding.taskOptionsTitle'),
+            description: t('onboarding.taskOptionsMessage'),
+            side: 'right',
+            align: 'center',
+            showButtons: ['next'],
+            doneBtnText: t('onboarding.gotIt'),
+            onNextClick: (_el, _step, { driver: d }) => {
+              tourFinishedRef.current = true;
+              d.moveNext();
+            },
+          },
+        }
+      : null;
+
     const steps: DriveStep[] = [
       {
         element: '#connection-panel',
@@ -108,13 +132,19 @@ export function OnboardingOverlay() {
           side: 'top',
           align: 'center',
           showButtons: ['next'],
+          nextBtnText: t('onboarding.next'),
           doneBtnText: t('onboarding.gotIt'),
           onNextClick: (_el, _step, { driver: d }) => {
-            tourFinishedRef.current = true;
-            d.moveNext();
+            if (taskOptionsStep) {
+              setTimeout(() => d.moveNext(), 150);
+            } else {
+              tourFinishedRef.current = true;
+              d.moveNext();
+            }
           },
         },
       },
+      ...(taskOptionsStep ? [taskOptionsStep] : []),
     ];
 
     try {

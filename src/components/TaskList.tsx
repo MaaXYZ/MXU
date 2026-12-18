@@ -484,7 +484,7 @@ export function TaskList() {
 
   if (!instance) {
     return (
-      <div className="flex-1 flex items-center justify-center text-text-muted">
+      <div id="task-list" className="flex-1 flex items-center justify-center text-text-muted">
         {t('taskList.noTasks')}
       </div>
     );
@@ -504,7 +504,11 @@ export function TaskList() {
   if (tasks.length === 0 && !showPreActions) {
     return (
       <>
-        <div className="flex-1 overflow-y-auto" onContextMenu={handleListContextMenu}>
+        <div
+          id="task-list"
+          className="flex-1 overflow-y-auto"
+          onContextMenu={handleListContextMenu}
+        >
           {hasPresets ? (
             <PresetSelector instanceId={instance.id} />
           ) : (
@@ -527,6 +531,7 @@ export function TaskList() {
     return (
       <>
         <div
+          id="task-list"
           className="flex-1 flex flex-col overflow-y-auto p-3 gap-2"
           onContextMenu={handleListContextMenu}
         >
@@ -579,6 +584,7 @@ export function TaskList() {
   return (
     <>
       <div
+        id="task-list"
         ref={scrollContainerRef}
         className="flex-1 overflow-y-auto overflow-x-hidden p-3"
         onClick={() => showAddTaskPanel && setShowAddTaskPanel(false)}
