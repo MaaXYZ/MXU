@@ -36,7 +36,6 @@ export default {
     device: '기기',
     inspector: '기기 및 실행 상태',
     selection: '{{total}}개 중 {{selected}}개 선택',
-    back: '작업 공간으로 돌아가기',
   },
   titleBar: {
     newTab: '새 탭',
@@ -773,7 +772,6 @@ export default {
   dashboard: {
     title: '대시보드',
     toggle: '대시보드 보기',
-    exit: '대시보드 나가기',
     instances: '개의 인스턴스',
     noInstances: '인스턴스가 없습니다',
     running: '실행 중',

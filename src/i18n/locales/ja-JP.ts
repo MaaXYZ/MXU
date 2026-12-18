@@ -37,7 +37,6 @@ export default {
     device: 'デバイス',
     inspector: 'デバイスと実行状況',
     selection: '{{total}} 件中 {{selected}} 件を選択',
-    back: 'ワークスペースに戻る',
   },
   titleBar: {
     newTab: '新しいタブ',
@@ -789,7 +788,6 @@ export default {
   dashboard: {
     title: 'ダッシュボード',
     toggle: 'ダッシュボード表示',
-    exit: 'ダッシュボードを終了',
     instances: '件のインスタンス',
     noInstances: 'インスタンスがありません',
     running: '実行中',

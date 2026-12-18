@@ -6,6 +6,8 @@ mod mxu_actions;
 pub mod screenshot_service;
 #[cfg(windows)]
 pub mod single_instance;
+#[cfg(windows)]
+mod sleep_inhibitor;
 mod tray;
 mod web_server;
 pub mod ws_broadcast;
@@ -286,6 +288,10 @@ pub fn run() {
                     log::warn!("MaaFramework directory not found: {:?}", maafw_dir);
                 }
             }
+
+            // 任务运行期间阻止系统休眠与息屏
+            #[cfg(windows)]
+            sleep_inhibitor::spawn_monitor(maa_state.clone());
 
             // DLL 加载完成后再注册 maa_state（确保 lib_dir 已设置）
             app.manage(maa_state);

@@ -29,6 +29,7 @@ import { preservesTaskRun } from '@/utils/taskErrors';
 import { buildTaskOptionSummary } from '@/services/telemetryService';
 import { collectPasswordPlaintextsFromRunnableTasks } from '@/utils/passwordOptionValues';
 import { ContextMenu, useContextMenu, type MenuItem } from './ContextMenu';
+import { ModalPortal, useModalFocusTrap } from './ui/Modal';
 import { FrameRateSelector, getFrameInterval } from './FrameRateSelector';
 import { resolveI18nText } from '@/services/contentResolver';
 import { loggers, generateTaskPipelineOverride } from '@/utils';
@@ -68,6 +69,7 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
   const { t } = useTranslation();
   const {
     instances,
+    instanceStarting,
     instanceConnectionStatus,
     instanceTaskStatus,
     instanceScreenshotStreaming,
@@ -104,7 +106,9 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
   const [screenshot, setScreenshot] = useState<Blob | null>(null);
   const screenshotUrl = useObjectUrl(screenshot);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [isStarting, setIsStarting] = useState(false);
+  const fullscreenRef = useRef<HTMLDivElement>(null);
+  const instanceButtonRef = useRef<HTMLButtonElement>(null);
+  const isStarting = !!instanceStarting[instanceId];
   const [isStopping, setIsStopping] = useState(false);
   const connectionVersion = useRef(0);
 
@@ -242,11 +246,10 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
         }
       } else {
         // 启动任务
-        if (!canRun) return;
-
-        setIsStarting(true);
-        // 启动流程中 isRunning 尚未置位，标记启动中以阻止自动安装更新替换文件
-        useAppStore.getState().beginInstanceStarting(instanceId);
+        // 与快捷键、托盘和定时任务共享启动状态，避免同时提交同一实例。
+        const state = useAppStore.getState();
+        if (!canRun || state.instanceStarting[instanceId]) return;
+        state.beginInstanceStarting(instanceId);
 
         try {
           const checkboxViolations = validateInstanceCheckboxCounts(
@@ -268,7 +271,6 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
               log.warn(`[${instanceName}] ${message}`);
               addLog(instanceId, { type: 'error', message });
             }
-            setIsStarting(false);
             return;
           }
 
@@ -319,7 +321,6 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
 
           if (runnableTasks.length === 0) {
             log.warn(`[${instanceName}] 没有可执行的任务`);
-            setIsStarting(false);
             return;
           }
 
@@ -408,8 +409,6 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
           });
 
           log.info(`[${instanceName}] 任务已提交, task_ids:`, startedTaskIds);
-
-          setIsStarting(false);
         } catch (err) {
           log.error(`[${instanceName}] 任务启动异常:`, err);
           addLog(instanceId, {
@@ -419,7 +418,6 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
           if (preservesTaskRun(err)) {
             const backendStates = await maaService.getAllStates();
             if (backendStates) useAppStore.getState().restoreBackendStates(backendStates);
-            setIsStarting(false);
             return;
           }
           // Backend startup owns rollback; do not stop a later client's run.
@@ -427,9 +425,8 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
           setInstanceTaskStatus(instanceId, 'Failed');
           setInstanceCurrentTaskId(instanceId, null);
           clearScheduleExecution(instanceId);
-          setIsStarting(false);
         } finally {
-          useAppStore.getState().endInstanceStarting(instanceId);
+          state.endInstanceStarting(instanceId);
         }
       }
     },
@@ -472,7 +469,10 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
   // A new connection starts live view. A pause lasts until the next connection.
   useEffect(() => {
     setInstanceScreenshotStreaming(instanceId, isConnected);
-    if (!isConnected) setScreenshot(null);
+    if (!isConnected) {
+      setScreenshot(null);
+      setIsFullscreen(false);
+    }
     return () => {
       connectionVersion.current++;
     };
@@ -486,31 +486,14 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
     setScreenshot,
   );
 
-  // 全屏模式切换
-  const toggleFullscreen = useCallback(
-    (e?: React.MouseEvent) => {
-      e?.stopPropagation();
-      setIsFullscreen(!isFullscreen);
+  useModalFocusTrap({
+    active: isFullscreen && !!screenshotUrl,
+    containerRef: fullscreenRef,
+    onEscape: () => {
+      // 预览内的右键菜单会自行处理本次 Escape。
+      if (!menuState.isOpen) setIsFullscreen(false);
     },
-    [isFullscreen],
-  );
-
-  // ESC 键退出全屏
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && isFullscreen) {
-        setIsFullscreen(false);
-      }
-    };
-
-    if (isFullscreen) {
-      document.addEventListener('keydown', handleKeyDown);
-    }
-
-    return () => {
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [isFullscreen]);
+  });
 
   // 保存截图
   const saveScreenshot = useCallback(async () => {
@@ -589,10 +572,14 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
         { id: 'divider-1', label: '', divider: true },
         {
           id: 'fullscreen',
-          label: t('contextMenu.fullscreen'),
+          label: t(isFullscreen ? 'screenshot.exitFullscreen' : 'contextMenu.fullscreen'),
           icon: Maximize2,
           disabled: !screenshotUrl,
-          onClick: () => setIsFullscreen(true),
+          onClick: () => {
+            // 菜单项随即卸载，把焦点交回卡片，供预览关闭时恢复。
+            if (!isFullscreen) instanceButtonRef.current?.focus({ preventScroll: true });
+            setIsFullscreen(!isFullscreen);
+          },
         },
         { id: 'divider-2', label: '', divider: true },
         {
@@ -627,6 +614,7 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
       instanceId,
       isConnected,
       isStreaming,
+      isFullscreen,
       screenshotUrl,
       setInstanceScreenshotStreaming,
       forceRefresh,
@@ -637,7 +625,7 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
     ],
   );
 
-  return (
+  const card = (
     <div
       onClick={onSelect}
       onContextMenu={handleContextMenu}
@@ -713,6 +701,7 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
           {/* 左侧：实例名称 + 控制器/设备信息 */}
           <div className="flex items-center gap-2 min-w-0 flex-1">
             <button
+              ref={instanceButtonRef}
               type="button"
               onClick={(event) => {
                 event.stopPropagation();
@@ -800,68 +789,75 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
           <div className="absolute inset-0 rounded-xl border-2 border-green-500/50 animate-pulse" />
         </div>
       )}
+    </div>
+  );
 
-      {/* 右键菜单 */}
+  // Portal 中的点击仍沿 React 组件树冒泡，菜单和预览不能放在可点击卡片里。
+  return (
+    <>
+      {card}
       {menuState.isOpen && (
         <ContextMenu items={menuState.items} position={menuState.position} onClose={hideMenu} />
       )}
 
       {/* 全屏模态框 */}
       {isFullscreen && screenshotUrl && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-8"
-          onClick={toggleFullscreen}
-        >
-          {/* 卡片容器 */}
+        <ModalPortal>
           <div
-            className="mxu-overlay-surface relative bg-bg-secondary rounded-xl border border-border shadow-2xl max-w-[90vw] max-h-[90vh] flex flex-col overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-            onContextMenu={handleContextMenu}
+            className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-8"
+            onClick={() => setIsFullscreen(false)}
           >
-            {/* 卡片标题栏 */}
-            <div className="flex items-center justify-between px-4 py-3 border-b border-border bg-bg-tertiary/50">
-              <div className="flex items-center gap-2">
-                <Monitor className="w-4 h-4 text-text-secondary" />
-                <span className="text-sm font-medium text-text-primary">{instanceName}</span>
-                {/* 流模式指示器 */}
-                {isStreaming && (
-                  <div className="flex items-center gap-1 px-2 py-0.5 bg-success rounded text-on-accent text-xs ml-2">
-                    <span className="w-1.5 h-1.5 bg-current rounded-full animate-pulse" />
-                    LIVE
-                  </div>
-                )}
+            {/* 卡片容器 */}
+            <div
+              ref={fullscreenRef}
+              role="dialog"
+              aria-modal="true"
+              aria-label={instanceName}
+              className="mxu-overlay-surface relative bg-bg-secondary rounded-xl border border-border shadow-2xl max-w-[90vw] max-h-[90vh] flex flex-col overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+              onContextMenu={handleContextMenu}
+            >
+              {/* 卡片标题栏 */}
+              <div className="flex items-center justify-between px-4 py-3 border-b border-border bg-bg-tertiary/50">
+                <div className="flex items-center gap-2">
+                  <Monitor className="w-4 h-4 text-text-secondary" />
+                  <span className="text-sm font-medium text-text-primary">{instanceName}</span>
+                  {/* 流模式指示器 */}
+                  {isStreaming && (
+                    <div className="flex items-center gap-1 px-2 py-0.5 bg-success rounded text-on-accent text-xs ml-2">
+                      <span className="w-1.5 h-1.5 bg-current rounded-full animate-pulse" />
+                      LIVE
+                    </div>
+                  )}
+                </div>
+                <button
+                  onClick={() => setIsFullscreen(false)}
+                  className="p-1.5 rounded-md hover:bg-bg-hover text-text-secondary hover:text-text-primary transition-colors"
+                  title={t('screenshot.exitFullscreen')}
+                >
+                  <X className="w-5 h-5" />
+                </button>
               </div>
-              <button
-                onClick={toggleFullscreen}
-                className="p-1.5 rounded-md hover:bg-bg-hover text-text-secondary hover:text-text-primary transition-colors"
-                title={t('screenshot.exitFullscreen')}
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
 
-            {/* 图片内容区 */}
-            <div className="p-4 bg-bg-primary flex items-center justify-center overflow-auto">
-              <img
-                src={screenshotUrl}
-                alt="Screenshot"
-                className="max-w-full max-h-[calc(90vh-80px)] object-contain rounded-md"
-              />
+              {/* 图片内容区 */}
+              <div className="p-4 bg-bg-primary flex items-center justify-center overflow-auto">
+                <img
+                  src={screenshotUrl}
+                  alt="Screenshot"
+                  className="max-w-full max-h-[calc(90vh-80px)] object-contain rounded-md"
+                />
+              </div>
             </div>
           </div>
-        </div>
+        </ModalPortal>
       )}
-    </div>
+    </>
   );
 }
 
-interface DashboardViewProps {
-  onClose?: () => void;
-}
-
-export function DashboardView({ onClose }: DashboardViewProps) {
+export function DashboardView() {
   const { t } = useTranslation();
-  const { instances, activeInstanceId, setActiveInstance, toggleDashboardView } = useAppStore();
+  const { instances, activeInstanceId, openInstance } = useAppStore();
 
   // 实例网格对齐方式：left / center / right
   const [align, setAlign] = useState<'left' | 'center' | 'right'>('center');
@@ -873,13 +869,6 @@ export function DashboardView({ onClose }: DashboardViewProps) {
       const next = Math.min(1.5, Math.max(0.6, prev + delta));
       return Math.round(next * 100) / 100;
     });
-  };
-
-  const handleClose = onClose ?? toggleDashboardView;
-
-  const handleSelectInstance = (instanceId: string) => {
-    setActiveInstance(instanceId);
-    handleClose();
   };
 
   return (
@@ -968,16 +957,7 @@ export function DashboardView({ onClose }: DashboardViewProps) {
           </div>
         </div>
 
-        {/* 右侧：帧率 + 退出按钮 */}
-        <div className="flex items-center gap-2">
-          <FrameRateSelector compact />
-          <button
-            onClick={handleClose}
-            className="px-3 py-1.5 text-sm bg-bg-hover hover:bg-bg-active text-text-secondary rounded-lg transition-colors"
-          >
-            {t('dashboard.exit')}
-          </button>
-        </div>
+        <FrameRateSelector compact />
       </header>
       {/* 实例网格 */}
       <div className="flex-1 min-h-0 overflow-auto p-3 sm:p-5 lg:p-6">
@@ -1019,7 +999,7 @@ export function DashboardView({ onClose }: DashboardViewProps) {
                   instanceId={instance.id}
                   instanceName={instance.name}
                   isActive={instance.id === activeInstanceId}
-                  onSelect={() => handleSelectInstance(instance.id)}
+                  onSelect={() => openInstance(instance.id)}
                 />
               ))}
             </div>
