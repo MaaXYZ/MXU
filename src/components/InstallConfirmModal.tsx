@@ -1,5 +1,6 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
+import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import {
   X,
   Download,
@@ -57,8 +58,6 @@ export function InstallConfirmModal() {
     setInstallError,
     setJustUpdatedInfo,
     resetInstallState,
-    autoInstallPending,
-    setAutoInstallPending,
   } = useAppStore();
 
   const currentVersion = projectInterface?.version || '';
@@ -69,9 +68,12 @@ export function InstallConfirmModal() {
 
   // 开始安装
   const handleInstall = useCallback(async () => {
-    if (!downloadSavePath || !basePath || !updateInfo) return;
+    if (!downloadSavePath || !basePath || !updateInfo) {
+      setInstallStatus('failed');
+      setInstallError(t('mirrorChyan.installFailed'));
+      return;
+    }
 
-    setInstallStatus('installing');
     setInstallError(null);
     setInstallStage('');
     setRestartFailed(false);
@@ -94,6 +96,7 @@ export function InstallConfirmModal() {
         },
       });
 
+      if (success === 'restarting') return;
       if (success) {
         setInstallStatus('completed');
       } else {
@@ -168,99 +171,23 @@ export function InstallConfirmModal() {
     setShowInstallConfirmModal(false); // 否则弹窗会盖住设置页
   }, [openUpdateSettings, setShowInstallConfirmModal]);
 
-  // 用于追踪是否已触发自动安装，避免重复执行
-  const autoInstallTriggered = useRef(false);
   // 用于追踪是否已触发自动重启，避免重复执行
   const autoRestartTriggered = useRef(false);
 
-  // 当模态框打开且 installStatus 为 'installing' 时自动开始安装
+  // 手动、自动和重启后恢复安装都只触发一次。失败后允许用户再次安装。
+  const installStarted = useRef(false);
   useEffect(() => {
-    if (
-      showInstallConfirmModal &&
-      installStatus === 'installing' &&
-      !autoInstallTriggered.current
-    ) {
-      autoInstallTriggered.current = true;
-      // 实际执行安装逻辑
-      (async () => {
-        if (!downloadSavePath || !basePath || !updateInfo) {
-          setInstallStatus('failed');
-          setInstallError('下载路径无效');
-          return;
-        }
-
-        setInstallError(null);
-        setInstallStage('');
-
-        try {
-          const success = await installUpdate({
-            zipPath: downloadSavePath,
-            targetDir: basePath,
-            dataPath,
-            newVersion: updateInfo.versionName,
-            projectName,
-            onProgress: (stage, detail) => {
-              const stageText = t(`mirrorChyan.installStages.${stage}`, stage);
-              if (detail) {
-                const detailText = t(`mirrorChyan.installStages.${detail}`, detail);
-                setInstallStage(`${stageText} (${detailText})`);
-              } else {
-                setInstallStage(stageText);
-              }
-            },
-          });
-
-          if (success) {
-            setInstallStatus('completed');
-          } else {
-            setInstallStatus('failed');
-            setInstallError(t('mirrorChyan.installFailed'));
-          }
-        } catch (error) {
-          loggers.ui.error('安装失败:', error instanceof Error ? error.message : error);
-          setInstallStatus('failed');
-          setInstallError(formatInstallError(error, t));
-        }
-      })();
-    }
-
-    // 重置标志当模态框关闭时
     if (!showInstallConfirmModal) {
-      autoInstallTriggered.current = false;
       autoRestartTriggered.current = false;
       setRestartFailed(false);
     }
-  }, [
-    showInstallConfirmModal,
-    installStatus,
-    downloadSavePath,
-    basePath,
-    dataPath,
-    updateInfo,
-    projectName,
-    setInstallStatus,
-    setInstallError,
-    t,
-  ]);
-
-  // 自动安装：由 tryAutoInstallUpdate 触发，通过 autoInstallPending 标记
-  useEffect(() => {
-    if (showInstallConfirmModal && autoInstallPending && installStatus === 'idle') {
-      setAutoInstallPending(false);
-      // 标记已触发，防止 handleInstall 设置 installStatus='installing' 后
-      // 上方的 installStatus==='installing' effect 再次调用 installUpdate（竞态双发）
-      autoInstallTriggered.current = true;
-      handleInstall();
+    if (installStatus !== 'installing') installStarted.current = false;
+    else if (showInstallConfirmModal && !installStarted.current) {
+      installStarted.current = true;
+      void handleInstall();
     }
-  }, [
-    showInstallConfirmModal,
-    autoInstallPending,
-    installStatus,
-    setAutoInstallPending,
-    handleInstall,
-  ]);
+  }, [showInstallConfirmModal, installStatus, handleInstall]);
 
-  // 判断当前是否为可执行安装程序（exe/dmg）
   const isExeInstaller = downloadSavePath && isExecutableInstaller(downloadSavePath);
 
   // 安装完成后自动重启（对于可执行安装程序什么都不做，让安装程序自己处理）
@@ -327,7 +254,11 @@ export function InstallConfirmModal() {
               {isJustUpdatedMode
                 ? t('mirrorChyan.updateCompleteTitle')
                 : isInstallComplete
-                  ? t('mirrorChyan.installComplete')
+                  ? t(
+                      isExeInstaller
+                        ? 'mirrorChyan.installerOpened'
+                        : 'mirrorChyan.installComplete',
+                    )
                   : t('mirrorChyan.releaseNotes')}
             </span>
             <span className="font-mono text-sm text-accent font-semibold">
@@ -474,7 +405,7 @@ export function InstallConfirmModal() {
           {/* 下载完成，可以安装 */}
           {!isJustUpdatedMode && isDownloadComplete && installStatus === 'idle' && (
             <button
-              onClick={handleInstall}
+              onClick={() => setInstallStatus('installing')}
               className="flex items-center gap-2 px-4 py-2 text-sm accent-action rounded-lg transition-colors"
             >
               <Download className="w-4 h-4" />
@@ -502,12 +433,33 @@ export function InstallConfirmModal() {
               >
                 {t('common.close')}
               </button>
+              {downloadSavePath?.toLowerCase().endsWith('.dmg') && (
+                <>
+                  <button
+                    className="px-4 py-2 text-sm text-text-secondary"
+                    onClick={() => {
+                      clearPendingUpdateInfo();
+                      useAppStore.getState().resetDownloadState();
+                      handleClose();
+                    }}
+                  >
+                    {t('mirrorChyan.discardDmg')}
+                  </button>
+                  <button
+                    className="px-4 py-2 text-sm text-text-secondary"
+                    onClick={() => {
+                      void revealItemInDir(downloadSavePath).catch((error) =>
+                        loggers.ui.warn('Failed to reveal DMG', error),
+                      );
+                    }}
+                  >
+                    {t('mirrorChyan.openFolder')}
+                  </button>
+                </>
+              )}
               {!restartFailed && (
                 <button
-                  onClick={() => {
-                    resetInstallState();
-                    handleInstall();
-                  }}
+                  onClick={() => setInstallStatus('installing')}
                   className="flex items-center gap-2 px-4 py-2 text-sm accent-action rounded-lg transition-colors"
                 >
                   <RefreshCw className="w-4 h-4" />

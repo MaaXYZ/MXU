@@ -1291,7 +1291,9 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
   // 启动流程中 isRunning 尚未置位，从第一个异步检查起就标记启动中，阻止自动安装更新替换文件
   const startTasksForInstance = useCallback(
     async (targetInstance: Instance, options?: TaskStartOptions): Promise<boolean> => {
-      const { beginInstanceStarting, endInstanceStarting } = useAppStore.getState();
+      const { beginInstanceStarting, endInstanceStarting, backendOS, installStatus } =
+        useAppStore.getState();
+      if (backendOS === 'macos' && installStatus === 'installing') return false;
       beginInstanceStarting(targetInstance.id);
       try {
         return await runStartTasksForInstance(targetInstance, options);

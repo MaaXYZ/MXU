@@ -862,7 +862,14 @@ export default {
       'macOS 앱 번들 내부를 덮어쓰는 업데이트는 지원하지 않습니다. 앱을 종료하고 새 버전 전체를 설치하세요. 파일을 수동으로 교체한 경우 다시 서명해야 합니다. 다운로드한 업데이트 파일은 유지됩니다.',
     installNow: '지금 설치',
     installUpdate: '업데이트 설치',
+    dmgManual: '앱 폴더에 쓸 수 없습니다. Finder에서 디스크 이미지를 열고 수동으로 설치하세요.',
+    discardDmg: '업데이트 취소',
+    dmgBusy: '작업이 끝난 후 업데이트하세요.',
+    dmgFailed:
+      '업데이트를 확인하거나 설치하지 못했습니다. 기존 앱과 디스크 이미지는 유지됩니다. dmg-update.log를 확인하세요.',
+    dmgRestored: '새 버전을 시작할 수 없어 이전 버전을 복원했습니다.',
     installStages: {
+      preparingDmg: '디스크 이미지를 확인하고 다시 시작할 준비 중…',
       extracting: '압축 해제 중...',
       checking: '업데이트 유형 확인 중...',
       applying: '업데이트 적용 중...',

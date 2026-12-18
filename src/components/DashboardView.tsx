@@ -249,6 +249,7 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
         // 与快捷键、托盘和定时任务共享启动状态，避免同时提交同一实例。
         const state = useAppStore.getState();
         if (!canRun || state.instanceStarting[instanceId]) return;
+        if (state.backendOS === 'macos' && state.installStatus === 'installing') return;
         state.beginInstanceStarting(instanceId);
 
         try {

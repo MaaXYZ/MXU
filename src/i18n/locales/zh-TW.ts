@@ -828,7 +828,13 @@ export default {
       '無法在應用程式內覆寫更新 macOS 應用程式套件。請結束應用程式並安裝完整的新版本；手動替換檔案後需重新簽署。已下載的更新套件會保留。',
     installNow: '立即安裝',
     installUpdate: '安裝更新',
+    dmgManual: '目前的應用程式目錄無法寫入。請開啟映像檔所在目錄，使用 Finder 手動安裝。',
+    discardDmg: '放棄本次更新',
+    dmgBusy: '請等待任務結束後再更新。',
+    dmgFailed: '無法驗證或安裝更新。已保留原應用程式和映像檔，詳見 dmg-update.log。',
+    dmgRestored: '新版本無法啟動，已恢復原版本。',
     installStages: {
+      preparingDmg: '正在驗證磁碟映像檔並準備重新啟動…',
       extracting: '正在解壓...',
       checking: '檢查更新類型...',
       applying: '正在應用程式更新...',

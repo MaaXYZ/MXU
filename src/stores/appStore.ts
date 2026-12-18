@@ -2331,6 +2331,8 @@ export const useAppStore = create<AppState>()(
     setUpdateCheckLoading: (loading) => set({ updateCheckLoading: loading }),
     setShowUpdateDialog: (show) => set({ showUpdateDialog: show }),
 
+    failedInstall: null,
+    setFailedInstall: (failedInstall) => set({ failedInstall }),
     // 下载状态
     downloadStatus: 'idle',
     downloadProgress: null,
@@ -2371,13 +2373,10 @@ export const useAppStore = create<AppState>()(
     setInstallStatus: (status) => set({ installStatus: status }),
     setInstallError: (error) => set({ installError: error }),
     setJustUpdatedInfo: (info) => set({ justUpdatedInfo: info }),
-    autoInstallPending: false,
-    setAutoInstallPending: (pending) => set({ autoInstallPending: pending }),
     resetInstallState: () =>
       set({
         installStatus: 'idle',
         installError: null,
-        autoInstallPending: false,
       }),
 
     // 最近关闭的实例

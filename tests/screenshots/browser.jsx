@@ -873,12 +873,22 @@ async function probeDashboardQueue() {
   flushSync(() => useAppStore.getState().endInstanceStarting(instanceId));
   const start = button('taskList.startTasks');
   check('a compatible run-once task enables dashboard Start', start && !start.disabled);
+  const { backendOS } = useAppStore.getState();
+  useAppStore.setState({ backendOS: 'macos', installStatus: 'installing' });
+  start?.click();
+  await settle();
+  check(
+    'dashboard blocks task starts during a macOS update',
+    !submitted && !useAppStore.getState().instanceStarting[instanceId],
+  );
+  useAppStore.getState().setInstallStatus('idle');
   start?.click();
   await waitFor(() => submitted);
   check(
     'dashboard submits only the compatible run-once entry for the saved controller',
     submitted?.length === 1 && submitted[0].selected_task_id === 'once',
   );
+  useAppStore.setState({ backendOS });
 }
 
 async function probePageNavigation() {
