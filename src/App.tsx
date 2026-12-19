@@ -1266,6 +1266,32 @@ function AppContent() {
     initApp();
   }, []);
 
+  // Tauri 会等待关闭回调完成再销毁窗口，给保存响应和草稿清理留出时间。
+  useEffect(() => {
+    if (!isTauri()) return;
+    let closing = false;
+    const listener = import('@tauri-apps/api/window').then(({ getCurrentWindow }) =>
+      getCurrentWindow().onCloseRequested(async (event) => {
+        // Rust 已负责隐藏托盘窗口，前端也必须阻止默认的 destroy。
+        if (closing || useAppStore.getState().minimizeToTray) {
+          event.preventDefault();
+          return;
+        }
+        closing = true;
+        try {
+          await flushSaveConfig();
+        } catch (error) {
+          log.warn('关闭窗口前保存配置失败:', error);
+        } finally {
+          closing = false;
+        }
+      }),
+    );
+    return () => {
+      void listener.then((unlisten) => unlisten());
+    };
+  }, []);
+
   // beforeunload：刷新/关闭前强制保存一次配置，防止防抖窗口内的修改丢失
   useEffect(() => {
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {

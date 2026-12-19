@@ -127,3 +127,21 @@ test('unavailable local storage keeps the newest draft exportable and reports it
   drafts.removeIfSaved(latest.key, () => false);
   assert.equal(drafts.hasVolatileDrafts(), false);
 });
+
+test('desktop cleanup removes previous sessions only for the loaded project', () => {
+  const local = storage();
+  const drafts = new ConfigDrafts(() => local, valid);
+  const config = { instances: ['draft'] };
+  const current = crypto.randomUUID();
+  const previous = crypto.randomUUID();
+  const revision = 'a'.repeat(64);
+  const old = drafts.save(config, 'project', `${previous}-${revision}`);
+  const fallback = drafts.save(config, 'project', '123456-abc-fallback');
+  const active = drafts.save(config, 'project', `${current}-${revision}`);
+  const other = drafts.save(config, 'project-other', `${previous}-${revision}`);
+  drafts.clearPreviousSessions('project', current);
+  assert.equal(local.getItem(old.key), null);
+  assert.equal(local.getItem(fallback.key), null);
+  assert.ok(local.getItem(active.key));
+  assert.ok(local.getItem(other.key));
+});
