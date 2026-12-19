@@ -1098,6 +1098,7 @@ async function probePageNavigation() {
     currentTab() === 'First' + i18n.t('common.copySuffix'),
   );
   click(settings);
+  await settle();
   const list = document.querySelector('[data-skin-slot="tabs-list"]');
   // The fixture has no app CSS. Reproduce an overflowing tab strip.
   list.style.cssText = 'display:flex; overflow:auto; width:140px';
@@ -1106,7 +1107,7 @@ async function probePageNavigation() {
   click(button('recentlyClosed.title'));
   await waitFor(() => button('recentlyClosed.reopen'));
   click(button('recentlyClosed.reopen'));
-  await waitFor(() => list.scrollLeft > 0);
+  await waitFor(() => currentTab() === 'Restored' && list.scrollLeft > 0);
   check(
     'a restored tab opens and scrolls into view from settings',
     currentTab() === 'Restored' && list.scrollLeft > 0,
