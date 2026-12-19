@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '@/stores/appStore';
 import { maaService } from '@/services/maaService';
+import { getAppendableTask } from '@/services/taskStopService';
 import { detectContentType, useResolvedContent } from '@/services/contentResolver';
 import { loggers, generateTaskPipelineOverride } from '@/utils';
 import { getInterfaceLangKey } from '@/i18n';
@@ -298,17 +299,10 @@ export function AddTaskPanel() {
     // 添加特殊任务到列表
     const taskId = addMxuSpecialTask(instance.id, specialTask.taskName, initialValues);
 
-    // 如果实例正在运行，立即调用 PostTask 追加到执行队列
     if (instance.isRunning) {
       try {
-        const latestState = useAppStore.getState();
-        const updatedInstance = latestState.instances.find((i) => i.id === instance.id);
-        const addedTask = updatedInstance?.selectedTasks.find((t) => t.id === taskId);
-
-        if (!addedTask) {
-          log.warn(`无法找到刚添加的特殊任务: ${specialTask.taskName}`);
-          return;
-        }
+        const addedTask = await getAppendableTask(instance.id, specialTask.entry, taskId);
+        if (!addedTask) return;
 
         // 构建 pipeline override
         const pipelineOverride = generateTaskPipelineOverride(
@@ -357,10 +351,13 @@ export function AddTaskPanel() {
     }
 
     // 先添加任务到列表
-    const addedTask = addTaskToInstance(instance.id, task);
+    const taskId = addTaskToInstance(instance.id, task)?.id;
 
-    if (instance.isRunning && addedTask) {
+    if (instance.isRunning && taskId) {
       try {
+        const addedTask = await getAppendableTask(instance.id, task.entry, taskId);
+        if (!addedTask) return;
+
         // 构建 pipeline override
         const pipelineOverride = generateTaskPipelineOverride(
           addedTask,

@@ -11,6 +11,7 @@ const originalWindow = globalThis.window;
 const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
 let server: ViteDevServer;
 let stop: typeof import('../src/services/taskStopService').stopInstanceTasks;
+let getAppendableTask: typeof import('../src/services/taskStopService').getAppendableTask;
 let store: typeof import('../src/stores/appStore').useAppStore;
 
 before(async () => {
@@ -28,7 +29,9 @@ before(async () => {
     appType: 'custom',
   });
   ({ useAppStore: store } = await server.ssrLoadModule('/src/stores/appStore.ts'));
-  ({ stopInstanceTasks: stop } = await server.ssrLoadModule('/src/services/taskStopService.ts'));
+  ({ stopInstanceTasks: stop, getAppendableTask } = await server.ssrLoadModule(
+    '/src/services/taskStopService.ts',
+  ));
 });
 
 after(async () => {
@@ -50,6 +53,61 @@ function stateResponse(isRunning: boolean) {
     instances: { [instanceId]: { connected: true, resource_loaded: true, is_running: isRunning } },
   });
 }
+
+test('adding a power or process termination task never queues its default action', async (t) => {
+  markRunning();
+  t.mock.method(globalThis, 'fetch', async () => stateResponse(true));
+  for (const entry of ['MXU_POWER', 'MXU_KILLPROC']) {
+    const id = store.getState().addMxuSpecialTask(instanceId, `__${entry}__`);
+    assert.ok(id);
+    assert.equal(await getAppendableTask(instanceId, entry, id), undefined);
+  }
+  assert.equal(store.getState().instances[0].selectedTasks.length, 2);
+});
+
+test('appending requires a live queue and a task still in the list', async (t) => {
+  markRunning();
+  const id = store.getState().addMxuSpecialTask(instanceId, '__MXU_SLEEP__');
+  const append = () => getAppendableTask(instanceId, 'MXU_SLEEP', id);
+  let running: boolean | null = false;
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    assert.equal(url, statePath);
+    return running === null ? new Response('offline', { status: 503 }) : stateResponse(running);
+  });
+  assert.equal(await append(), undefined);
+  running = null;
+  assert.equal(await append(), undefined);
+  running = true;
+  assert.equal((await append())?.id, id);
+
+  const pending = append();
+  store.getState().removeTaskFromInstance(instanceId, id);
+  assert.equal(await pending, undefined);
+});
+
+test('Stop blocks appends even if an in-flight state query still reports running', async (t) => {
+  markRunning();
+  const id = store.getState().addMxuSpecialTask(instanceId, '__MXU_SLEEP__');
+  const append = () => getAppendableTask(instanceId, 'MXU_SLEEP', id);
+  let acknowledgeStop!: () => void;
+  const stopping = new Promise<void>((resolve) => (acknowledgeStop = resolve));
+  let running = true;
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url === stopPath) {
+      await stopping;
+      running = false;
+      return new Response(null, { status: 204 });
+    }
+    assert.equal(url, statePath);
+    return stateResponse(running);
+  });
+  const pending = append();
+  const stopped = stop(instanceId);
+  assert.equal(await pending, undefined);
+  assert.equal(await append(), undefined);
+  acknowledgeStop();
+  assert.equal(await stopped, true);
+});
 
 test(
   'overlapping Stop calls send one request, wait for idle, then allow another Stop',

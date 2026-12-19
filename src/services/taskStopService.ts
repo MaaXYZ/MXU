@@ -1,6 +1,7 @@
 import { loggers } from '@/utils/logger';
 import { isTauri } from '@/utils/paths';
 import { useAppStore } from '@/stores/appStore';
+import { MXU_KILLPROC_ENTRY, MXU_POWER_ENTRY } from '@/types/specialTasks';
 
 import { maaService } from './maaService';
 import { markRunStopRequested } from './runHistoryService';
@@ -12,6 +13,18 @@ const STOP_TIMEOUT_MS = 8000;
 const STOP_POLL_INTERVAL_MS = 100;
 
 const stopPromises = new Map<string, Promise<boolean>>();
+
+export async function getAppendableTask(instanceId: string, entry: string, taskId: string) {
+  // 新增时用户还没机会修改默认的关机或结束进程选项，只加入列表。
+  if (entry === MXU_POWER_ENTRY || entry === MXU_KILLPROC_ENTRY) return;
+
+  // 停止收尾期间后端仍会返回运行中，等待状态查询时也可能收到停止请求。
+  if (stopPromises.has(instanceId) || (await maaService.isRunning(instanceId)) !== true) return;
+
+  const instance = useAppStore.getState().instances.find((item) => item.id === instanceId);
+  if (!instance?.isRunning || stopPromises.has(instanceId)) return;
+  return instance.selectedTasks.find((task) => task.id === taskId && task.enabled);
+}
 
 async function waitForTaskStop(instanceId: string) {
   const start = Date.now();
