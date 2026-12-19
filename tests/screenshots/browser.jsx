@@ -16,7 +16,11 @@ import { Toolbar } from '@/components/Toolbar';
 import { useAppStore } from '@/stores/appStore';
 import { maaService } from '@/services/maaService';
 import { taskStartService } from '@/services/taskStartService';
-import { MXU_LAUNCH_TASK_NAME, MXU_WEBHOOK_TASK_NAME } from '@/types/specialTasks';
+import {
+  MXU_LAUNCH_TASK_NAME,
+  MXU_SLEEP_TASK_NAME,
+  MXU_WEBHOOK_TASK_NAME,
+} from '@/types/specialTasks';
 import { buildTaskSharingText } from '@/utils/taskSharing';
 import { packWirePayload } from '@/utils/tabExportImport';
 import i18n from '@/i18n';
@@ -984,10 +988,18 @@ async function probeClipboardTaskImport() {
       selected()[2]?.enabled === false,
   );
   check(
-    'clipboard import resolves the target state, keeps the source state, and disables incompatible tasks',
+    'clipboard import resolves controller state and disables incompatible controller and resource tasks',
     selected()[1]?.enabled === false &&
       selected()[1]?.enabledByController?.windows === true &&
-      selected()[3]?.enabled === false,
+      selected()[3]?.enabled === false &&
+      selected()[4]?.enabled === false &&
+      selected()[4]?.enabledByController?.android === false,
+  );
+  check(
+    'clipboard-imported system operations are disabled without restoring controller states',
+    selected()[5]?.taskName === MXU_LAUNCH_TASK_NAME &&
+      selected()[5]?.enabled === false &&
+      Object.values(selected()[5]?.enabledByController ?? {}).every((enabled) => !enabled),
   );
 
   clipboard = await buildTaskSharingText([makeTask('Normal')], project.name);
@@ -1037,6 +1049,114 @@ async function probeClipboardTaskImport() {
     'denied clipboard access shows a dedicated error without changing the configuration',
     selected() === before,
   );
+
+  useAppStore.setState({
+    activeInstanceId: instanceId,
+    instances: [
+      {
+        id: instanceId,
+        name: 'Clipboard',
+        isRunning: false,
+        controllerName: 'android',
+        resourceName: 'Base',
+        selectedTasks: [makeTask(MXU_SLEEP_TASK_NAME)],
+      },
+      ...Array.from({ length: 6 }, (_, index) => ({
+        id: `menu-target-${index}`,
+        name: `Target ${index + 1}`,
+        isRunning: false,
+        selectedTasks: [],
+      })),
+    ],
+    projectInterface: {
+      ...project,
+      task: [...project.task, { name: 'Normal', entry: 'Normal' }],
+    },
+  });
+  render(<TaskItem instanceId={instanceId} task={makeTask(MXU_SLEEP_TASK_NAME)} />);
+  const taskCard = document.querySelector('[data-skin-slot="task-item"]');
+  openContextMenu(taskCard);
+  const copyMenuItem = menuAction('contextMenu.copyTaskTo');
+  copyMenuItem?.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+  await settle();
+  const copySubmenu = copyMenuItem?.parentElement?.querySelector('[role="menu"]');
+  if (copySubmenu) copySubmenu.classList.remove('hidden');
+  check(
+    'copy submenu with more than six options is scrollable and fits the viewport',
+    !!copySubmenu &&
+      getComputedStyle(copySubmenu).overflowY === 'auto' &&
+      copySubmenu.getBoundingClientRect().height <= window.innerHeight - 16,
+  );
+  if (copySubmenu) {
+    const lastAction = [...copySubmenu.querySelectorAll('button')].at(-1);
+    copySubmenu.scrollTop = copySubmenu.scrollHeight;
+    const submenuRect = copySubmenu.getBoundingClientRect();
+    const lastActionRect = lastAction?.getBoundingClientRect();
+    check(
+      'all copy submenu actions fit in the scrollable viewport',
+      !!lastActionRect &&
+        lastActionRect.top >= submenuRect.top &&
+        lastActionRect.bottom <= submenuRect.bottom,
+    );
+  }
+  render(null);
+
+  useAppStore.setState({
+    activeInstanceId: instanceId,
+    instances: [
+      {
+        id: instanceId,
+        name: 'Webhook',
+        isRunning: false,
+        selectedTasks: [makeTask(MXU_WEBHOOK_TASK_NAME)],
+      },
+    ],
+  });
+  render(<TaskItem instanceId={instanceId} task={makeTask(MXU_WEBHOOK_TASK_NAME)} />);
+  openContextMenu(document.querySelector('[data-skin-slot="task-item"]'));
+  const webhookCopyMenuItem = menuAction('contextMenu.copyTaskTo');
+  webhookCopyMenuItem?.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+  await settle();
+  check(
+    'legacy Webhook task copy menu hides clipboard sharing and its separator',
+    !!webhookCopyMenuItem &&
+      !!menuAction('contextMenu.createTaskCopy') &&
+      ![...document.querySelectorAll('button')].some(
+        (button) => button.textContent === i18n.t('contextMenu.copyTaskToClipboard'),
+      ),
+  );
+  render(null);
+
+  useAppStore.setState({
+    activeInstanceId: instanceId,
+    instances: [
+      {
+        id: instanceId,
+        name: 'Clipboard',
+        isRunning: false,
+        selectedTasks: [makeTask('Normal')],
+      },
+      { id: copyTargetId, name: 'Target', isRunning: false, selectedTasks: [] },
+    ],
+    projectInterface: {
+      ...project,
+      task: [...project.task, { name: 'Normal', entry: 'Normal' }],
+    },
+  });
+  render(<TaskItem instanceId={instanceId} task={makeTask('Normal')} />);
+  const normalTaskCard = document.querySelector('[data-skin-slot="task-item"]');
+  openContextMenu(normalTaskCard);
+  const normalCopyMenuItem = menuAction('contextMenu.copyTaskTo');
+  normalCopyMenuItem?.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+  await settle();
+  const menuOpenedBeforeRun = !!normalCopyMenuItem && !!document.querySelector('[role="menu"]');
+  useAppStore.getState().updateInstance(instanceId, { isRunning: true });
+  await settle();
+  check(
+    'an open task context menu closes when its source instance starts',
+    menuOpenedBeforeRun && !document.querySelector('[role="menu"]'),
+  );
+  render(null);
 }
 
 async function probePageNavigation() {
