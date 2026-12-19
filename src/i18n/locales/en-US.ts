@@ -770,6 +770,9 @@ export default {
     tabBarTitle: 'Manage Configurations',
     tabBarMessage:
       'Use the tabs at the top to create or switch between configurations — for example, one for daily automation and another for real-time utilities. Each configuration maintains its own tasks and device settings independently.',
+    taskOptionsTitle: 'Expand Collapsed Options',
+    taskOptionsMessage:
+      'Options with sub-options are collapsed by default. Click the arrow next to an option to expand its sub-options and configure more settings.',
     next: 'Next',
     prev: 'Previous',
     gotIt: 'Got it',

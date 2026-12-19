@@ -62,6 +62,16 @@ export function OnboardingOverlay() {
   const startedRef = useRef(false);
   // 仅合法完成路径置 true；组件卸载触发的 destroy 走 false 分支，下次重新弹出
   const tourFinishedRef = useRef(false);
+  // 切换步骤的延迟定时器（防止连续点击「下一步」重复安排 moveNext）
+  const advanceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const advancePendingRef = useRef(false);
+  const clearPendingAdvance = useCallback(() => {
+    if (advanceTimerRef.current) {
+      clearTimeout(advanceTimerRef.current);
+      advanceTimerRef.current = null;
+    }
+    advancePendingRef.current = false;
+  }, []);
 
   // 启动 driver.js 引导
   const startTour = useCallback(async () => {
@@ -71,6 +81,48 @@ export function OnboardingOverlay() {
     if (!element) return;
 
     startedRef.current = true;
+    clearPendingAdvance();
+
+    // 目标在真正进入该步骤时再解析：用户可能在「添加任务」步骤中刚刚添加了带子选项的任务
+    const resolveTaskOptionsElement = (): Element => {
+      const optionArrow = document.querySelector('[data-onboarding-option-expand]');
+      if (optionArrow) return optionArrow;
+      const taskList = document.querySelector('[data-skin-slot="task-list"]');
+      if (taskList) return taskList;
+      return document.body;
+    };
+    const hasTaskOptionsTarget = Boolean(
+      document.querySelector('[data-onboarding-option-expand]') ||
+      document.querySelector('[data-skin-slot="task-list"]'),
+    );
+    const taskOptionsStep: DriveStep | null = hasTaskOptionsTarget
+      ? {
+          element: resolveTaskOptionsElement,
+          popover: {
+            title: t('onboarding.taskOptionsTitle'),
+            description: t('onboarding.taskOptionsMessage'),
+            side: 'right',
+            align: 'center',
+            showButtons: ['next'],
+            doneBtnText: t('onboarding.gotIt'),
+            onNextClick: (_el, _step, { driver: d }) => {
+              if (tourFinishedRef.current) return;
+              tourFinishedRef.current = true;
+              d.moveNext();
+            },
+          },
+        }
+      : null;
+
+    const advanceAfter = (driver: DriverInstance, delay: number) => {
+      if (advancePendingRef.current) return;
+      advancePendingRef.current = true;
+      advanceTimerRef.current = setTimeout(() => {
+        advanceTimerRef.current = null;
+        advancePendingRef.current = false;
+        driver.moveNext();
+      }, delay);
+    };
 
     const steps: DriveStep[] = [
       {
@@ -95,8 +147,9 @@ export function OnboardingOverlay() {
           nextBtnText: t('onboarding.next'),
           // 进入"添加任务"步骤前，先打开面板再推进
           onNextClick: (_el, _step, { driver: d }) => {
+            if (advancePendingRef.current) return;
             setShowAddTaskPanel(true);
-            setTimeout(() => d.moveNext(), 150);
+            advanceAfter(d, 150);
           },
         },
       },
@@ -108,13 +161,21 @@ export function OnboardingOverlay() {
           side: 'top',
           align: 'center',
           showButtons: ['next'],
+          nextBtnText: t('onboarding.next'),
           doneBtnText: t('onboarding.gotIt'),
           onNextClick: (_el, _step, { driver: d }) => {
-            tourFinishedRef.current = true;
-            d.moveNext();
+            if (advancePendingRef.current || tourFinishedRef.current) return;
+            if (taskOptionsStep) {
+              setShowAddTaskPanel(false);
+              advanceAfter(d, 200);
+            } else {
+              tourFinishedRef.current = true;
+              d.moveNext();
+            }
           },
         },
       },
+      ...(taskOptionsStep ? [taskOptionsStep] : []),
     ];
 
     try {
@@ -144,6 +205,7 @@ export function OnboardingOverlay() {
           footer.insertBefore(btn, footer.firstChild);
         },
         onDestroyed: () => {
+          clearPendingAdvance();
           // 唯一的 completed 写入口；中途关闭（含关软件）走 false 分支，下次重新弹
           if (tourFinishedRef.current) {
             setOnboardingCompleted(true);
@@ -159,7 +221,14 @@ export function OnboardingOverlay() {
       startedRef.current = false;
       log.warn('Failed to load onboarding driver:', err);
     }
-  }, [onboardingCompleted, t, setOnboardingCompleted, setShowAddTaskPanel, isDevMode]);
+  }, [
+    onboardingCompleted,
+    t,
+    setOnboardingCompleted,
+    setShowAddTaskPanel,
+    isDevMode,
+    clearPendingAdvance,
+  ]);
 
   // 等待所有模态弹窗关闭后再启动引导
   useEffect(() => {
@@ -190,6 +259,7 @@ export function OnboardingOverlay() {
 
     return () => {
       clearTimeout(initialDelay);
+      clearPendingAdvance();
       if (pollTimerRef.current) {
         clearInterval(pollTimerRef.current);
         pollTimerRef.current = null;
@@ -198,7 +268,7 @@ export function OnboardingOverlay() {
         driverRef.current.destroy();
       }
     };
-  }, [onboardingCompleted, startTour]);
+  }, [onboardingCompleted, startTour, clearPendingAdvance]);
 
   // driver.js 自己管理 DOM，这个组件不需要渲染任何内容
   return null;
