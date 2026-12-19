@@ -20,6 +20,7 @@ import { useAppStore, type TaskRunStatus } from '@/stores/appStore';
 import { maaService } from '@/services/maaService';
 import { useResolvedContent } from '@/services/contentResolver';
 import { generateTaskPipelineOverride } from '@/utils';
+import { getChangedOptionsForTask } from '@/utils/interfaceChangeDetection';
 import { OptionEditor, SwitchGrid, switchHasNestedOptions } from './OptionEditor';
 import { ContextMenu, useContextMenu } from './ContextMenu';
 import { Tooltip } from './ui/Tooltip';
@@ -487,6 +488,7 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
     animatingTaskIds,
     removeAnimatingTaskId,
     changedTaskNames,
+    changedOptionNames,
     dismissChangedTask,
   } = useAppStore();
 
@@ -707,7 +709,9 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
   const hasDescription = !!resolvedDescription.html || resolvedDescription.loading;
   // 有选项或有描述时都可以展开
   const canExpand = hasOptions || hasDescription;
-  const isTaskUpdated = changedTaskNames.includes(task.taskName);
+  const isTaskUpdated =
+    changedTaskNames.includes(task.taskName) ||
+    getChangedOptionsForTask(taskDef, projectInterface?.option, changedOptionNames).length > 0;
 
   // 分组导航：把 option key 解析成显示名，供面包屑第三级使用
   const resolveKeyLabel = useCallback(

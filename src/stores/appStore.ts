@@ -90,6 +90,7 @@ import { isPresetCompatible } from '@/utils/presetCompatibility';
 import { setLogSecretProvider, redactLogText } from '@/utils/logSecrets';
 import {
   detectInterfaceChanges,
+  getChangedOptionsForTask,
   getInterfaceSnapshot,
 } from '@/utils/interfaceChangeDetection';
 // 从独立模块导入类型和辅助函数
@@ -1429,9 +1430,29 @@ export const useAppStore = create<AppState>()(
     changedTaskNames: [],
     changedOptionNames: [],
     dismissChangedTask: (name) =>
-      set((state) => ({
-        changedTaskNames: state.changedTaskNames.filter((n) => n !== name),
-      })),
+      set((state) => {
+        const pi = state.projectInterface;
+        let taskDef = pi?.task.find((task) => task.name === name);
+        if (!taskDef && isPretaskName(name)) {
+          const item = getPretaskItem(pi, name);
+          taskDef = item ? buildPretaskDef(item) : undefined;
+        }
+        // 任务上的更新提醒可能来自其关联的选项；消除任务提醒时一并确认这些选项，
+        // 避免只消除任务标记后选项标记仍让任务重新出现更新提醒。
+        const relatedOptions = getChangedOptionsForTask(
+          taskDef,
+          pi?.option,
+          state.changedOptionNames,
+        );
+        const relatedOptionSet = new Set(relatedOptions);
+        return {
+          changedTaskNames: state.changedTaskNames.filter((n) => n !== name),
+          changedOptionNames:
+            relatedOptionSet.size > 0
+              ? state.changedOptionNames.filter((key) => !relatedOptionSet.has(key))
+              : state.changedOptionNames,
+        };
+      }),
     dismissChangedOption: (optionKey) =>
       set((state) => ({
         changedOptionNames: state.changedOptionNames.filter((key) => key !== optionKey),

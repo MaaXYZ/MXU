@@ -33,8 +33,8 @@ export interface InterfaceChangeDetectionResult {
 
 const EMPTY_SNAPSHOT: InterfaceSnapshot = {
   taskNames: [],
-  taskHashes: {},
-  optionHashes: {},
+  taskHashes: Object.create(null) as Record<string, string>,
+  optionHashes: Object.create(null) as Record<string, string>,
 };
 
 /** 任意 JSON 值 -> 键顺序稳定的字符串（与 JSON.stringify 的省略规则一致） */
@@ -85,28 +85,25 @@ export function computeInterfaceSnapshot(
 ): InterfaceSnapshot {
   if (!pi) return EMPTY_SNAPSHOT;
   const taskNames: string[] = [];
-  const taskHashes: Record<string, string> = {};
+  // 使用无原型对象，避免任务名 / 选项键为 __proto__ 时污染原型导致哈希丢失
+  const taskHashes = Object.create(null) as Record<string, string>;
   for (const task of pi.task || []) {
     taskNames.push(task.name);
     taskHashes[task.name] = hashInterfaceDefinition(task);
   }
-  const optionHashes: Record<string, string> = {};
+  const optionHashes = Object.create(null) as Record<string, string>;
   for (const [optionKey, optionDef] of Object.entries(pi.option || {})) {
     optionHashes[optionKey] = hashInterfaceDefinition(optionDef);
   }
   return { taskNames, taskHashes, optionHashes };
 }
 
-const snapshotCache = new WeakMap<ProjectInterface, InterfaceSnapshot>();
-
-/** 带缓存的 interface 快照（projectInterface 引用不变时复用结果） */
+/**
+ * 计算当前 interface 快照。
+ * 不做按对象引用的缓存，避免调用方原地修改 ProjectInterface 后继续使用过期指纹。
+ */
 export function getInterfaceSnapshot(pi: ProjectInterface | null | undefined): InterfaceSnapshot {
-  if (!pi) return EMPTY_SNAPSHOT;
-  const cached = snapshotCache.get(pi);
-  if (cached) return cached;
-  const snapshot = computeInterfaceSnapshot(pi);
-  snapshotCache.set(pi, snapshot);
-  return snapshot;
+  return computeInterfaceSnapshot(pi);
 }
 
 /** 收集一组选项键通过 case 引用可达的全部选项键（含嵌套子选项） */
@@ -115,14 +112,14 @@ function collectReachableOptionKeys(
   allOptions: Record<string, OptionDefinition> | undefined,
 ): Set<string> {
   const keys = new Set<string>();
-  if (!allOptions) return keys;
 
   const visit = (roots: Iterable<string>) => {
     for (const optionKey of roots) {
       if (keys.has(optionKey)) continue;
-      const optionDef = allOptions[optionKey];
-      if (!optionDef) continue;
       keys.add(optionKey);
+      // 已删除的选项定义仍保留引用键，便于把受影响的任务标成待检查
+      const optionDef = allOptions?.[optionKey];
+      if (!optionDef) continue;
       if ('cases' in optionDef && Array.isArray(optionDef.cases)) {
         for (const caseDef of optionDef.cases) {
           if (caseDef.option) visit(caseDef.option);
@@ -143,13 +140,43 @@ export function collectTaskOptionKeys(
   return collectReachableOptionKeys(task.option || [], allOptions);
 }
 
+/** 返回某任务当前关联到的已变更选项键（含已删除但仍被引用的选项） */
+export function getChangedOptionsForTask(
+  task: TaskItem | null | undefined,
+  allOptions: Record<string, OptionDefinition> | undefined,
+  changedOptionNames: Iterable<string>,
+): string[] {
+  if (!task) return [];
+  const changed = new Set(changedOptionNames);
+  if (changed.size === 0) return [];
+  return [...collectTaskOptionKeys(task, allOptions)].filter((key) => changed.has(key));
+}
+
+/** 仅接受字符串数组；格式异常时丢弃，避免损坏配置阻断加载 */
+function toStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is string => typeof item === 'string');
+}
+
+/** 仅接受字符串哈希表；格式异常时视为没有基线 */
+function toHashMap(value: unknown): Record<string, string> | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  const result = Object.create(null) as Record<string, string>;
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof entry === 'string') result[key] = entry;
+  }
+  return result;
+}
+
 /**
  * 对比当前 interface 与上次保存的快照，返回仍需提醒用户的新增任务、
- * 已变更任务与已变更选项。
+ * 已变更任务（仅任务自身定义）与已变更选项。
  *
  * - 任务名快照缺失时保持原有行为：所有任务都视为新增（首次加载 / 旧配置升级）。
  * - 定义指纹快照缺失时无法判断变更，不会误报；下次保存后建立基线。
  * - 未查看的已变更标记会在后续加载中保留，直到用户主动消除。
+ * - 任务关联的选项变更不在检测结果里重复写入任务标记，由界面根据 changedOptionNames 推导，
+ *   这样消除任务或选项提醒后不会被旧标记重新复活。
  */
 export function detectInterfaceChanges(
   pi: ProjectInterface | null | undefined,
@@ -160,12 +187,12 @@ export function detectInterfaceChanges(
   }
 
   const current = getInterfaceSnapshot(pi);
-  const previousTaskNames = new Set(baseline.interfaceTaskSnapshot || []);
-  const previousTaskHashes = baseline.interfaceTaskHashes;
-  const previousOptionHashes = baseline.interfaceOptionHashes;
-  const savedNewTaskNames = new Set(baseline.newTaskNames || []);
-  const savedChangedTaskNames = new Set(baseline.changedTaskNames || []);
-  const savedChangedOptionNames = new Set(baseline.changedOptionNames || []);
+  const previousTaskNames = new Set(toStringArray(baseline.interfaceTaskSnapshot));
+  const previousTaskHashes = toHashMap(baseline.interfaceTaskHashes);
+  const previousOptionHashes = toHashMap(baseline.interfaceOptionHashes);
+  const savedNewTaskNames = new Set(toStringArray(baseline.newTaskNames));
+  const savedChangedTaskNames = new Set(toStringArray(baseline.changedTaskNames));
+  const savedChangedOptionNames = new Set(toStringArray(baseline.changedOptionNames));
 
   const newTaskNameSet = new Set<string>();
   for (const task of pi.task || []) {
@@ -195,28 +222,47 @@ export function detectInterfaceChanges(
   for (const pretask of pretasks) addOptionRoots(pretask.option);
   const optionsInNonNewContexts = collectReachableOptionKeys(nonNewOptionRoots, pi.option);
 
-  // 选项本身被修改，或基线之后新增了选项
+  // 选项本身被修改、新增，或定义被删除但仍被任务 / 全局配置引用
   const changedOptionNameSet = new Set<string>();
-  for (const optionKey of Object.keys(pi.option || {})) {
-    if (savedChangedOptionNames.has(optionKey)) {
+  const currentOptionKeys = Object.keys(pi.option || {});
+  const candidateOptionKeys = new Set(currentOptionKeys);
+  if (previousOptionHashes) {
+    for (const optionKey of Object.keys(previousOptionHashes)) candidateOptionKeys.add(optionKey);
+  }
+  for (const optionKey of candidateOptionKeys) {
+    const isCurrent = Object.prototype.hasOwnProperty.call(pi.option || {}, optionKey);
+    const currentHash = isCurrent ? current.optionHashes[optionKey] : undefined;
+    const previousHash = previousOptionHashes?.[optionKey];
+
+    if (
+      savedChangedOptionNames.has(optionKey) &&
+      (isCurrent || optionsInNonNewContexts.has(optionKey))
+    ) {
       changedOptionNameSet.add(optionKey);
       continue;
     }
     if (!previousOptionHashes) continue;
-    const previousHash = previousOptionHashes[optionKey];
+
     if (previousHash === undefined) {
       // 新增选项：仅当它出现在已有任务 / 全局设置等上下文中才提醒
+      if (currentHash !== undefined && optionsInNonNewContexts.has(optionKey)) {
+        changedOptionNameSet.add(optionKey);
+      }
+      continue;
+    }
+    if (currentHash === undefined) {
+      // 删除的选项仍被引用时纳入变更，避免任务静默丢失已保存的值
       if (optionsInNonNewContexts.has(optionKey)) {
         changedOptionNameSet.add(optionKey);
       }
       continue;
     }
-    if (previousHash !== current.optionHashes[optionKey]) {
+    if (previousHash !== currentHash) {
       changedOptionNameSet.add(optionKey);
     }
   }
 
-  // 任务本身被修改，或任务引用到的任一选项被修改
+  // 任务自身定义被修改（关联选项的变更由 UI 根据 changedOptionNames 推导）
   const changedTaskNameSet = new Set<string>();
   for (const task of pi.task || []) {
     // 新任务已有 new 标记，不再叠加 changed 标记
@@ -229,14 +275,6 @@ export function detectInterfaceChanges(
         changed = true;
       }
     }
-    if (!changed && changedOptionNameSet.size > 0) {
-      for (const optionKey of collectTaskOptionKeys(task, pi.option)) {
-        if (changedOptionNameSet.has(optionKey)) {
-          changed = true;
-          break;
-        }
-      }
-    }
     if (changed) changedTaskNameSet.add(task.name);
   }
 
@@ -245,6 +283,11 @@ export function detectInterfaceChanges(
     changedTaskNames: (pi.task || [])
       .filter((task) => changedTaskNameSet.has(task.name))
       .map((task) => task.name),
-    changedOptionNames: Object.keys(pi.option || {}).filter((key) => changedOptionNameSet.has(key)),
+    changedOptionNames: [
+      ...currentOptionKeys.filter((key) => changedOptionNameSet.has(key)),
+      ...Array.from(changedOptionNameSet).filter(
+        (key) => !Object.prototype.hasOwnProperty.call(pi.option || {}, key),
+      ),
+    ],
   };
 }

@@ -26,7 +26,6 @@ import {
   ChevronDown,
   Check,
   ChevronRight,
-  RefreshCw,
 } from 'lucide-react';
 import { getInterfaceLangKey } from '@/i18n';
 import { getSelectedCasesWithOptions, findSwitchCase } from '@/utils/optionHelpers';
@@ -1757,35 +1756,34 @@ export function SwitchGrid({ instanceId, taskId, items, disabled = false }: Swit
             : t('optionEditor.updatedHint')
           : tooltipContent;
         return (
-          <Tooltip key={item.optionKey} content={tooltipWithChange}>
-            <button
-              type="button"
-              onClick={() => handleToggle(item, itemDisabled)}
-              disabled={itemDisabled}
-              className={clsx(
-                'px-2 py-1.5 text-xs rounded border transition-colors truncate',
-                item.isChecked
-                  ? 'bg-accent text-on-accent border-accent'
-                  : 'bg-bg-primary text-text-secondary border-border hover:border-accent hover:text-accent',
-                itemDisabled && 'opacity-60 cursor-not-allowed',
-              )}
-              title={item.description || item.label}
-            >
-              <span className="inline-flex min-w-0 max-w-full items-center gap-1">
-                {item.isChanged && (
-                  <span
-                    className="inline-flex shrink-0 text-warning"
-                    title={t('optionEditor.updatedHint')}
-                    aria-label={t('optionEditor.updatedTag')}
-                    role="img"
-                  >
-                    <RefreshCw className="h-3 w-3" aria-hidden="true" />
-                  </span>
+          <div key={item.optionKey} className="relative min-w-0">
+            <Tooltip content={tooltipWithChange}>
+              <button
+                type="button"
+                onClick={() => handleToggle(item, itemDisabled)}
+                disabled={itemDisabled}
+                className={clsx(
+                  'w-full px-2 py-1.5 text-xs rounded border transition-colors truncate',
+                  item.isChecked
+                    ? 'bg-accent text-on-accent border-accent'
+                    : 'bg-bg-primary text-text-secondary border-border hover:border-accent hover:text-accent',
+                  itemDisabled && 'opacity-60 cursor-not-allowed',
                 )}
+                title={item.description || item.label}
+              >
                 {item.label}
-              </span>
-            </button>
-          </Tooltip>
+              </button>
+            </Tooltip>
+            {/* 独立消除提醒：即使开关被禁用也能点击，且不会切换开关状态 */}
+            {item.isChanged && (
+              <UpdatedTag
+                label={t('optionEditor.updatedTag')}
+                title={t('optionEditor.updatedHint')}
+                onDismiss={() => dismissChangedOption(item.optionKey)}
+                className="absolute -top-2 -right-1.5 z-10"
+              />
+            )}
+          </div>
         );
       })}
     </div>

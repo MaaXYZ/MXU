@@ -18,6 +18,7 @@ import { useAppStore } from '@/stores/appStore';
 import { maaService } from '@/services/maaService';
 import { detectContentType, useResolvedContent } from '@/services/contentResolver';
 import { loggers, generateTaskPipelineOverride } from '@/utils';
+import { getChangedOptionsForTask } from '@/utils/interfaceChangeDetection';
 import { getInterfaceLangKey } from '@/i18n';
 import {
   addTaskPanelHeightMax,
@@ -25,6 +26,7 @@ import {
   addTaskPanelResizeStep,
 } from '@/types/config';
 import { Tooltip } from './ui/Tooltip';
+import { UpdatedTag } from './ui/UpdatedTag';
 import type { TaskItem, ActionConfig, GroupItem, PretaskItem } from '@/types/interface';
 import type { MxuSpecialTaskDefinition } from '@/types/specialTasks';
 import {
@@ -57,6 +59,7 @@ function TaskButton({
   incompatibleReason,
   supportedControllerHint,
   onClick,
+  onDismissUpdated,
 }: {
   task: TaskItem;
   count: number;
@@ -69,6 +72,7 @@ function TaskButton({
   incompatibleReason?: string;
   supportedControllerHint?: string;
   onClick: () => void;
+  onDismissUpdated: () => void;
 }) {
   const { t } = useTranslation();
   const { resolveI18nText, interfaceTranslations } = useAppStore();
@@ -124,60 +128,61 @@ function TaskButton({
     ) : null;
 
   return (
-    <Tooltip content={tooltipContent} side="top" align="center" maxWidth="max-w-xs">
-      <button
-        onClick={() => !disabled && onClick()}
-        className={clsx(
-          'relative flex min-w-0 items-center gap-2 px-3 py-2 rounded-md text-sm transition-colors text-left',
-          disabled
-            ? 'bg-bg-secondary/50 text-text-muted border border-border/50 cursor-not-allowed opacity-60'
-            : 'bg-bg-secondary hover:bg-bg-hover text-text-primary border border-border hover:border-accent',
-        )}
-      >
-        {/* 不兼容警告标记 */}
-        {disabled && incompatibleReason && (
-          <span className="absolute -top-1.5 -right-1.5 flex items-center justify-center w-4 h-4 rounded-full bg-warning text-black">
-            <AlertCircle className="w-3 h-3" />
-          </span>
-        )}
-        {/* 新增任务标记 - 仅在非禁用时显示 */}
-        {isNew && !disabled && (
-          <span className="absolute -top-2 -right-2 flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-bold uppercase rounded-full bg-accent text-on-accent animate-pulse-glow-accent">
-            <Sparkles className="w-3 h-3" />
-            new
-          </span>
-        )}
-        {/* 配置定义变更标记 - 仅在非禁用且不是新增任务时显示 */}
-        {isUpdated && !isNew && !disabled && (
-          <span
-            className="absolute -top-2 -right-2 flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-warning text-black"
-            title={t('taskItem.updatedHint')}
-          >
-            <RefreshCw className="w-3 h-3" />
-            {t('taskItem.updatedTag')}
-          </span>
-        )}
-        <PiIcon
-          icon={task.icon}
-          fallback={
-            <Plus
-              className={clsx('w-4 h-4 shrink-0', disabled ? 'text-text-muted' : 'text-accent')}
-            />
-          }
+    <div className="relative min-w-0">
+      <Tooltip content={tooltipContent} side="top" align="center" maxWidth="max-w-xs">
+        <button
+          onClick={() => !disabled && onClick()}
+          className={clsx(
+            'relative flex w-full min-w-0 items-center gap-2 px-3 py-2 rounded-md text-sm transition-colors text-left',
+            disabled
+              ? 'bg-bg-secondary/50 text-text-muted border border-border/50 cursor-not-allowed opacity-60'
+              : 'bg-bg-secondary hover:bg-bg-hover text-text-primary border border-border hover:border-accent',
+          )}
+        >
+          {/* 不兼容警告标记 */}
+          {disabled && incompatibleReason && (
+            <span className="absolute -top-1.5 -right-1.5 flex items-center justify-center w-4 h-4 rounded-full bg-warning text-black">
+              <AlertCircle className="w-3 h-3" />
+            </span>
+          )}
+          {/* 新增任务标记 - 仅在非禁用时显示 */}
+          {isNew && !disabled && (
+            <span className="absolute -top-2 -right-2 flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-bold uppercase rounded-full bg-accent text-on-accent animate-pulse-glow-accent">
+              <Sparkles className="w-3 h-3" />
+              new
+            </span>
+          )}
+          <PiIcon
+            icon={task.icon}
+            fallback={
+              <Plus
+                className={clsx('w-4 h-4 shrink-0', disabled ? 'text-text-muted' : 'text-accent')}
+              />
+            }
+          />
+          <span className="min-w-0 flex-1 whitespace-normal [overflow-wrap:anywhere]">{label}</span>
+          {count > 0 && (
+            <span
+              className={clsx(
+                'shrink-0 px-1.5 py-0.5 text-xs rounded-full font-medium',
+                disabled ? 'bg-text-muted/10 text-text-muted' : 'bg-accent/10 text-accent',
+              )}
+            >
+              {count}
+            </span>
+          )}
+        </button>
+      </Tooltip>
+      {/* 配置定义变更标记：独立于添加按钮，点击只消除提醒，不触发添加任务 */}
+      {isUpdated && !isNew && !disabled && (
+        <UpdatedTag
+          label={t('taskItem.updatedTag')}
+          title={t('taskItem.updatedHint')}
+          onDismiss={onDismissUpdated}
+          className="absolute -top-2 -right-2 z-10"
         />
-        <span className="min-w-0 flex-1 whitespace-normal [overflow-wrap:anywhere]">{label}</span>
-        {count > 0 && (
-          <span
-            className={clsx(
-              'shrink-0 px-1.5 py-0.5 text-xs rounded-full font-medium',
-              disabled ? 'bg-text-muted/10 text-text-muted' : 'bg-accent/10 text-accent',
-            )}
-          >
-            {count}
-          </span>
-        )}
-      </button>
-    </Tooltip>
+      )}
+    </div>
   );
 }
 
@@ -210,7 +215,9 @@ export function AddTaskPanel() {
     // 新增任务标记
     newTaskNames,
     changedTaskNames,
+    changedOptionNames,
     removeNewTaskName,
+    dismissChangedTask,
     addPreAction,
     // 添加任务面板
     setShowAddTaskPanel,
@@ -517,7 +524,9 @@ export function AddTaskPanel() {
           const count = taskCounts[task.name] || 0;
           const label = resolveI18nText(task.label, langKey) || task.name;
           const isNew = newTaskNames.includes(task.name);
-          const isUpdated = changedTaskNames.includes(task.name);
+          const isUpdated =
+            changedTaskNames.includes(task.name) ||
+            getChangedOptionsForTask(task, projectInterface?.option, changedOptionNames).length > 0;
           const { isIncompatible, reason, supportedControllerHint } = getTaskCompatibility(task);
 
           return (
@@ -534,6 +543,7 @@ export function AddTaskPanel() {
               incompatibleReason={reason}
               supportedControllerHint={supportedControllerHint}
               onClick={() => handleAddTask(task.name)}
+              onDismissUpdated={() => dismissChangedTask(task.name)}
             />
           );
         })}
@@ -551,6 +561,9 @@ export function AddTaskPanel() {
           const taskName = pretaskName(item);
           const count = taskCounts[taskName] || 0;
           const label = resolveI18nText(item.label, langKey) || item.name || item.exec;
+          const isUpdated =
+            getChangedOptionsForTask(taskDef, projectInterface?.option, changedOptionNames).length >
+            0;
           const { isIncompatible, reason, supportedControllerHint } = getTaskCompatibility(taskDef);
 
           return (
@@ -559,7 +572,7 @@ export function AddTaskPanel() {
               task={taskDef}
               count={count}
               isNew={false}
-              isUpdated={false}
+              isUpdated={isUpdated}
               label={label}
               langKey={langKey}
               basePath={basePath}
@@ -567,6 +580,7 @@ export function AddTaskPanel() {
               incompatibleReason={reason}
               supportedControllerHint={supportedControllerHint}
               onClick={() => handleAddPretask(item)}
+              onDismissUpdated={() => dismissChangedTask(taskName)}
             />
           );
         })}
