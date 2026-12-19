@@ -299,7 +299,13 @@ function InputField({
   }, [input.verify, value, patternMsg]);
 
   return (
-    <div className="space-y-1">
+    <div
+      className="space-y-1"
+      onBlur={(event) => {
+        if (isHotkey || !(event.target instanceof HTMLInputElement)) return;
+        if (value === '' && input.default) onChange(input.default);
+      }}
+    >
       <div className="flex flex-wrap items-center gap-3 min-w-0">
         <div className="flex items-center gap-1.5 min-w-0 flex-1 basis-[14rem]">
           <span className="text-sm text-text-tertiary truncate">{inputLabel}</span>
