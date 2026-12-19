@@ -33,6 +33,7 @@ import { isPasswordInput } from '@/utils/passwordOptionValues';
 import { getCheckboxMaxCount, getCheckboxMinCount } from '@/utils/checkboxOptionValidation';
 import { SwitchButton, TextInput, FileInput, TimeInput, HotkeyInput } from './FormControls';
 import { Tooltip } from './ui/Tooltip';
+import { UpdatedTag } from './ui/UpdatedTag';
 
 /** 判断 switch 类型的选项是否有子选项 */
 export function switchHasNestedOptions(optionDef: OptionDefinition): boolean {
@@ -137,15 +138,27 @@ function OptionLabelWithIncompatible({
   icon,
   basePath,
   incompatibleReason,
+  isChanged,
+  onDismissChanged,
 }: {
   label: string;
   icon?: string;
   basePath: string;
   incompatibleReason?: string;
+  isChanged?: boolean;
+  onDismissChanged?: () => void;
 }) {
+  const { t } = useTranslation();
   return (
-    <div className="flex min-w-0 items-center gap-1.5">
+    <div className={clsx('flex min-w-0 items-center gap-1.5', isChanged && 'flex-wrap')}>
       <OptionLabel label={label} icon={icon} basePath={basePath} />
+      {isChanged && (
+        <UpdatedTag
+          label={t('optionEditor.updatedTag')}
+          title={t('optionEditor.updatedHint')}
+          onDismiss={onDismissChanged}
+        />
+      )}
       {incompatibleReason && (
         <Tooltip content={incompatibleReason}>
           <AlertCircle className="w-3.5 h-3.5 text-warning flex-shrink-0" />
@@ -388,6 +401,8 @@ export function OptionEditor({
     basePath,
     interfaceTranslations,
     instances,
+    changedOptionNames,
+    dismissChangedOption,
   } = useAppStore();
 
   // 支持 MXU 内置选项定义（检查 optionKey 是否以 __MXU_ 开头）
@@ -420,6 +435,7 @@ export function OptionEditor({
 
   // 全局作用域下顶层值取自 globalOptionValues；否则用传入的 value
   const effectiveValue = globalScope ? (value ?? globalOptionValues[optionKey]) : value;
+  const isChanged = !isMxuOption && changedOptionNames.includes(optionKey);
   // 统一提交入口：全局作用域写 globalOptionValues，否则写任务实例
   const commitOptionValue = (next: OptionValue) => {
     if (globalScope) {
@@ -427,6 +443,8 @@ export function OptionEditor({
     } else {
       setTaskOptionValue(instanceId, taskId, optionKey, next);
     }
+    // 用户已经调整过该选项，消除「已更新」提醒
+    if (isChanged) dismissChangedOption(optionKey);
   };
 
   const langKey = getInterfaceLangKey(language);
@@ -634,6 +652,8 @@ export function OptionEditor({
               icon={optionDef.icon}
               basePath={basePath}
               incompatibleReason={incompatibleReason}
+              isChanged={isChanged}
+              onDismissChanged={() => dismissChangedOption(optionKey)}
             />
             <OptionDescription
               description={optionDescription}
@@ -730,6 +750,8 @@ export function OptionEditor({
               icon={optionDef.icon}
               basePath={basePath}
               incompatibleReason={incompatibleReason}
+              isChanged={isChanged}
+              onDismissChanged={() => dismissChangedOption(optionKey)}
             />
             <OptionDescription
               description={optionDescription}
@@ -901,6 +923,8 @@ export function OptionEditor({
             icon={optionDef.icon}
             basePath={basePath}
             incompatibleReason={incompatibleReason}
+            isChanged={isChanged}
+            onDismissChanged={() => dismissChangedOption(optionKey)}
           />
           <OptionDescription
             description={optionDescription}
@@ -965,6 +989,8 @@ export function OptionEditor({
             icon={optionDef.icon}
             basePath={basePath}
             incompatibleReason={incompatibleReason}
+            isChanged={isChanged}
+            onDismissChanged={() => dismissChangedOption(optionKey)}
           />
           <OptionDescription
             description={optionDescription}
@@ -1690,6 +1716,8 @@ interface SwitchGridItemData {
   description?: string;
   isChecked: boolean;
   controllerIncompatible?: boolean;
+  /** 选项定义是否发生变更（已更新提醒） */
+  isChanged?: boolean;
 }
 
 interface SwitchGridProps {
@@ -1701,15 +1729,16 @@ interface SwitchGridProps {
 
 /** Switch 网格组件：用于显示多个无子选项的 switch */
 export function SwitchGrid({ instanceId, taskId, items, disabled = false }: SwitchGridProps) {
-  const { setTaskOptionValue } = useAppStore();
+  const { setTaskOptionValue, dismissChangedOption } = useAppStore();
   const { t } = useTranslation();
 
-  const handleToggle = (optionKey: string, currentValue: boolean, itemDisabled: boolean) => {
+  const handleToggle = (item: SwitchGridItemData, itemDisabled: boolean) => {
     if (disabled || itemDisabled) return;
-    setTaskOptionValue(instanceId, taskId, optionKey, {
+    setTaskOptionValue(instanceId, taskId, item.optionKey, {
       type: 'switch',
-      value: !currentValue,
+      value: !item.isChecked,
     });
+    if (item.isChanged) dismissChangedOption(item.optionKey);
   };
 
   return (
@@ -1721,24 +1750,40 @@ export function SwitchGrid({ instanceId, taskId, items, disabled = false }: Swit
             ? `${t('optionEditor.incompatibleController')} — ${item.description}`
             : t('optionEditor.incompatibleController')
           : item.description;
+        const tooltipWithChange = item.isChanged
+          ? tooltipContent
+            ? `${tooltipContent} — ${t('optionEditor.updatedHint')}`
+            : t('optionEditor.updatedHint')
+          : tooltipContent;
         return (
-          <Tooltip key={item.optionKey} content={tooltipContent}>
-            <button
-              type="button"
-              onClick={() => handleToggle(item.optionKey, item.isChecked, itemDisabled)}
-              disabled={itemDisabled}
-              className={clsx(
-                'px-2 py-1.5 text-xs rounded border transition-colors truncate',
-                item.isChecked
-                  ? 'bg-accent text-on-accent border-accent'
-                  : 'bg-bg-primary text-text-secondary border-border hover:border-accent hover:text-accent',
-                itemDisabled && 'opacity-60 cursor-not-allowed',
-              )}
-              title={item.description || item.label}
-            >
-              {item.label}
-            </button>
-          </Tooltip>
+          <div key={item.optionKey} className="relative min-w-0">
+            <Tooltip content={tooltipWithChange}>
+              <button
+                type="button"
+                onClick={() => handleToggle(item, itemDisabled)}
+                disabled={itemDisabled}
+                className={clsx(
+                  'w-full px-2 py-1.5 text-xs rounded border transition-colors truncate',
+                  item.isChecked
+                    ? 'bg-accent text-on-accent border-accent'
+                    : 'bg-bg-primary text-text-secondary border-border hover:border-accent hover:text-accent',
+                  itemDisabled && 'opacity-60 cursor-not-allowed',
+                )}
+                title={item.description || item.label}
+              >
+                {item.label}
+              </button>
+            </Tooltip>
+            {/* 独立消除提醒：即使开关被禁用也能点击，且不会切换开关状态 */}
+            {item.isChanged && (
+              <UpdatedTag
+                label={t('optionEditor.updatedTag')}
+                title={t('optionEditor.updatedHint')}
+                onDismiss={() => dismissChangedOption(item.optionKey)}
+                className="absolute -top-2 -right-1.5 z-10"
+              />
+            )}
+          </div>
         );
       })}
     </div>

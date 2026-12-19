@@ -177,7 +177,15 @@ export interface MxuConfig {
   globalOptionValues?: Record<string, OptionValue>;
   recentlyClosed?: RecentlyClosedInstance[]; // 最近关闭的实例列表（最多30条）
   interfaceTaskSnapshot?: string[]; // 保存时 interface.json 中的任务名列表快照，用于检测新增任务
+  /** 保存时任务定义指纹快照（任务名 -> 指纹），用于检测任务配置变更 */
+  interfaceTaskHashes?: Record<string, string>;
+  /** 保存时选项定义指纹快照（选项键 -> 指纹），用于检测选项配置变更 */
+  interfaceOptionHashes?: Record<string, string>;
   newTaskNames?: string[]; // 用户尚未查看的新增任务名称列表
+  /** 用户尚未查看的已变更任务名称列表 */
+  changedTaskNames?: string[];
+  /** 用户尚未查看的已变更选项键列表 */
+  changedOptionNames?: string[];
   /** 自定义强调色列表 */
   customAccents?: CustomAccent[];
   /** 最后激活的实例 ID */

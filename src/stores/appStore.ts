@@ -88,6 +88,11 @@ import { cacheTaskEnabledForController } from '@/utils/taskControllerCache';
 import { TaskViewStateSync } from '@/utils/taskViewStateSync';
 import { isPresetCompatible } from '@/utils/presetCompatibility';
 import { setLogSecretProvider, redactLogText } from '@/utils/logSecrets';
+import {
+  detectInterfaceChanges,
+  getChangedOptionsForTask,
+  getInterfaceSnapshot,
+} from '@/utils/interfaceChangeDetection';
 // 从独立模块导入类型和辅助函数
 import type { AppState, LogEntry, PageView, TaskRunStatus } from './types';
 
@@ -1421,6 +1426,38 @@ export const useAppStore = create<AppState>()(
       })),
     clearNewTaskNames: () => set({ newTaskNames: [] }),
 
+    // 已变更的任务 / 选项标记（持久化，点击标记后消除）
+    changedTaskNames: [],
+    changedOptionNames: [],
+    dismissChangedTask: (name) =>
+      set((state) => {
+        const pi = state.projectInterface;
+        let taskDef = pi?.task.find((task) => task.name === name);
+        if (!taskDef && isPretaskName(name)) {
+          const item = getPretaskItem(pi, name);
+          taskDef = item ? buildPretaskDef(item) : undefined;
+        }
+        // 任务上的更新提醒可能来自其关联的选项；消除任务提醒时一并确认这些选项，
+        // 避免只消除任务标记后选项标记仍让任务重新出现更新提醒。
+        const relatedOptions = getChangedOptionsForTask(
+          taskDef,
+          pi?.option,
+          state.changedOptionNames,
+        );
+        const relatedOptionSet = new Set(relatedOptions);
+        return {
+          changedTaskNames: state.changedTaskNames.filter((n) => n !== name),
+          changedOptionNames:
+            relatedOptionSet.size > 0
+              ? state.changedOptionNames.filter((key) => !relatedOptionSet.has(key))
+              : state.changedOptionNames,
+        };
+      }),
+    dismissChangedOption: (optionKey) =>
+      set((state) => ({
+        changedOptionNames: state.changedOptionNames.filter((key) => key !== optionKey),
+      })),
+
     // 国际化文本解析
     resolveI18nText: (text, lang) => {
       if (!text) return '';
@@ -1451,19 +1488,17 @@ export const useAppStore = create<AppState>()(
         }
       }
 
-      // 获取保存时的任务快照，用于判断哪些是真正新增的任务
-      const snapshotTaskNames = new Set(config.interfaceTaskSnapshot || []);
-
-      // 检测新增任务（相比快照）并与已保存的 newTaskNames 合并
-      const savedNewTaskNames = new Set(config.newTaskNames || []);
-      const detectedNewTaskNames: string[] = [];
-      if (pi) {
-        pi.task.forEach((task) => {
-          // 任务在快照中不存在即为新增任务，或者之前已标记为新增但用户未查看
-          if (!snapshotTaskNames.has(task.name) || savedNewTaskNames.has(task.name)) {
-            detectedNewTaskNames.push(task.name);
-          }
-        });
+      // 对比上次保存的任务 / 选项定义快照，检测新增任务与定义变更
+      const {
+        newTaskNames: detectedNewTaskNames,
+        changedTaskNames: detectedChangedTaskNames,
+        changedOptionNames: detectedChangedOptionNames,
+      } = detectInterfaceChanges(pi, config);
+      if (detectedChangedTaskNames.length > 0 || detectedChangedOptionNames.length > 0) {
+        loggers.config.info(
+          `检测到配置定义变更，已标记 ${detectedChangedTaskNames.length} 个任务、${detectedChangedOptionNames.length} 个选项待查看:`,
+          { tasks: detectedChangedTaskNames, options: detectedChangedOptionNames },
+        );
       }
 
       // 获取有效的任务名称集合（包含 interface 任务、MXU 特殊任务与 pretask 伪任务）
@@ -1747,6 +1782,9 @@ export const useAppStore = create<AppState>()(
         // 记录新增任务，并在有新增时自动展开添加任务面板
         newTaskNames: detectedNewTaskNames,
         showAddTaskPanel: detectedNewTaskNames.length > 0,
+        // 记录定义有变更的任务 / 选项，等待用户查看并消除标记
+        changedTaskNames: detectedChangedTaskNames,
+        changedOptionNames: detectedChangedOptionNames,
         // v2.3.0: 恢复预设初始化标记
         presetInitialized: config.presetInitialized ?? false,
         // 全局任务设置值：以 global_option 的默认值为基底，合并已保存值（保存值优先）
@@ -2673,6 +2711,7 @@ function generateConfig(): MxuConfig {
   const state = useAppStore.getState();
   const pi = state.projectInterface;
   const projectName = pi?.name;
+  const interfaceSnapshot = getInterfaceSnapshot(pi);
   const persistTasks = (tasks: SavedTask[]): SavedTask[] =>
     tasks.map((t) => ({
       ...t,
@@ -2767,8 +2806,12 @@ function generateConfig(): MxuConfig {
       ...rc,
       tasks: persistTasks(rc.tasks),
     })),
-    interfaceTaskSnapshot: state.projectInterface?.task.map((t) => t.name) || [],
+    interfaceTaskSnapshot: interfaceSnapshot.taskNames,
+    interfaceTaskHashes: interfaceSnapshot.taskHashes,
+    interfaceOptionHashes: interfaceSnapshot.optionHashes,
     newTaskNames: state.newTaskNames,
+    changedTaskNames: state.changedTaskNames,
+    changedOptionNames: state.changedOptionNames,
     lastActiveInstanceId: state.activeInstanceId || undefined,
     // 保存预设初始化标记
     presetInitialized: state.presetInitialized || undefined,
@@ -2843,6 +2886,8 @@ useAppStore.subscribe(
     hotkeys: state.hotkeys,
     recentlyClosed: state.recentlyClosed,
     newTaskNames: state.newTaskNames,
+    changedTaskNames: state.changedTaskNames,
+    changedOptionNames: state.changedOptionNames,
     presetInitialized: state.presetInitialized,
   }),
   () => {

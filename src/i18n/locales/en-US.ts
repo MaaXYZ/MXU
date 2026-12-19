@@ -361,6 +361,10 @@ export default {
     incompatibleController: 'Not supported by current controller',
     incompatibleResource: 'Not supported by current resource',
     supportedControllers: 'Only: {{controllers}}',
+    // Configuration definition change notice
+    updatedTag: 'Updated',
+    updatedHint:
+      'Task or option configuration has been updated. Please review it; click the badge to dismiss this notice.',
   },
 
   // Options
@@ -436,6 +440,10 @@ export default {
     checkboxSelectedCount: '{{count}} selected ({{constraint}})',
     checkboxMinimumRequired: 'Select at least {{min}} (currently {{count}})',
     checkboxMaximumReached: 'You can select at most {{max}}',
+    // Configuration definition change notice
+    updatedTag: 'Updated',
+    updatedHint:
+      'Option configuration has been updated. Please review the current setting; click the badge to dismiss this notice.',
   },
 
   // Preset
