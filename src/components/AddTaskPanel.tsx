@@ -38,6 +38,7 @@ import {
   getAllMxuSpecialTasksOptions,
   MXU_LAUNCH_TASK_NAME,
   MXU_KILLPROC_TASK_NAME,
+  MXU_POWER_TASK_NAME,
   MXU_WEBHOOK_TASK_NAME,
 } from '@/types/specialTasks';
 import { getPretaskItems, pretaskName, pretaskItemId, buildPretaskDef } from '@/types/pretasks';
@@ -473,11 +474,16 @@ export function AddTaskPanel() {
         projectName,
       );
 
+      const isSystemOperation = [
+        MXU_LAUNCH_TASK_NAME,
+        MXU_KILLPROC_TASK_NAME,
+        MXU_POWER_TASK_NAME,
+      ].includes(saved.taskName);
       preparedTasks.push({
         taskName: saved.taskName,
         customName: saved.customName,
-        enabled: saved.enabled,
-        enabledByController: saved.enabledByController,
+        enabled: isSystemOperation ? false : saved.enabled,
+        enabledByController: isSystemOperation ? undefined : saved.enabledByController,
         optionValues: { ...defaultValues, ...cleanedValues },
         expanded: !!taskDef.option?.length || !!taskDef.description,
       });
