@@ -36,7 +36,6 @@ export default {
     device: '设备',
     inspector: '设备与运行状态',
     selection: '已选 {{selected}} / {{total}}',
-    back: '返回工作区',
   },
   titleBar: {
     newTab: '新标签页',
@@ -748,7 +747,6 @@ export default {
   dashboard: {
     title: '中控台',
     toggle: '中控台视图',
-    exit: '退出中控台',
     instances: '个实例',
     noInstances: '暂无实例',
     running: '运行中',

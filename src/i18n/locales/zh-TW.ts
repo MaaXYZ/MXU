@@ -35,7 +35,6 @@ export default {
     device: '裝置',
     inspector: '裝置與執行狀態',
     selection: '已選 {{selected}} / {{total}}',
-    back: '返回工作區',
   },
   titleBar: {
     newTab: '新標籤頁',
@@ -746,7 +745,6 @@ export default {
   dashboard: {
     title: '中控台',
     toggle: '中控台檢視',
-    exit: '退出中控台',
     instances: '個執行個體',
     noInstances: '暫無執行個體',
     running: '執行中',

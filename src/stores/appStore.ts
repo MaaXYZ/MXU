@@ -89,7 +89,14 @@ import { TaskViewStateSync } from '@/utils/taskViewStateSync';
 import { isPresetCompatible } from '@/utils/presetCompatibility';
 import { setLogSecretProvider, redactLogText } from '@/utils/logSecrets';
 // 从独立模块导入类型和辅助函数
-import type { AppState, LogEntry, TaskRunStatus } from './types';
+import type { AppState, LogEntry, PageView, TaskRunStatus } from './types';
+
+function pageState(page: PageView) {
+  return {
+    currentPage: page,
+    ...(page !== 'settings' && { settingsTargetSection: null }),
+  };
+}
 
 function validateQueuedTask(state: AppState, instanceId: string, task: SelectedTask): boolean {
   const { controllerName, resourceName } = getCurrentControllerAndResource(state, instanceId);
@@ -444,7 +451,7 @@ export const useAppStore = create<AppState>()(
 
     // 当前页面
     currentPage: 'main',
-    setCurrentPage: (page) => set({ currentPage: page }),
+    setCurrentPage: (page) => set(pageState(page)),
 
     settingsTargetSection: null,
     setSettingsTargetSection: (section) => set({ settingsTargetSection: section }),
@@ -646,6 +653,13 @@ export const useAppStore = create<AppState>()(
     },
 
     setActiveInstance: (id) => set({ activeInstanceId: id }),
+
+    openInstance: (id) => {
+      const state = get();
+      if (!id || !state.instances.some((instance) => instance.id === id)) return;
+      if (state.currentPage === 'main' && state.activeInstanceId === id) return;
+      set({ ...pageState('main'), activeInstanceId: id });
+    },
 
     updateInstance: (id, updates) =>
       set((state) => ({
@@ -2283,11 +2297,6 @@ export const useAppStore = create<AppState>()(
       set({ screenshotPanelExpanded: expanded });
       if (!isTauri()) patchWebUILayout({ screenshotPanelExpanded: expanded });
     },
-
-    // 中控台视图模式
-    dashboardView: false,
-    setDashboardView: (enabled) => set({ dashboardView: enabled }),
-    toggleDashboardView: () => set((state) => ({ dashboardView: !state.dashboardView })),
 
     // 窗口大小
     windowSize: defaultWindowSize,

@@ -5,6 +5,9 @@ import { Provider as TooltipProvider } from '@radix-ui/react-tooltip';
 import { Toaster } from 'sonner';
 import { AddTaskPanel } from '@/components/AddTaskPanel';
 import { DashboardView } from '@/components/DashboardView';
+import { TabBar } from '@/components/TabBar';
+import { CustomAccentModal } from '@/components/settings/CustomAccentModal';
+import { ExportLogsModal } from '@/components/settings/ExportLogsModal';
 import { ConnectionPanel } from '@/components/ConnectionPanel';
 import { ScreenshotPanel } from '@/components/ScreenshotPanel';
 import { ActionItem } from '@/components/ActionItem';
@@ -29,6 +32,13 @@ async function waitFor(predicate) {
 }
 const button = (key) =>
   [...document.querySelectorAll('button')].find((el) => el.title === i18n.t(key));
+const click = (el) => flushSync(() => el.click());
+const escape = () =>
+  flushSync(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })));
+const openContextMenu = (el) =>
+  flushSync(() => el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true })));
+const menuAction = (key) =>
+  [...document.querySelectorAll('button')].find((el) => el.textContent === i18n.t(key));
 // Maps each unrevoked object URL to the label of the fixture frame it shows.
 const liveUrls = new Map();
 const createObjectURL = URL.createObjectURL.bind(URL);
@@ -121,6 +131,24 @@ async function probe() {
     'connected card shows Stop and a live frame',
     button('taskList.stopTasks') && screenshot() === pixel,
   );
+  useAppStore.getState().setCurrentPage('dashboard');
+  openContextMenu(document.querySelector('img[alt="Screenshot"]'));
+  click(menuAction('contextMenu.fullscreen'));
+  const preview = document.querySelector('[role="dialog"]');
+  check(
+    'fullscreen leaves the dashboard selected and escapes the transformed card grid',
+    useAppStore.getState().currentPage === 'dashboard' &&
+      preview?.parentElement.parentElement === document.body &&
+      preview.contains(document.activeElement),
+  );
+  escape();
+  check(
+    'closing fullscreen restores card focus without opening the instance',
+    !document.querySelector('[role="dialog"]') &&
+      document.activeElement.textContent === 'Fixture' &&
+      useAppStore.getState().currentPage === 'dashboard',
+  );
+  useAppStore.getState().setCurrentPage('main');
   const readsBeforeStreaming = reads;
   currentFrame = pixel + '#streamed';
   await settle(1000);
@@ -789,6 +817,7 @@ async function probeDashboardQueue() {
     optionValues: {},
   };
   useAppStore.setState({
+    currentPage: 'dashboard',
     activeInstanceId: instanceId,
     instances: [
       {
@@ -819,7 +848,12 @@ async function probeDashboardQueue() {
     submitted = tasks;
     return [31];
   };
-  render(<DashboardView />);
+  render(
+    <>
+      <Toolbar showAddPanel={false} onToggleAddPanel={() => {}} />
+      <DashboardView />
+    </>,
+  );
   await settle();
   check(
     'an incompatible checked task cannot enable dashboard Start',
@@ -827,6 +861,22 @@ async function probeDashboardQueue() {
   );
   useAppStore.getState().updateInstance(instanceId, { selectedTasks: [incompatible, once] });
   await settle();
+  flushSync(() => useAppStore.getState().beginInstanceStarting(instanceId));
+  const replies = [];
+  document.dispatchEvent(
+    new CustomEvent('mxu-start-tasks', {
+      detail: { source: 'hotkey', onSettled: (started) => replies.push(started) },
+    }),
+  );
+  check(
+    'dashboard keeps one shortcut handler and blocks duplicate starts without rendering the toolbar',
+    !document.querySelector('[data-skin-slot="toolbar"]') &&
+      button('taskList.startingTasks')?.disabled &&
+      replies.length === 1 &&
+      replies[0] === false &&
+      !submitted,
+  );
+  flushSync(() => useAppStore.getState().endInstanceStarting(instanceId));
   const start = button('taskList.startTasks');
   check('a compatible run-once task enables dashboard Start', start && !start.disabled);
   start?.click();
@@ -989,9 +1039,107 @@ async function probeClipboardTaskImport() {
   );
 }
 
+async function probePageNavigation() {
+  render(null);
+  useAppStore.setState({
+    currentPage: 'main',
+    activeInstanceId: 'one',
+    instances: [
+      { id: 'one', name: 'First', selectedTasks: [] },
+      { id: 'two', name: 'Second', selectedTasks: [] },
+    ],
+    recentlyClosed: [{ id: 'old', name: 'Restored', tasks: [], closedAt: Date.now() }],
+  });
+  render(<TabBar />);
+  const settings = button('titleBar.settings');
+  const dashboard = button('dashboard.toggle');
+  const currentTab = () => document.querySelector('[aria-current="page"]')?.textContent;
+  click(settings);
+  check(
+    'settings replaces the active instance highlight',
+    settings.ariaPressed === 'true' && dashboard.ariaPressed === 'false' && !currentTab(),
+  );
+  click(dashboard);
+  check(
+    'dashboard replaces settings without selecting an instance',
+    settings.ariaPressed === 'false' && dashboard.ariaPressed === 'true' && !currentTab(),
+  );
+  click(settings);
+  click(settings);
+  check('toggling settings off returns to the original instance', currentTab() === 'First');
+  click(settings);
+  click(document.querySelector('button[title="Second"]'));
+  check(
+    'selecting an instance exits settings',
+    currentTab() === 'Second' && settings.ariaPressed === 'false',
+  );
+  const store = useAppStore.getState();
+  click(settings);
+  store.setSettingsTargetSection('update');
+  store.createInstance('Background', true);
+  store.setActiveInstance('one');
+  store.openInstance(store.reopenRecentlyClosed('missing'));
+  check(
+    'background selection and unsuccessful restore do not navigate',
+    useAppStore.getState().currentPage === 'settings' &&
+      useAppStore.getState().settingsTargetSection === 'update',
+  );
+  click(button('titleBar.newTab'));
+  check(
+    'new tab opens the workspace and clears any pending settings jump',
+    currentTab() === useAppStore.getState().instances.at(-1).name &&
+      useAppStore.getState().settingsTargetSection === null,
+  );
+  click(dashboard);
+  openContextMenu(document.querySelector('button[title="First"]'));
+  click(menuAction('contextMenu.duplicateTab'));
+  check(
+    'a duplicate opens from the dashboard',
+    currentTab() === 'First' + i18n.t('common.copySuffix'),
+  );
+  click(settings);
+  const list = document.querySelector('[data-skin-slot="tabs-list"]');
+  // The fixture has no app CSS. Reproduce an overflowing tab strip.
+  list.style.cssText = 'display:flex; overflow:auto; width:140px';
+  for (const tab of list.querySelectorAll('[data-skin-slot="tab"]')) tab.style.flex = '0 0 120px';
+  list.scrollLeft = 0;
+  click(button('recentlyClosed.title'));
+  await waitFor(() => button('recentlyClosed.reopen'));
+  click(button('recentlyClosed.reopen'));
+  await waitFor(() => list.scrollLeft > 0);
+  check(
+    'a restored tab opens and scrolls into view from settings',
+    currentTab() === 'Restored' && list.scrollLeft > 0,
+  );
+}
+
+function probeSettingsModals() {
+  const dialog = () => document.querySelector('body > div > [role="dialog"][aria-modal="true"]');
+  let closed = 0;
+  const onClose = () => closed++;
+  render(<CustomAccentModal isOpen editingAccent={null} onClose={onClose} onSave={() => {}} />);
+  check(
+    'accent modal escapes the page and focuses the name',
+    dialog()?.querySelector('input') === document.activeElement,
+  );
+  escape();
+  check('Escape closes the accent modal', closed === 1);
+  render(<ExportLogsModal show status="exporting" onClose={onClose} />);
+  escape();
+  check(
+    'exporting logs keeps the modal open and focused',
+    dialog() === document.activeElement && closed === 1,
+  );
+  render(<ExportLogsModal show status="success" onClose={onClose} />);
+  escape();
+  check('Escape closes the completed export', closed === 2);
+}
+
 probe()
   .then(probeProjectConnections)
   .then(probeDashboardQueue)
+  .then(probePageNavigation)
+  .then(probeSettingsModals)
   .then(probeClipboardTaskImport)
   .catch((error) => results.push({ name: String(error.stack || error), passed: false }))
   .finally(() => {

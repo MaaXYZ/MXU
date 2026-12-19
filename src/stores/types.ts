@@ -46,7 +46,7 @@ export interface LogEntry {
 
 export type Theme = 'light' | 'dark' | 'system';
 export type Language = 'system' | 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'ko-KR';
-export type PageView = 'main' | 'settings';
+export type PageView = 'main' | 'dashboard' | 'settings';
 
 // 定时执行状态信息
 export interface ScheduleExecutionInfo {
@@ -168,6 +168,8 @@ export interface AppState {
   createInstance: (name?: string, exactName?: boolean) => string;
   removeInstance: (id: string) => void;
   setActiveInstance: (id: string) => void;
+  /** 用户主动打开实例时切回工作区，后台选择实例仍使用 setActiveInstance。 */
+  openInstance: (id: string | null) => void;
   updateInstance: (id: string, updates: Partial<Instance>) => void;
   renameInstance: (id: string, newName: string) => void;
   reorderInstances: (oldIndex: number, newIndex: number) => void;
@@ -384,11 +386,6 @@ export interface AppState {
   screenshotPanelExpanded: boolean;
   setConnectionPanelExpanded: (expanded: boolean) => void;
   setScreenshotPanelExpanded: (expanded: boolean) => void;
-
-  // 中控台视图模式
-  dashboardView: boolean;
-  setDashboardView: (enabled: boolean) => void;
-  toggleDashboardView: () => void;
 
   // 窗口大小
   windowSize: WindowSize;
