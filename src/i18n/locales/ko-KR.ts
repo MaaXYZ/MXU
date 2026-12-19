@@ -645,6 +645,13 @@ export default {
     noResults: '일치하는 작업을 찾을 수 없습니다',
     alreadyAdded: '추가됨',
     collapse: '패널 접기',
+    importFromClipboard: '클립보드에서 가져오기',
+    importTaskSuccess: '작업 {{count}}개를 가져왔습니다',
+    importTaskFailed: '가져오기 실패: 잘못된 형식',
+    importClipboardReadFailed:
+      '가져오기 실패: 클립보드를 읽을 수 없습니다. 접근 권한을 확인해 주세요.',
+    importTaskNotFound: '가져오기 실패: 작업 「{{taskName}}」이(가) 없습니다',
+    importIsTabConfig: '가져오기 실패: 전체 설정입니다. 「설정 가져오기」를 사용해 주세요',
     specialTasks: '특수 작업',
     pretasks: '사전 작업',
     allSpecialTasksAdded: '모두 추가됨',
@@ -974,7 +981,16 @@ export default {
 
     // 작업 컨텍스트 메뉴
     addTask: '작업 추가',
-    duplicateTask: '작업 복제',
+    copyTaskTo: '작업 복사…',
+    createTaskCopy: '사본 만들기',
+    copyTaskToClipboard: '클립보드에 복사',
+    copyTaskToSuccess: '「{{tabName}}」에 복사되었습니다',
+    copyTaskToFailed: '복사 실패',
+    copyTaskToClipboardSuccess: '작업이 클립보드에 복사되었습니다',
+    copyTaskToClipboardFailed: '복사 실패: 클립보드에 쓸 수 없습니다',
+    copyTaskShareHint: '{{projectName}} 의 「{{taskName}}」 작업 공유해요~',
+    copyTaskShareFooter:
+      '👆 이 메시지를 복사해서 {{projectName}} 의 작업 추가 패널에서 「클립보드에서 가져오기」를 누르면 바로 사용할 수 있어요',
     deleteTask: '작업 삭제',
     renameTask: '작업 이름 변경',
     enableTask: '작업 활성화',

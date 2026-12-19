@@ -662,6 +662,13 @@ export default {
     pretasks: '事前タスク',
     allSpecialTasksAdded: 'すべて追加済み',
     collapse: 'パネルを閉じる',
+    importFromClipboard: 'クリップボードからインポート',
+    importTaskSuccess: '{{count}} 件のタスクをインポートしました',
+    importTaskFailed: 'インポート失敗：無効な形式',
+    importClipboardReadFailed:
+      'インポート失敗：クリップボードを読み取れません。アクセス権限を確認してください',
+    importTaskNotFound: 'インポート失敗：タスク「{{taskName}}」が存在しません',
+    importIsTabConfig: 'インポート失敗：これは設定全体です。「設定をインポート」を使用してください',
     ungroupedTasks: 'その他',
     resizeHandleAriaLabel: 'タスク追加パネルの高さを調整',
   },
@@ -993,7 +1000,16 @@ export default {
 
     // タスクのコンテキストメニュー
     addTask: 'タスクを追加',
-    duplicateTask: 'タスクを複製',
+    copyTaskTo: 'タスクをコピー…',
+    createTaskCopy: 'コピーを作成',
+    copyTaskToClipboard: 'クリップボードにコピー',
+    copyTaskToSuccess: '「{{tabName}}」にコピーしました',
+    copyTaskToFailed: 'コピー失敗',
+    copyTaskToClipboardSuccess: 'タスクをクリップボードにコピーしました',
+    copyTaskToClipboardFailed: 'コピー失敗：クリップボードに書き込めません',
+    copyTaskShareHint: '{{projectName}} の「{{taskName}}」タスクをシェアするよ～',
+    copyTaskShareFooter:
+      '👆 このメッセージをコピーして、{{projectName}} のタスク追加パネルで「クリップボードからインポート」を押すだけでOK',
     deleteTask: 'タスクを削除',
     renameTask: 'タスク名を変更',
     enableTask: 'タスクを有効化',

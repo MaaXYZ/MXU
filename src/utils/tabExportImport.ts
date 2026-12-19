@@ -20,7 +20,13 @@ export interface TabImportResult {
   payload: TabExportPayload;
 }
 
-export type ImportError = 'invalid_format' | 'project_mismatch' | 'unsupported_version';
+export type ImportError =
+  | 'clipboard_read_failed'
+  | 'invalid_format'
+  | 'project_mismatch'
+  | 'unsupported_version'
+  /** 剪贴板内容是整份配置分享串，应改用「导入配置」 */
+  | 'is_tab_config';
 
 // ── v1 短 key 内部序列化结构 ─────────────────────────────────────────────────
 // 仅在 wire 格式中使用，不对外暴露
@@ -32,7 +38,7 @@ type WireOptionValue =
   | { t: 'in'; v: Record<string, string>; ev?: Record<string, string> } // input: values + encryptedValues
   | { t: 'hk'; v: Record<string, string> };
 
-interface WireTask {
+export interface WireTask {
   i: string; // id
   tn: string; // taskName
   cn?: string; // customName
@@ -83,7 +89,7 @@ function encodeOptionValue(v: OptionValue): WireOptionValue {
   }
 }
 
-function encodeTask(task: SavedTask): WireTask {
+export function encodeTask(task: SavedTask): WireTask {
   const wire: WireTask = {
     i: task.id,
     tn: task.taskName,
@@ -123,6 +129,50 @@ function encodePayload(payload: TabExportPayload): WirePayload {
 
 // ── 反序列化：短 key wire 格式 → 业务结构 ───────────────────────────────────
 
+function isWireRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isWireStringRecord(value: unknown): value is Record<string, string> {
+  return isWireRecord(value) && Object.values(value).every((field) => typeof field === 'string');
+}
+
+function isWireOptionValue(value: unknown): value is WireOptionValue {
+  if (!isWireRecord(value)) return false;
+
+  switch (value.t) {
+    case 's':
+      return typeof value.c === 'string';
+    case 'cb':
+      return Array.isArray(value.c) && value.c.every((entry) => typeof entry === 'string');
+    case 'sw':
+      return typeof value.v === 'boolean';
+    case 'in':
+      return (
+        isWireStringRecord(value.v) && (value.ev === undefined || isWireStringRecord(value.ev))
+      );
+    case 'hk':
+      return isWireStringRecord(value.v);
+    default:
+      return false;
+  }
+}
+
+export function isWireTask(value: unknown): value is WireTask {
+  return (
+    isWireRecord(value) &&
+    typeof value.i === 'string' &&
+    typeof value.tn === 'string' &&
+    (value.cn === undefined || typeof value.cn === 'string') &&
+    typeof value.e === 'boolean' &&
+    (value.ec === undefined ||
+      (isWireRecord(value.ec) &&
+        Object.values(value.ec).every((enabled) => typeof enabled === 'boolean'))) &&
+    isWireRecord(value.ov) &&
+    Object.values(value.ov).every(isWireOptionValue)
+  );
+}
+
 function decodeOptionValue(w: WireOptionValue): OptionValue {
   switch (w.t) {
     case 's':
@@ -144,7 +194,7 @@ function decodeOptionValue(w: WireOptionValue): OptionValue {
   }
 }
 
-function decodeTask(w: WireTask): SavedTask {
+export function decodeTask(w: WireTask): SavedTask {
   return {
     id: w.i,
     taskName: w.tn,
@@ -204,26 +254,35 @@ async function compress(str: string): Promise<Uint8Array> {
   return result;
 }
 
-async function decompress(bytes: Uint8Array): Promise<string> {
-  const ds = new DecompressionStream('deflate-raw');
-  const writer = ds.writable.getWriter();
-  writer.write(bytes as Uint8Array<ArrayBuffer>);
-  writer.close();
-  const chunks: Uint8Array[] = [];
-  const reader = ds.readable.getReader();
+const MAX_DECOMPRESSED_SHARE_BYTES = 8 * 1024 * 1024;
+
+async function decompress(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
+  let offset = 0;
+  // A single write can inflate synchronously before the reader can enforce the limit.
+  const input = new ReadableStream<Uint8Array<ArrayBuffer>>({
+    pull(controller) {
+      const end = Math.min(offset + 4096, bytes.length);
+      controller.enqueue(bytes.subarray(offset, end));
+      offset = end;
+      if (offset === bytes.length) controller.close();
+    },
+  });
+  const reader = input.pipeThrough(new DecompressionStream('deflate-raw')).getReader();
+  const decoder = new TextDecoder();
+  const chunks: string[] = [];
+  let total = 0;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
-    chunks.push(value);
+    total += value.byteLength;
+    if (total > MAX_DECOMPRESSED_SHARE_BYTES) {
+      await reader.cancel();
+      throw new Error('Decompressed share exceeds the size limit');
+    }
+    chunks.push(decoder.decode(value, { stream: true }));
   }
-  const total = chunks.reduce((sum, c) => sum + c.length, 0);
-  const result = new Uint8Array(total);
-  let offset = 0;
-  for (const c of chunks) {
-    result.set(c, offset);
-    offset += c.length;
-  }
-  return new TextDecoder().decode(result);
+  chunks.push(decoder.decode());
+  return chunks.join('');
 }
 
 function toBase64Url(bytes: Uint8Array): string {
@@ -235,7 +294,7 @@ function toBase64Url(bytes: Uint8Array): string {
   return btoa(chunks.join('')).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-function fromBase64Url(str: string): Uint8Array {
+function fromBase64Url(str: string): Uint8Array<ArrayBuffer> {
   const padded = str.replace(/-/g, '+').replace(/_/g, '/');
   const padding = (4 - (padded.length % 4)) % 4;
   const base64 = padded + '='.repeat(padding);
@@ -245,6 +304,18 @@ function fromBase64Url(str: string): Uint8Array {
     bytes[i] = binary.charCodeAt(i);
   }
   return bytes;
+}
+
+// ── wire 结构 ↔ base64url(deflate-raw(JSON)) ────────────────────────────────
+
+/** wire 结构 → base64url(deflate-raw(JSON)) */
+export async function packWirePayload(wire: unknown): Promise<string> {
+  return toBase64Url(await compress(JSON.stringify(wire)));
+}
+
+/** base64url(deflate-raw(JSON)) → wire 结构 */
+export async function unpackWirePayload<T>(data: string): Promise<T> {
+  return JSON.parse(await decompress(fromBase64Url(data))) as T;
 }
 
 // ── 公开 API ──────────────────────────────────────────────────────────────────
@@ -284,9 +355,7 @@ export async function buildTabConfigExportText(
   };
 
   const wire = encodePayload(payload);
-  const jsonStr = JSON.stringify(wire);
-  const compressed = await compress(jsonStr);
-  const base64 = toBase64Url(compressed);
+  const base64 = await packWirePayload(wire);
   const tabNameEncoded = encodeURIComponent(instance.name);
 
   const dataLine = `${projectName}://${PROTOCOL_SEGMENT}/${CURRENT_VERSION}/${tabNameEncoded}/${base64}`;
@@ -392,9 +461,7 @@ export async function importTabConfigFromText(
 
   let payload: TabExportPayload;
   try {
-    const compressed = fromBase64Url(base64Data);
-    const jsonStr = await decompress(compressed);
-    const wire: WirePayload = JSON.parse(jsonStr);
+    const wire = await unpackWirePayload<WirePayload>(base64Data);
     payload = decodePayload(wire);
   } catch {
     throw createImportError('invalid_format');
@@ -452,7 +519,7 @@ export async function importTabConfigFromFile(
   return importTabConfigFromText(projectName, content);
 }
 
-function createImportError(type: ImportError): Error {
+export function createImportError(type: ImportError): Error {
   const err = new Error(type);
   (err as Error & { importErrorType: ImportError }).importErrorType = type;
   return err;

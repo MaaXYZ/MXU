@@ -183,6 +183,11 @@ export interface AppState {
     task: { name: string; option?: string[]; description?: string },
     options?: { prepend?: boolean },
   ) => SelectedTask | undefined;
+  importTasksToInstance: (
+    instanceId: string,
+    tasks: Omit<SelectedTask, 'id'>[],
+    sourceControllerName?: string,
+  ) => boolean;
   /** v2.3.0: 应用预设配置到实例 */
   applyPreset: (instanceId: string, presetName: string) => void;
   /** v2.3.0: 跳过预设选择（本次会话内该实例不再显示预设选择界面） */
@@ -235,6 +240,12 @@ export interface AppState {
 
   // 任务右键菜单操作
   duplicateTask: (instanceId: string, taskId: string) => void;
+  /** 复制任务到其他配置，返回是否复制成功 */
+  copyTaskToInstance: (
+    sourceInstanceId: string,
+    taskId: string,
+    targetInstanceId: string,
+  ) => boolean;
   moveTaskUp: (instanceId: string, taskId: string) => void;
   moveTaskDown: (instanceId: string, taskId: string) => void;
   moveTaskToTop: (instanceId: string, taskId: string) => void;

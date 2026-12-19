@@ -38,6 +38,7 @@ import type {
   ProjectInterface,
   SchedulePolicy,
   SelectedTask,
+  TaskItem,
 } from '@/types/interface';
 import type { ConnectionStatus, TaskStatus } from '@/types/maa';
 import { getMxuSpecialTask, isMxuSpecialTask, MXU_SPECIAL_TASKS } from '@/types/specialTasks';
@@ -209,43 +210,73 @@ function updateSelectedName(
   return updatedNames;
 }
 
-function isTaskControllerCompatible(
-  taskDef: { controller?: string[] } | undefined,
-  controllerName: string | undefined,
-): boolean {
-  return (
-    !controllerName ||
-    !taskDef?.controller ||
-    taskDef.controller.length === 0 ||
-    taskDef.controller.includes(controllerName)
-  );
-}
-
 function resolveTaskEnabledForController(
   task: SelectedTask,
-  taskDef: { controller?: string[] } | undefined,
+  taskDef: TaskItem | undefined,
   previousControllerName: string | undefined,
   controllerName: string,
   enabledByController: Record<string, boolean>,
+  resourceName?: string,
 ): boolean {
-  if (!isTaskControllerCompatible(taskDef, controllerName)) return false;
+  if (!isTaskCompatible(taskDef, controllerName, resourceName)) return false;
 
   if (Object.prototype.hasOwnProperty.call(enabledByController, controllerName)) {
     return enabledByController[controllerName];
   }
 
   // 首次进入新控制器时继承当前值，但不能继承由“不支持该任务”产生的 false。
-  if (isTaskControllerCompatible(taskDef, previousControllerName)) {
+  if (isTaskCompatible(taskDef, previousControllerName, resourceName)) {
     return task.enabled;
   }
 
   const cachedEntries = Object.entries(enabledByController);
   for (let index = cachedEntries.length - 1; index >= 0; index -= 1) {
     const [cachedControllerName, enabled] = cachedEntries[index];
-    if (isTaskControllerCompatible(taskDef, cachedControllerName)) return enabled;
+    if (isTaskCompatible(taskDef, cachedControllerName, resourceName)) return enabled;
   }
 
   return task.enabled;
+}
+
+function resolveTransferredTaskController(
+  task: SelectedTask,
+  pi: ProjectInterface | null,
+  sourceControllerName: string | undefined,
+  targetControllerName: string | undefined,
+  targetResourceName: string | undefined,
+): SelectedTask {
+  const taskDef = resolveCompatTaskDef(pi, task.taskName);
+  const targetCompatible = isTaskCompatible(taskDef, targetControllerName, targetResourceName);
+  const enabledByController = cacheTaskEnabledForController(
+    task.enabledByController,
+    sourceControllerName,
+    task.enabled,
+  );
+  if (!targetCompatible) {
+    const nextEnabledByController = targetControllerName
+      ? cacheTaskEnabledForController(enabledByController, targetControllerName, false)
+      : enabledByController;
+    return { ...task, enabled: false, enabledByController: nextEnabledByController };
+  }
+  if (!targetControllerName) return { ...task, enabledByController };
+
+  const enabled = resolveTaskEnabledForController(
+    task,
+    taskDef,
+    sourceControllerName,
+    targetControllerName,
+    enabledByController ?? {},
+    targetResourceName,
+  );
+  return {
+    ...task,
+    enabled,
+    enabledByController: cacheTaskEnabledForController(
+      enabledByController,
+      targetControllerName,
+      enabled,
+    ),
+  };
 }
 
 function forwardLogToStdout(message: string) {
@@ -675,16 +706,14 @@ export const useAppStore = create<AppState>()(
       // 判断新任务是否有选项或描述（用于决定是否展开）
       const hasOptions = !!(task.option && task.option.length > 0);
       const hasDescription = !!task.description;
-      const shouldExpand = hasOptions || hasDescription;
 
       const newTask: SelectedTask = {
         id: generateId(),
         taskName: task.name,
         enabled: true,
         optionValues,
-        expanded: shouldExpand, // 有选项或描述的任务自动展开
+        expanded: hasOptions || hasDescription,
       };
-
       const state = get();
       if (
         state.instances.find((i) => i.id === instanceId)?.isRunning &&
@@ -708,6 +737,34 @@ export const useAppStore = create<AppState>()(
         animatingTaskIds: [...state.animatingTaskIds, newTask.id], // 加入动画列表
       }));
       return newTask;
+    },
+
+    importTasksToInstance: (instanceId, tasks, sourceControllerName) => {
+      const state = get();
+      if (tasks.length === 0 || !state.instances.some((i) => i.id === instanceId)) return false;
+
+      const { controllerName, resourceName } = getCurrentControllerAndResource(state, instanceId);
+      const imported = tasks.map((task) =>
+        resolveTransferredTaskController(
+          { ...task, id: generateId() },
+          state.projectInterface,
+          sourceControllerName,
+          controllerName,
+          resourceName,
+        ),
+      );
+      const pretasks = imported.filter((task) => isPretaskName(task.taskName));
+      const regularTasks = imported.filter((task) => !isPretaskName(task.taskName));
+      set({
+        instances: state.instances.map((i) =>
+          i.id === instanceId
+            ? { ...i, selectedTasks: [...pretasks, ...i.selectedTasks, ...regularTasks] }
+            : i,
+        ),
+        lastAddedTaskId: imported[imported.length - 1].id,
+        animatingTaskIds: [...state.animatingTaskIds, ...imported.map((task) => task.id)],
+      });
+      return true;
     },
 
     // v2.3.0: 应用预设配置到实例
@@ -1237,6 +1294,52 @@ export const useAppStore = create<AppState>()(
           i.id === instanceId ? { ...i, selectedTasks: tasks } : i,
         ),
       });
+    },
+
+    // 复制任务到其他配置：保留原名，追加到目标配置末尾，前置任务置顶
+    copyTaskToInstance: (sourceInstanceId, taskId, targetInstanceId) => {
+      const state = get();
+      const source = state.instances.find((i) => i.id === sourceInstanceId);
+      const target = state.instances.find((i) => i.id === targetInstanceId);
+      if (!source || !target || source.isRunning || target.isRunning) return false;
+
+      const originalTask = source.selectedTasks.find((t) => t.id === taskId);
+      if (!originalTask) return false;
+
+      const { controllerName: sourceControllerName } = getCurrentControllerAndResource(
+        state,
+        sourceInstanceId,
+      );
+      const { controllerName: targetControllerName, resourceName: targetResourceName } =
+        getCurrentControllerAndResource(state, targetInstanceId);
+      const newTask = resolveTransferredTaskController(
+        {
+          ...originalTask,
+          id: generateId(),
+          runOnce: false,
+          optionValues: { ...originalTask.optionValues },
+        },
+        state.projectInterface,
+        sourceControllerName,
+        targetControllerName,
+        targetResourceName,
+      );
+
+      const prepend = isPretaskName(originalTask.taskName);
+
+      set((state) => ({
+        instances: state.instances.map((i) =>
+          i.id === targetInstanceId
+            ? {
+                ...i,
+                selectedTasks: prepend
+                  ? [newTask, ...i.selectedTasks]
+                  : [...i.selectedTasks, newTask],
+              }
+            : i,
+        ),
+      }));
+      return true;
     },
 
     // 上移任务
@@ -1869,6 +1972,7 @@ export const useAppStore = create<AppState>()(
             instance.controllerName ||
             pi?.controller[0]?.name;
 
+          const { resourceName } = getCurrentControllerAndResource(state, instanceId);
           const updatedTasks = instance.selectedTasks.map((task) => {
             const taskDef = resolveCompatTaskDef(pi, task.taskName);
             const enabledByController =
@@ -1877,13 +1981,13 @@ export const useAppStore = create<AppState>()(
                 previousControllerName,
                 task.enabled,
               ) ?? {};
-
             const enabled = resolveTaskEnabledForController(
               task,
               taskDef,
               previousControllerName,
               controllerName,
               enabledByController,
+              resourceName,
             );
 
             return {
@@ -1921,13 +2025,11 @@ export const useAppStore = create<AppState>()(
           if (instance.id !== instanceId)
             return { ...instance, resourceName: instance.resourceName };
 
+          const { controllerName } = getCurrentControllerAndResource(state, instanceId);
           const updatedTasks = instance.selectedTasks.map((task) => {
-            const taskDef = pi?.task.find((t) => t.name === task.taskName);
-            // 如果任务指定了 resource 限制且不包含新资源，取消勾选
-            if (taskDef?.resource && taskDef.resource.length > 0) {
-              if (!taskDef.resource.includes(resourceName)) {
-                return { ...task, enabled: false };
-              }
+            const taskDef = resolveCompatTaskDef(pi, task.taskName);
+            if (!isTaskCompatible(taskDef, controllerName, resourceName)) {
+              return { ...task, enabled: false };
             }
             return task;
           });
