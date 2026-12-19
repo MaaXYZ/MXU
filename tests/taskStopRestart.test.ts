@@ -6,11 +6,14 @@ import type { MaaCallbackHandler } from '../src/utils/maaCallbackRouting';
 
 const instanceId = 'stop-restart-fixture';
 const stopPath = `/api/maa/instances/${instanceId}/tasks/stop`;
+const runPath = `/api/maa/instances/${instanceId}/tasks/run`;
 const statePath = '/api/maa/state';
 const originalWindow = globalThis.window;
 const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
 let server: ViteDevServer;
 let stop: typeof import('../src/services/taskStopService').stopInstanceTasks;
+let appendTaskIfRunning: typeof import('../src/services/taskStopService').appendTaskIfRunning;
+let maaService: typeof import('../src/services/maaService').maaService;
 let store: typeof import('../src/stores/appStore').useAppStore;
 
 before(async () => {
@@ -28,7 +31,10 @@ before(async () => {
     appType: 'custom',
   });
   ({ useAppStore: store } = await server.ssrLoadModule('/src/stores/appStore.ts'));
-  ({ stopInstanceTasks: stop } = await server.ssrLoadModule('/src/services/taskStopService.ts'));
+  ({ maaService } = await server.ssrLoadModule('/src/services/maaService.ts'));
+  ({ stopInstanceTasks: stop, appendTaskIfRunning } = await server.ssrLoadModule(
+    '/src/services/taskStopService.ts',
+  ));
 });
 
 after(async () => {
@@ -50,6 +56,138 @@ function stateResponse(isRunning: boolean) {
     instances: { [instanceId]: { connected: true, resource_loaded: true, is_running: isRunning } },
   });
 }
+
+function appendDelay(id = store.getState().addMxuSpecialTask(instanceId, '__MXU_SLEEP__')) {
+  return appendTaskIfRunning(instanceId, 'MXU_SLEEP', id, 'Delay');
+}
+
+function deferred<T = void>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => (resolve = done));
+  return { promise, resolve };
+}
+
+test('appending requires a live queue and a task still in the list', async (t) => {
+  markRunning();
+  const id = store.getState().addMxuSpecialTask(instanceId, '__MXU_SLEEP__');
+  const posted: string[] = [];
+  let running: boolean | null = false;
+  t.mock.method(globalThis, 'fetch', async (url: string, init?: RequestInit) => {
+    if (url === runPath) {
+      posted.push(JSON.parse(String(init?.body))[0].selected_task_id);
+      return Response.json({ taskIds: [123] });
+    }
+    assert.equal(url, statePath);
+    return running === null ? new Response('offline', { status: 503 }) : stateResponse(running);
+  });
+  await appendDelay(id);
+  running = null;
+  await appendDelay(id);
+  assert.deepEqual(posted, []);
+  running = true;
+  await appendDelay(id);
+  assert.deepEqual(posted, [id]);
+  assert.equal(store.getState().getTaskName(123), 'Delay');
+
+  const pending = appendDelay(id);
+  store.getState().removeTaskFromInstance(instanceId, id);
+  await pending;
+  assert.deepEqual(posted, [id]);
+});
+
+test('appends are posted in click order even when the first state check is slow', async (t) => {
+  markRunning();
+  const first = deferred<boolean>();
+  const checks = t.mock.method(maaService, 'isRunning', async () => true);
+  checks.mock.mockImplementationOnce(() => first.promise);
+  const posts = t.mock.method(maaService, 'runTask', async () => 1);
+  const a = appendDelay();
+  const b = appendDelay();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(checks.mock.callCount(), 1);
+  first.resolve(true);
+  await Promise.all([a, b]);
+  assert.deepEqual(
+    posts.mock.calls.map((call) => call.arguments[3]),
+    store.getState().instances[0].selectedTasks.map((task) => task.id),
+  );
+});
+
+test('a timed-out state check does not block the next append or submit late', async (t) => {
+  markRunning();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const slow = deferred<boolean>();
+  const checks = t.mock.method(maaService, 'isRunning', async () => true);
+  checks.mock.mockImplementationOnce(() => slow.promise);
+  const posts = t.mock.method(maaService, 'runTask', async () => 1);
+  const a = appendDelay();
+  const b = appendDelay();
+  await new Promise((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(5000);
+  await Promise.all([a, b]);
+  slow.resolve(true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(posts.mock.callCount(), 1);
+  assert.equal(posts.mock.calls[0].arguments[3], store.getState().instances[0].selectedTasks[1].id);
+});
+
+for (const stage of ['state check', 'log registration', 'remote idle'] as const) {
+  test(
+    `a pending append at ${stage} cannot reach a restarted queue`,
+    { timeout: 4000 },
+    async (t) => {
+      markRunning();
+      const started = deferred();
+      const resume = deferred();
+      const pause = async () => {
+        started.resolve();
+        await resume.promise;
+      };
+      if (stage === 'log registration') t.mock.method(maaService, 'registerLogSecrets', pause);
+      let stopped = false;
+      let posts = 0;
+      t.mock.method(globalThis, 'fetch', async (url: string) => {
+        if (url === stopPath) {
+          stopped = true;
+          return new Response(null, { status: 204 });
+        }
+        if (url === runPath) {
+          posts++;
+          return Response.json({ taskIds: [42] });
+        }
+        assert.equal(url, statePath);
+        if (stopped) return stateResponse(false);
+        if (stage !== 'log registration') await pause();
+        return stateResponse(true);
+      });
+      const pending = appendDelay();
+      await started.promise;
+      if (stage === 'remote idle')
+        store.getState().updateInstance(instanceId, { isRunning: false });
+      else assert.equal(await stop(instanceId), true);
+      store.getState().updateInstance(instanceId, { isRunning: true });
+      resume.resolve();
+      await pending;
+      assert.equal(posts, 0);
+    },
+  );
+}
+
+test('appends stay local while Stop is waiting for the backend', async (t) => {
+  markRunning();
+  const acknowledge = deferred();
+  const stops = t.mock.method(maaService, 'stopTask', () => acknowledge.promise);
+  const status = t.mock.method(maaService, 'isRunning', async () => true);
+  const posts = t.mock.method(maaService, 'runTask', async () => 1);
+  const stopping = stop(instanceId);
+  await appendDelay();
+  assert.equal(stops.mock.callCount(), 1);
+  assert.equal(status.mock.callCount(), 0);
+  assert.equal(posts.mock.callCount(), 0);
+  status.mock.mockImplementation(async () => false);
+  acknowledge.resolve();
+  assert.equal(await stopping, true);
+});
 
 test(
   'overlapping Stop calls send one request, wait for idle, then allow another Stop',
@@ -135,7 +273,6 @@ test(
 );
 
 test('terminal callbacks wake subscribed and late task waiters on both framework versions', async (t) => {
-  const { maaService } = await server.ssrLoadModule('/src/services/maaService.ts');
   const { startGlobalCallbackListener, waitForTaskResult } = await server.ssrLoadModule(
     '/src/components/connection/callbackCache.ts',
   );

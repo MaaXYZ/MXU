@@ -1,6 +1,9 @@
 import { loggers } from '@/utils/logger';
 import { isTauri } from '@/utils/paths';
 import { useAppStore } from '@/stores/appStore';
+import { getCurrentControllerAndResource } from '@/stores/helpers';
+import { MXU_KILLPROC_ENTRY, MXU_POWER_ENTRY } from '@/types/specialTasks';
+import { generateTaskPipelineOverride } from '@/utils/pipelineOverride';
 
 import { maaService } from './maaService';
 import { markRunStopRequested } from './runHistoryService';
@@ -10,8 +13,88 @@ const log = loggers.task;
 
 const STOP_TIMEOUT_MS = 8000;
 const STOP_POLL_INTERVAL_MS = 100;
+const APPEND_STATE_TIMEOUT_MS = 3000;
 
 const stopPromises = new Map<string, Promise<boolean>>();
+const appendQueues = new Map<string, { tail: Promise<void>; unsubscribe: () => void }>();
+
+function cancelAppends(instanceId: string) {
+  appendQueues.get(instanceId)?.unsubscribe();
+  appendQueues.delete(instanceId);
+}
+
+async function checkRunning(instanceId: string) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      maaService.isRunning(instanceId),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), APPEND_STATE_TIMEOUT_MS);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function appendTaskIfRunning(
+  instanceId: string,
+  entry: string,
+  taskId: string,
+  displayName: string,
+) {
+  // 新增时用户还没机会修改默认的关机或结束进程选项，只加入列表。
+  if (entry === MXU_POWER_ENTRY || entry === MXU_KILLPROC_ENTRY) return;
+  const getInstance = () => useAppStore.getState().instances.find((item) => item.id === instanceId);
+  if (!getInstance()?.isRunning || stopPromises.has(instanceId)) return;
+
+  // 每个实例按添加顺序提交。停止或收到其他客户端的空闲状态后，旧队列不能跨到下一次运行。
+  const queue = appendQueues.get(instanceId) ?? {
+    tail: Promise.resolve(),
+    unsubscribe: useAppStore.subscribe(
+      (state) => state.instances.find((item) => item.id === instanceId)?.isRunning,
+      (running) => {
+        if (!running) cancelAppends(instanceId);
+      },
+    ),
+  };
+  appendQueues.set(instanceId, queue);
+
+  const currentTask = () => {
+    if (appendQueues.get(instanceId) !== queue) return;
+    return getInstance()?.selectedTasks.find((task) => task.id === taskId && task.enabled);
+  };
+  const pending = queue.tail
+    .then(async () => {
+      if (!currentTask() || (await checkRunning(instanceId)) !== true) return;
+      const task = currentTask();
+      if (!task) return;
+
+      const state = useAppStore.getState();
+      const { controllerName, resourceName } = getCurrentControllerAndResource(state, instanceId);
+      const override = generateTaskPipelineOverride(
+        task,
+        state.projectInterface,
+        controllerName,
+        resourceName,
+        state.globalOptionValues,
+      );
+      const id = await maaService.runTask(
+        instanceId,
+        entry,
+        override,
+        taskId,
+        () => !!currentTask(),
+      );
+      if (id !== undefined && appendQueues.get(instanceId) === queue) {
+        state.registerTaskIdName(id, task.customName || displayName || task.taskName);
+      }
+    })
+    .catch((error) => log.error('追加任务失败:', error));
+  queue.tail = pending;
+  await pending;
+  if (queue.tail === pending && appendQueues.get(instanceId) === queue) cancelAppends(instanceId);
+}
 
 async function waitForTaskStop(instanceId: string) {
   const start = Date.now();
@@ -44,6 +127,7 @@ export async function stopInstanceTasks(instanceId: string): Promise<boolean> {
     return existing;
   }
 
+  cancelAppends(instanceId);
   const stopPromise = (async () => {
     log.info(`[task-stop#${instanceId}] 停止任务`);
 

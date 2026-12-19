@@ -9,6 +9,7 @@ import { ConnectionPanel } from '@/components/ConnectionPanel';
 import { ScreenshotPanel } from '@/components/ScreenshotPanel';
 import { ActionItem } from '@/components/ActionItem';
 import { TaskItem } from '@/components/TaskItem';
+import { AddTaskPanel } from '@/components/AddTaskPanel';
 import { Toolbar } from '@/components/Toolbar';
 import { useAppStore } from '@/stores/appStore';
 import { maaService } from '@/services/maaService';
@@ -881,6 +882,54 @@ async function probeDashboardQueue() {
   );
 }
 
+async function probeAddTaskPanel() {
+  render(null);
+  const instanceId = 'add-task';
+  useAppStore.setState({
+    currentPage: 'main',
+    activeInstanceId: instanceId,
+    instances: [{ id: instanceId, name: 'Running', isRunning: true, selectedTasks: [] }],
+    projectInterface: {
+      name: 'Add task fixture',
+      controller: [{ name: 'android', type: 'Adb' }],
+      resource: [{ name: 'r' }],
+      task: [],
+    },
+  });
+  const { isRunning, runTask } = maaService;
+  const submitted = [];
+  maaService.isRunning = async () => true;
+  maaService.runTask = async (_id, entry, _override, taskId) => {
+    submitted.push({ entry, taskId });
+    return submitted.length;
+  };
+  try {
+    for (const action of ['power', 'killProc', 'sleep']) {
+      useAppStore.getState().setShowAddTaskPanel(true);
+      render(<AddTaskPanel />);
+      click(menuAction(`specialTask.${action}.label`));
+      render(null);
+    }
+    await waitFor(() => submitted.some((task) => task.entry === 'MXU_SLEEP'));
+    const [power, kill, delay] = useAppStore.getState().getActiveInstance().selectedTasks;
+    check(
+      'adding power and process termination tasks keeps both in the list without running them',
+      power?.taskName === '__MXU_POWER__' &&
+        kill?.taskName === '__MXU_KILLPROC__' &&
+        !submitted.some(({ entry }) => entry === 'MXU_POWER' || entry === 'MXU_KILLPROC'),
+    );
+    check(
+      'the delay task still appends to the running queue',
+      delay?.taskName === '__MXU_SLEEP__' &&
+        submitted.length === 1 &&
+        submitted[0].entry === 'MXU_SLEEP' &&
+        submitted[0].taskId === delay.id,
+    );
+  } finally {
+    Object.assign(maaService, { isRunning, runTask });
+  }
+}
+
 async function probePageNavigation() {
   render(null);
   useAppStore.setState({
@@ -982,6 +1031,7 @@ probe()
   .then(probeDashboardQueue)
   .then(probePageNavigation)
   .then(probeSettingsModals)
+  .then(probeAddTaskPanel)
   .catch((error) => results.push({ name: String(error.stack || error), passed: false }))
   .finally(() => {
     root.unmount();
