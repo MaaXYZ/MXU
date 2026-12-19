@@ -38,6 +38,7 @@ import type {
   ProjectInterface,
   SchedulePolicy,
   SelectedTask,
+  TaskItem,
 } from '@/types/interface';
 import type { ConnectionStatus, TaskStatus } from '@/types/maa';
 import { getMxuSpecialTask, isMxuSpecialTask, MXU_SPECIAL_TASKS } from '@/types/specialTasks';
@@ -209,40 +210,29 @@ function updateSelectedName(
   return updatedNames;
 }
 
-function isTaskControllerCompatible(
-  taskDef: { controller?: string[] } | undefined,
-  controllerName: string | undefined,
-): boolean {
-  return (
-    !controllerName ||
-    !taskDef?.controller ||
-    taskDef.controller.length === 0 ||
-    taskDef.controller.includes(controllerName)
-  );
-}
-
 function resolveTaskEnabledForController(
   task: SelectedTask,
-  taskDef: { controller?: string[] } | undefined,
+  taskDef: TaskItem | undefined,
   previousControllerName: string | undefined,
   controllerName: string,
   enabledByController: Record<string, boolean>,
+  resourceName?: string,
 ): boolean {
-  if (!isTaskControllerCompatible(taskDef, controllerName)) return false;
+  if (!isTaskCompatible(taskDef, controllerName, resourceName)) return false;
 
   if (Object.prototype.hasOwnProperty.call(enabledByController, controllerName)) {
     return enabledByController[controllerName];
   }
 
   // 首次进入新控制器时继承当前值，但不能继承由“不支持该任务”产生的 false。
-  if (isTaskControllerCompatible(taskDef, previousControllerName)) {
+  if (isTaskCompatible(taskDef, previousControllerName, resourceName)) {
     return task.enabled;
   }
 
   const cachedEntries = Object.entries(enabledByController);
   for (let index = cachedEntries.length - 1; index >= 0; index -= 1) {
     const [cachedControllerName, enabled] = cachedEntries[index];
-    if (isTaskControllerCompatible(taskDef, cachedControllerName)) return enabled;
+    if (isTaskCompatible(taskDef, cachedControllerName, resourceName)) return enabled;
   }
 
   return task.enabled;
@@ -253,20 +243,30 @@ function resolveTransferredTaskController(
   pi: ProjectInterface | null,
   sourceControllerName: string | undefined,
   targetControllerName: string | undefined,
+  targetResourceName: string | undefined,
 ): SelectedTask {
+  const taskDef = resolveCompatTaskDef(pi, task.taskName);
+  const targetCompatible = isTaskCompatible(taskDef, targetControllerName, targetResourceName);
   const enabledByController = cacheTaskEnabledForController(
     task.enabledByController,
     sourceControllerName,
     task.enabled,
   );
+  if (!targetCompatible) {
+    const nextEnabledByController = targetControllerName
+      ? cacheTaskEnabledForController(enabledByController, targetControllerName, false)
+      : enabledByController;
+    return { ...task, enabled: false, enabledByController: nextEnabledByController };
+  }
   if (!targetControllerName) return { ...task, enabledByController };
 
   const enabled = resolveTaskEnabledForController(
     task,
-    resolveCompatTaskDef(pi, task.taskName),
+    taskDef,
     sourceControllerName,
     targetControllerName,
     enabledByController ?? {},
+    targetResourceName,
   );
   return {
     ...task,
@@ -743,13 +743,14 @@ export const useAppStore = create<AppState>()(
       const state = get();
       if (tasks.length === 0 || !state.instances.some((i) => i.id === instanceId)) return false;
 
-      const { controllerName } = getCurrentControllerAndResource(state, instanceId);
+      const { controllerName, resourceName } = getCurrentControllerAndResource(state, instanceId);
       const imported = tasks.map((task) =>
         resolveTransferredTaskController(
           { ...task, id: generateId() },
           state.projectInterface,
           sourceControllerName,
           controllerName,
+          resourceName,
         ),
       );
       const pretasks = imported.filter((task) => isPretaskName(task.taskName));
@@ -1300,7 +1301,7 @@ export const useAppStore = create<AppState>()(
       const state = get();
       const source = state.instances.find((i) => i.id === sourceInstanceId);
       const target = state.instances.find((i) => i.id === targetInstanceId);
-      if (!source || !target || target.isRunning) return false;
+      if (!source || !target || source.isRunning || target.isRunning) return false;
 
       const originalTask = source.selectedTasks.find((t) => t.id === taskId);
       if (!originalTask) return false;
@@ -1309,10 +1310,8 @@ export const useAppStore = create<AppState>()(
         state,
         sourceInstanceId,
       );
-      const { controllerName: targetControllerName } = getCurrentControllerAndResource(
-        state,
-        targetInstanceId,
-      );
+      const { controllerName: targetControllerName, resourceName: targetResourceName } =
+        getCurrentControllerAndResource(state, targetInstanceId);
       const newTask = resolveTransferredTaskController(
         {
           ...originalTask,
@@ -1323,6 +1322,7 @@ export const useAppStore = create<AppState>()(
         state.projectInterface,
         sourceControllerName,
         targetControllerName,
+        targetResourceName,
       );
 
       const prepend = isPretaskName(originalTask.taskName);
@@ -1972,6 +1972,7 @@ export const useAppStore = create<AppState>()(
             instance.controllerName ||
             pi?.controller[0]?.name;
 
+          const { resourceName } = getCurrentControllerAndResource(state, instanceId);
           const updatedTasks = instance.selectedTasks.map((task) => {
             const taskDef = resolveCompatTaskDef(pi, task.taskName);
             const enabledByController =
@@ -1980,13 +1981,13 @@ export const useAppStore = create<AppState>()(
                 previousControllerName,
                 task.enabled,
               ) ?? {};
-
             const enabled = resolveTaskEnabledForController(
               task,
               taskDef,
               previousControllerName,
               controllerName,
               enabledByController,
+              resourceName,
             );
 
             return {
@@ -2024,13 +2025,11 @@ export const useAppStore = create<AppState>()(
           if (instance.id !== instanceId)
             return { ...instance, resourceName: instance.resourceName };
 
+          const { controllerName } = getCurrentControllerAndResource(state, instanceId);
           const updatedTasks = instance.selectedTasks.map((task) => {
-            const taskDef = pi?.task.find((t) => t.name === task.taskName);
-            // 如果任务指定了 resource 限制且不包含新资源，取消勾选
-            if (taskDef?.resource && taskDef.resource.length > 0) {
-              if (!taskDef.resource.includes(resourceName)) {
-                return { ...task, enabled: false };
-              }
+            const taskDef = resolveCompatTaskDef(pi, task.taskName);
+            if (!isTaskCompatible(taskDef, controllerName, resourceName)) {
+              return { ...task, enabled: false };
             }
             return task;
           });
