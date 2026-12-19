@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useLayoutEffect } from 'react';
 import { createPortal } from 'react-dom';
 import clsx from 'clsx';
 import {
@@ -37,6 +37,7 @@ export interface MenuItem {
   danger?: boolean;
   checked?: boolean;
   children?: MenuItem[];
+  maxVisibleItems?: number;
   onClick?: () => void;
   divider?: boolean;
 }
@@ -104,6 +105,25 @@ function MenuItemComponent({
   depth?: number;
 }) {
   const hasChildren = !!item.children?.length;
+  const itemRef = useRef<HTMLDivElement>(null);
+  const submenuRef = useRef<HTMLDivElement>(null);
+  const positionSubmenu = () => {
+    requestAnimationFrame(() => {
+      const itemElement = itemRef.current;
+      const submenu = submenuRef.current;
+      if (!itemElement || !submenu) return;
+      const itemRect = itemElement.getBoundingClientRect();
+      const submenuRect = submenu.getBoundingClientRect();
+      if (!submenuRect.height) return;
+      const minOffset = 8 - itemRect.top;
+      const maxOffset = window.innerHeight - 8 - itemRect.top - submenuRect.height;
+      const offset = Math.max(minOffset, Math.min(0, maxOffset));
+      submenu.style.top = `${offset}px`;
+    });
+  };
+  const needsScroll =
+    item.maxVisibleItems !== undefined &&
+    item.children!.filter((child) => !child.divider).length > item.maxVisibleItems;
 
   const handleClick = () => {
     if (item.disabled || hasChildren) return;
@@ -118,7 +138,7 @@ function MenuItemComponent({
   const Icon = item.icon;
 
   return (
-    <div className="relative group/menu-item">
+    <div ref={itemRef} className="relative group/menu-item" onMouseEnter={positionSubmenu}>
       <button
         onClick={handleClick}
         disabled={item.disabled}
@@ -160,17 +180,27 @@ function MenuItemComponent({
 
       {hasChildren && !item.disabled && (
         <div
+          ref={submenuRef}
           role="menu"
+          onFocus={positionSubmenu}
+          onMouseEnter={positionSubmenu}
           className={clsx(
             'hidden group-hover/menu-item:block group-focus-within/menu-item:block',
-            'absolute top-0 min-w-[180px] max-w-[280px]',
-            'max-h-[min(60vh,24rem)] overflow-y-auto',
+            'absolute min-w-[180px] max-w-[280px]',
             'bg-bg-secondary border border-border rounded-lg shadow-lg',
             'py-1 px-1',
             // 负边距盖住父菜单的 px-1 间隙，否则移向子菜单时会离开 group hover 并收起
             submenuDirection === 'left' ? 'right-full -mr-px' : 'left-full -ml-px',
             depth > 0 && 'z-[10000]',
           )}
+          style={
+            needsScroll
+              ? {
+                  height: `min(calc(${item.maxVisibleItems} * 2rem + ${item.children!.filter((child) => child.divider).length}rem + 0.5rem), calc(100vh - 1rem))`,
+                  overflowY: 'auto',
+                }
+              : undefined
+          }
         >
           {item.children!.map((child, index) => (
             <MenuItemComponent
@@ -220,7 +250,7 @@ export function ContextMenu({ items, position, onClose }: ContextMenuProps) {
   }, [onClose]);
 
   // 调整菜单位置，确保不超出视口
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!menuRef.current) return;
 
     const menu = menuRef.current;
@@ -229,18 +259,9 @@ export function ContextMenu({ items, position, onClose }: ContextMenuProps) {
     const viewportHeight = window.innerHeight;
 
     let { x, y } = position;
+    if (x + rect.width > viewportWidth) x = viewportWidth - rect.width - 8;
+    if (y + rect.height > viewportHeight) y = viewportHeight - rect.height - 8;
 
-    // 确保菜单不超出右边界
-    if (x + rect.width > viewportWidth) {
-      x = viewportWidth - rect.width - 8;
-    }
-
-    // 确保菜单不超出下边界
-    if (y + rect.height > viewportHeight) {
-      y = viewportHeight - rect.height - 8;
-    }
-
-    // 确保不小于 0
     x = Math.max(8, x);
     y = Math.max(8, y);
     setSubmenuDirection(x + rect.width + 188 > viewportWidth ? 'left' : 'right');

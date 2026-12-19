@@ -1,6 +1,6 @@
 import { preferredScrollBehavior } from '@/utils/scroll';
 import { PiIcon } from './PiContent';
-import { useId, useState, useCallback, useMemo, useEffect, useRef } from 'react';
+import { useId, useState, useCallback, useMemo, useEffect, useLayoutEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
@@ -43,6 +43,7 @@ import {
   getAllMxuSpecialTasksOptions,
   MXU_LAUNCH_TASK_NAME,
   MXU_KILLPROC_TASK_NAME,
+  MXU_WEBHOOK_TASK_NAME,
 } from '@/types/specialTasks';
 import { isPretaskName, getPretaskItem, buildPretaskDef } from '@/types/pretasks';
 import { getInterfaceLangKey } from '@/i18n';
@@ -479,7 +480,6 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
     moveTaskToBottom,
     resolveI18nText,
     language,
-    getActiveInstance,
     showOptionPreview,
     instanceTaskRunStatus,
     instances,
@@ -498,6 +498,7 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
   // 获取实例运行状态
   const instance = instances.find((i) => i.id === instanceId);
   const isInstanceRunning = instance?.isRunning || false;
+  const previousRunningRef = useRef(isInstanceRunning);
 
   // 获取任务定义 - 支持 MXU 内置特殊任务与 pretask 前置任务
   const isMxuTask = isMxuSpecialTask(task.taskName);
@@ -640,6 +641,18 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
   ]);
 
   const { state: menuState, show: showMenu, hide: hideMenu } = useContextMenu();
+  const contextMenuOpenRef = useRef(menuState.isOpen);
+
+  useLayoutEffect(() => {
+    contextMenuOpenRef.current = menuState.isOpen;
+  }, [menuState.isOpen]);
+
+  useEffect(() => {
+    if (isInstanceRunning && !previousRunningRef.current && contextMenuOpenRef.current) {
+      hideMenu();
+    }
+    previousRunningRef.current = isInstanceRunning;
+  }, [isInstanceRunning, hideMenu]);
 
   // 获取翻译表
   const translations = interfaceTranslations[langKey];
@@ -913,7 +926,7 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
       ...(projectInterface?.option ?? {}),
       ...getAllMxuSpecialTasksOptions(),
     };
-    const taskName = task.customName || resolveI18nText(taskDef?.label, langKey) || task.taskName;
+    const taskName = displayName || task.taskName;
 
     try {
       const { controllerName } = getCurrentControllerAndResource(
@@ -932,7 +945,7 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
     } catch {
       toast.error(t('contextMenu.copyTaskToClipboardFailed'));
     }
-  }, [projectInterface, instanceId, task, taskDef, langKey, resolveI18nText, t]);
+  }, [projectInterface, instanceId, task, displayName, t]);
 
   // 右键菜单处理
   const handleContextMenu = useCallback(
@@ -940,13 +953,14 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
       e.preventDefault();
       e.stopPropagation();
 
-      const instance = getActiveInstance();
-      if (!instance) return;
+      const instance = instances.find((item) => item.id === instanceId);
+      if (!instance || instance.isRunning) return;
 
       const tasks = instance.selectedTasks;
       const taskIndex = tasks.findIndex((t) => t.id === task.id);
 
       const otherInstances = instances.filter((i) => i.id !== instanceId);
+      const canShareToClipboard = task.taskName !== MXU_WEBHOOK_TASK_NAME;
       const copyToChildren: MenuItem[] = [
         {
           id: 'copy-to-current',
@@ -971,13 +985,17 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
               })),
             ]
           : []),
-        { id: 'divider-copy-clipboard', label: '', divider: true },
-        {
-          id: 'copy-to-clipboard',
-          label: t('contextMenu.copyTaskToClipboard'),
-          icon: ClipboardCopy,
-          onClick: () => void handleCopyToClipboard(),
-        },
+        ...(canShareToClipboard
+          ? [
+              { id: 'divider-copy-clipboard', label: '', divider: true },
+              {
+                id: 'copy-to-clipboard',
+                label: t('contextMenu.copyTaskToClipboard'),
+                icon: ClipboardCopy,
+                onClick: () => void handleCopyToClipboard(),
+              },
+            ]
+          : []),
       ];
 
       const menuItems: MenuItem[] = [
@@ -1020,6 +1038,7 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
             label: t('contextMenu.copyTaskTo'),
             icon: Copy,
             disabled: isInstanceRunning,
+            maxVisibleItems: 6,
             children: copyToChildren,
           },
           onRename: () => {
@@ -1049,7 +1068,6 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
       task,
       instanceId,
       canExpand,
-      getActiveInstance,
       instances,
       duplicateTask,
       copyTaskToInstance,
