@@ -1,6 +1,6 @@
 import type { SavedTask } from '@/types/config';
 import type { OptionDefinition, SelectedTask } from '@/types/interface';
-import { encryptPasswordOptionValues } from '@/utils/passwordOptionValues';
+import { isPasswordInput } from '@/utils/passwordOptionValues';
 import {
   createImportError,
   decodeTask,
@@ -25,26 +25,52 @@ export interface TaskSharingImport {
   tasks: SavedTask[];
 }
 
-/** 导出前转换为持久化结构，密码类选项加密后写入，剪贴板中不出现明文。 */
-function toSavedTask(
-  task: SelectedTask,
-  projectName: string,
-  allOptions?: Record<string, OptionDefinition>,
-): SavedTask {
+/** 导出前转换为分享结构，剪贴板任务分享不包含密码值或密文。 */
+function removePasswordOptionValues(
+  optionValues: SelectedTask['optionValues'],
+  allOptions: Record<string, OptionDefinition> = {},
+): SelectedTask['optionValues'] {
+  const result = { ...optionValues };
+  for (const [optionKey, value] of Object.entries(result)) {
+    if (value.type !== 'input') continue;
+    const optionDef = allOptions[optionKey];
+    const values = { ...value.values };
+    const encryptedValues = value.encryptedValues ? { ...value.encryptedValues } : undefined;
+    if (optionDef?.type !== 'input') {
+      result[optionKey] = {
+        type: 'input',
+        values: Object.fromEntries(Object.keys(values).map((name) => [name, ''])),
+      };
+      continue;
+    }
+    const passwordNames = optionDef.inputs.filter(isPasswordInput).map((input) => input.name);
+    for (const name of passwordNames) {
+      values[name] = '';
+      delete encryptedValues?.[name];
+    }
+
+    result[optionKey] = {
+      type: 'input',
+      values,
+      ...(encryptedValues && Object.keys(encryptedValues).length > 0 ? { encryptedValues } : {}),
+    };
+  }
+  return result;
+}
+
+function toSavedTask(task: SelectedTask, allOptions?: Record<string, OptionDefinition>): SavedTask {
   return {
     id: task.id,
     taskName: task.taskName,
     customName: task.customName,
     enabled: task.enabled,
     enabledByController: task.enabledByController,
-    optionValues: allOptions
-      ? encryptPasswordOptionValues(task.optionValues, allOptions, projectName)
-      : task.optionValues,
+    optionValues: removePasswordOptionValues(task.optionValues, allOptions),
   };
 }
 
 /**
- * 将任务序列化并写入剪贴板。
+ * 将任务序列化为剪贴板分享文本。
  * 格式（三行）：
  *   {hint}          ← 开头说明（调用方传入，本地化）
  *   {projectName}://task-sharing/v1/{base64url(deflate(JSON))}
@@ -60,7 +86,7 @@ export async function buildTaskSharingText(
 ): Promise<string> {
   const wire: WireTaskPayload = {
     cn: sourceControllerName,
-    t: tasks.map((task) => encodeTask(toSavedTask(task, projectName, allOptions))),
+    t: tasks.map((task) => encodeTask(toSavedTask(task, allOptions))),
   };
 
   const dataLine = `${projectName}://${PROTOCOL_SEGMENT}/${CURRENT_VERSION}/${await packWirePayload(wire)}`;
@@ -97,23 +123,21 @@ export async function importTasksFromText(
 ): Promise<TaskSharingImport> {
   const raw = rawText.trim();
 
-  const escapedSegment = PROTOCOL_SEGMENT.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const dataLineMatch = raw.match(new RegExp(`(.+://${escapedSegment}/.+)`, 'm'));
-  if (!dataLineMatch) {
+  const dataLine = raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line.includes(`://${PROTOCOL_SEGMENT}/`));
+  if (!dataLine) {
     if (raw.includes(`://${TAB_PROTOCOL_SEGMENT}/`)) {
       throw createImportError('is_tab_config');
     }
     throw createImportError('invalid_format');
   }
 
-  const text = dataLineMatch[1].trim();
+  const text = dataLine;
   const protocolPrefix = `${projectName}://${PROTOCOL_SEGMENT}/`;
   if (!text.startsWith(protocolPrefix)) {
-    const mismatchRegex = new RegExp(`^.+://${escapedSegment}/`);
-    if (mismatchRegex.test(text)) {
-      throw createImportError('project_mismatch');
-    }
-    throw createImportError('invalid_format');
+    throw createImportError('project_mismatch');
   }
 
   // rest = "v1/{base64url}"

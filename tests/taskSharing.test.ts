@@ -35,7 +35,7 @@ function errorTypeOf(err: unknown): string | undefined {
     : undefined;
 }
 
-test('往返：任务字段与选项值原样保留', async () => {
+test('往返：任务字段、普通选项值及已声明密码的清理', async () => {
   const task = makeTask({
     customName: '开始远征',
     enabledByController: { Adb: false, Win32: true },
@@ -44,16 +44,24 @@ test('往返：任务字段与选项值原样保留', async () => {
       drops: { type: 'checkbox', caseNames: ['30011', '30012'] },
       auto: { type: 'switch', value: true },
       count: { type: 'input', values: { times: '3' } },
+      account: { type: 'input', values: { user: 'alice', password: 'secret' } },
     },
   });
 
   const disabled = makeTask({ id: 'disabled', enabled: false });
+  const allOptions = {
+    count: { type: 'input', inputs: [{ name: 'times' }] },
+    account: {
+      type: 'input',
+      inputs: [{ name: 'user' }, { name: 'password', password: true }],
+    },
+  } as unknown as Record<string, OptionDefinition>;
   const text = await buildTaskSharingText(
     [task, disabled],
     'MAA',
     'hint',
     'footer',
-    undefined,
+    allOptions,
     'Win32',
   );
   const lines = text.split('\n');
@@ -72,7 +80,14 @@ test('往返：任务字段与选项值原样保留', async () => {
     [task.enabled, disabled.enabled],
   );
   assert.deepEqual(parsed.enabledByController, task.enabledByController);
-  assert.deepEqual(parsed.optionValues, task.optionValues);
+  assert.deepEqual(parsed.optionValues.stage, task.optionValues.stage);
+  assert.deepEqual(parsed.optionValues.drops, task.optionValues.drops);
+  assert.deepEqual(parsed.optionValues.auto, task.optionValues.auto);
+  assert.deepEqual(parsed.optionValues.count, { type: 'input', values: { times: '3' } });
+  assert.deepEqual(parsed.optionValues.account, {
+    type: 'input',
+    values: { user: 'alice', password: '' },
+  });
 });
 
 test('项目名不匹配时抛出 project_mismatch', async () => {
@@ -186,27 +201,50 @@ test('任务分享拒绝非字符串的来源控制器', async () => {
   );
 });
 
-test('密码类选项不会以明文进入剪贴板', async () => {
+test('剪贴板任务分享会移除密码值和密文，保留普通输入值', async () => {
   const allOptions = {
     account: {
       type: 'input',
       label: '账号',
-      inputs: [{ name: 'pwd', label: '密码', password: true }],
+      inputs: [
+        { name: 'user', label: '用户名' },
+        { name: 'password', label: '密码', password: true },
+      ],
     },
   } as unknown as Record<string, OptionDefinition>;
 
   const task = makeTask({
-    optionValues: { account: { type: 'input', values: { pwd: 'hunter2' } } },
+    optionValues: {
+      account: {
+        type: 'input',
+        values: { user: 'alice', password: 'hunter2' },
+        encryptedValues: { password: 'secret-ciphertext' },
+      },
+    },
   });
 
   const text = await buildTaskSharingText([task], 'MAA', undefined, undefined, allOptions);
   assert.ok(!text.includes('hunter2'));
+  assert.ok(!text.includes('secret-ciphertext'));
 
   const {
     tasks: [parsed],
   } = await importTasksFromText('MAA', text);
   const value = parsed.optionValues.account;
   assert.equal(value.type, 'input');
-  assert.equal(value.type === 'input' && value.values.pwd, '');
-  assert.ok(value.type === 'input' && value.encryptedValues?.pwd);
+  assert.deepEqual(value, { type: 'input', values: { user: 'alice', password: '' } });
+  assert.equal(task.optionValues.account.type, 'input');
+  assert.equal(
+    task.optionValues.account.type === 'input' && task.optionValues.account.values.password,
+    'hunter2',
+  );
+
+  const legacyText = await buildTaskSharingText([task], 'MAA');
+  const {
+    tasks: [legacyParsed],
+  } = await importTasksFromText('MAA', legacyText);
+  assert.deepEqual(legacyParsed.optionValues.account, {
+    type: 'input',
+    values: { user: '', password: '' },
+  });
 });
