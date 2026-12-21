@@ -771,6 +771,12 @@ pub async fn maa_find_adb_devices(
     find_adb_devices_impl(state.inner().clone()).await
 }
 
+#[cfg(target_os = "windows")]
+fn win32_window_handle(hwnd: u64) -> u64 {
+    // HWND 只有低 32 位有效，去掉符号扩展，避免前端 JS number 丢失精度。
+    u64::from(hwnd as u32)
+}
+
 fn compile_window_filter(pattern: Option<&str>) -> Result<Option<regex::Regex>, String> {
     pattern
         .map(regex::Regex::new)
@@ -814,6 +820,9 @@ pub async fn find_win32_windows_impl(
             }
 
             result_windows.push(Win32Window {
+                #[cfg(target_os = "windows")]
+                handle: win32_window_handle(w.hwnd as u64),
+                #[cfg(not(target_os = "windows"))]
                 handle: w.hwnd as u64,
                 class_name: w.class_name,
                 window_name: w.window_name,
