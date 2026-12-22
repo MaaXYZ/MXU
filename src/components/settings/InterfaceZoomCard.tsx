@@ -35,7 +35,7 @@ export function InterfaceZoomCard() {
           <div
             role="group"
             aria-labelledby="settings-interface-zoom-label"
-            aria-describedby="settings-interface-zoom-shortcut"
+            aria-describedby="settings-interface-zoom-hint settings-interface-zoom-shortcut"
             className="inline-flex flex-wrap gap-0.5 rounded-lg bg-bg-tertiary p-0.5"
           >
             {INTERFACE_ZOOM_LEVELS.map((level) => {

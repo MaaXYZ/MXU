@@ -102,6 +102,7 @@ test('task hotkey validation reserves zoom combinations', () => {
   for (const combo of [
     'Ctrl+=',
     'Ctrl++',
+    'Ctrl+Shift+=',
     'Ctrl+Shift++',
     'Ctrl+-',
     'Ctrl+Shift+-',
