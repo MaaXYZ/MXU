@@ -11,7 +11,8 @@ import { isTauri } from '@/utils/paths';
 const INDICATOR_DURATION_MS = 1500;
 
 export function useInterfaceZoomShortcuts() {
-  const [indicatorPercent, setIndicatorPercent] = useState<number | null>(null);
+  const interfaceZoom = useAppStore((state) => state.interfaceZoom);
+  const [indicatorVisible, setIndicatorVisible] = useState(false);
   const timerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -19,14 +20,14 @@ export function useInterfaceZoomShortcuts() {
 
     const isMac = isMacPlatform();
 
-    const showIndicator = (percent: number) => {
-      setIndicatorPercent(percent);
+    const showIndicator = () => {
+      setIndicatorVisible(true);
       if (timerRef.current !== null) {
         window.clearTimeout(timerRef.current);
       }
       timerRef.current = window.setTimeout(() => {
         timerRef.current = null;
-        setIndicatorPercent(null);
+        setIndicatorVisible(false);
       }, INDICATOR_DURATION_MS);
     };
 
@@ -45,7 +46,7 @@ export function useInterfaceZoomShortcuts() {
       if (next !== state.interfaceZoom) {
         state.setInterfaceZoom(next);
       }
-      showIndicator(next);
+      showIndicator();
     };
 
     window.addEventListener('keydown', handleKeyDown);
@@ -58,5 +59,5 @@ export function useInterfaceZoomShortcuts() {
     };
   }, []);
 
-  return { indicatorPercent };
+  return { indicatorPercent: indicatorVisible ? interfaceZoom : null };
 }

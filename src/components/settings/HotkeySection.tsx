@@ -66,7 +66,10 @@ export function HotkeySection() {
                 readOnly
                 value={hotkeys.startTasks}
                 placeholder="F10"
+                aria-invalid={rejection ? true : undefined}
+                aria-describedby={rejection ? 'settings-hotkeys-rejection' : undefined}
                 onFocus={() => setCaptureRejection(null)}
+                onBlur={() => setCaptureRejection(null)}
                 onKeyDown={(e) => captureHotkey('startTasks', e)}
                 className="w-full px-3 py-2 rounded-lg bg-bg-tertiary border border-border text-sm text-text-primary focus:outline-none focus:ring-2 focus:ring-accent/50 cursor-pointer"
               />
@@ -83,7 +86,10 @@ export function HotkeySection() {
                 readOnly
                 value={hotkeys.stopTasks}
                 placeholder="F11"
+                aria-invalid={rejection ? true : undefined}
+                aria-describedby={rejection ? 'settings-hotkeys-rejection' : undefined}
                 onFocus={() => setCaptureRejection(null)}
+                onBlur={() => setCaptureRejection(null)}
                 onKeyDown={(e) => captureHotkey('stopTasks', e)}
                 className="w-full px-3 py-2 rounded-lg bg-bg-tertiary border border-border text-sm text-text-primary focus:outline-none focus:ring-2 focus:ring-accent/50 cursor-pointer"
               />
@@ -91,8 +97,12 @@ export function HotkeySection() {
           </div>
 
           {rejection && (
-            <div className="flex items-center gap-2 text-xs text-warning">
-              <AlertCircle className="w-3 h-3" />
+            <div
+              id="settings-hotkeys-rejection"
+              role="alert"
+              className="flex items-center gap-2 text-xs text-warning"
+            >
+              <AlertCircle className="w-3 h-3" aria-hidden="true" />
               <span>
                 {t(
                   rejection === 'zoom'

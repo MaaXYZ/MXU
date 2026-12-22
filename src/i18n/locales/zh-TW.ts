@@ -145,7 +145,7 @@ export default {
     interfaceZoom: '介面縮放',
     interfaceZoomHint: '調整整個應用程式介面的顯示比例，修改後立即生效，不影響任務執行與裝置截圖',
     interfaceZoomShortcut:
-      '快速鍵：{{modifier}} + + 放大，{{modifier}} + - 縮小，{{modifier}} + 0 恢復 100%',
+      '快捷鍵：{{modifier}} + + 放大，{{modifier}} + - 縮小，{{modifier}} + 0 恢復 100%',
     interfaceZoomReset: '重設為 100%',
     interfaceZoomIndicator: '介面縮放 {{percent}}%',
     interfaceZoomWebHint: '目前透過瀏覽器存取，請使用瀏覽器內建的縮放功能調整介面比例',
