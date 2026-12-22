@@ -6,7 +6,7 @@ const log = loggers.ui;
 
 let desiredZoom = 100;
 let appliedZoom: number | null = null;
-let applyLoop: Promise<void> | null = null;
+let applyLoop: Promise<boolean> | null = null;
 
 function canApplyNativeZoom(): boolean {
   return isTauri() && typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -17,37 +17,53 @@ async function setNativeZoom(percent: number): Promise<void> {
   await getCurrentWebview().setZoom(percent / 100);
 }
 
+export function getAppliedInterfaceZoom(): number | null {
+  return appliedZoom;
+}
+
 /**
  * 将界面缩放百分比应用到当前 WebView。
  *
  * 连续按键时只保留最后一次目标值，串行调用 setZoom，避免旧的异步请求覆盖新值。
+ * 返回是否成功应用到最终目标值。
  */
-export function applyInterfaceZoom(percent: number): Promise<void> {
+export function applyInterfaceZoom(percent: number): Promise<boolean> {
   const normalized = normalizeInterfaceZoom(percent);
   desiredZoom = normalized;
 
   if (!canApplyNativeZoom()) {
-    return Promise.resolve();
+    return Promise.resolve(true);
   }
 
-  if (!applyLoop) {
-    applyLoop = (async () => {
-      try {
-        while (appliedZoom !== desiredZoom) {
-          const next = desiredZoom;
-          try {
-            await setNativeZoom(next);
-            appliedZoom = next;
-          } catch (error) {
-            log.warn('应用界面缩放失败:', error);
-            if (desiredZoom === next) break;
+  if (applyLoop) {
+    return applyLoop;
+  }
+
+  if (appliedZoom === normalized) {
+    return Promise.resolve(true);
+  }
+
+  applyLoop = (async () => {
+    let applied = true;
+    try {
+      while (appliedZoom !== desiredZoom) {
+        const next = desiredZoom;
+        try {
+          await setNativeZoom(next);
+          appliedZoom = next;
+        } catch (error) {
+          log.warn('应用界面缩放失败:', error);
+          if (desiredZoom === next) {
+            applied = false;
+            break;
           }
         }
-      } finally {
-        applyLoop = null;
       }
-    })();
-  }
+    } finally {
+      applyLoop = null;
+    }
+    return applied;
+  })();
 
   return applyLoop;
 }
