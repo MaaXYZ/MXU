@@ -115,6 +115,8 @@ export interface AppState {
   language: Language;
   backgroundImage?: string;
   backgroundOpacity: number;
+  /** 界面缩放百分比（桌面端原生 WebView 缩放，WebUI 仅保留配置值） */
+  interfaceZoom: number;
   /** 删除等危险操作是否需要二次确认 */
   confirmBeforeDelete: boolean;
   /** 每个实例最多保留的日志条数（超出自动丢弃最旧的） */
@@ -130,6 +132,7 @@ export interface AppState {
   setLanguage: (lang: Language) => void;
   setBackgroundImage: (path?: string) => void;
   setBackgroundOpacity: (opacity: number) => void;
+  setInterfaceZoom: (zoom: number) => void;
   setConfirmBeforeDelete: (enabled: boolean) => void;
   setMaxLogsPerInstance: (value: number) => void;
   setAutoClearLogsOnLaunch: (enabled: boolean) => void;

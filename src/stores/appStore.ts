@@ -75,6 +75,7 @@ import {
 } from '@/services/appearanceStorage';
 import { isTauri } from '@/utils/paths';
 import { normalizeBuiltinSkinId } from '@/skins/types';
+import { INTERFACE_ZOOM_DEFAULT, normalizeInterfaceZoom } from '@/utils/interfaceZoom';
 import {
   convertPresetOptionValue,
   generateId,
@@ -290,6 +291,7 @@ export const useAppStore = create<AppState>()(
     language: 'system',
     backgroundImage: undefined,
     backgroundOpacity: 50,
+    interfaceZoom: INTERFACE_ZOOM_DEFAULT,
     confirmBeforeDelete: false,
     maxLogsPerInstance: DEFAULT_MAX_LOGS_PER_INSTANCE,
     autoClearLogsOnLaunch: false,
@@ -332,6 +334,7 @@ export const useAppStore = create<AppState>()(
       set({ backgroundOpacity: clamped });
       if (!isTauri()) patchWebUIAppearance({ backgroundOpacity: clamped });
     },
+    setInterfaceZoom: (zoom) => set({ interfaceZoom: normalizeInterfaceZoom(zoom) }),
     setConfirmBeforeDelete: (enabled) => set({ confirmBeforeDelete: enabled }),
     setMaxLogsPerInstance: (value) => {
       set({
@@ -1639,6 +1642,7 @@ export const useAppStore = create<AppState>()(
         : config.settings.backgroundImage;
       const effectiveBgOpacity =
         localAppearance?.backgroundOpacity ?? config.settings.backgroundOpacity ?? 50;
+      const effectiveInterfaceZoom = normalizeInterfaceZoom(config.settings.interfaceZoom);
       const effectiveCustomAccents = localAppearance?.customAccents ?? config.customAccents ?? [];
 
       // 加载自定义强调色
@@ -1667,6 +1671,7 @@ export const useAppStore = create<AppState>()(
         language: effectiveLanguage,
         backgroundImage: effectiveBgImage,
         backgroundOpacity: effectiveBgOpacity,
+        interfaceZoom: effectiveInterfaceZoom,
         confirmBeforeDelete: config.settings.confirmBeforeDelete ?? false,
         maxLogsPerInstance: config.settings.maxLogsPerInstance ?? DEFAULT_MAX_LOGS_PER_INSTANCE,
         autoClearLogsOnLaunch: config.settings.autoClearLogsOnLaunch ?? false,
@@ -2722,6 +2727,7 @@ function generateConfig(): MxuConfig {
           language: ba?.language ?? state.language,
           backgroundImage: ba?.backgroundImage ?? state.backgroundImage,
           backgroundOpacity: ba?.backgroundOpacity ?? state.backgroundOpacity,
+          interfaceZoom: state.interfaceZoom,
           confirmBeforeDelete: state.confirmBeforeDelete,
           maxLogsPerInstance: state.maxLogsPerInstance,
           autoClearLogsOnLaunch: state.autoClearLogsOnLaunch,
@@ -2819,6 +2825,7 @@ useAppStore.subscribe(
       connectionPanelExpanded: state.connectionPanelExpanded,
       screenshotPanelExpanded: state.screenshotPanelExpanded,
       screenshotFrameRate: state.screenshotFrameRate,
+      interfaceZoom: state.interfaceZoom,
     }),
     confirmBeforeDelete: state.confirmBeforeDelete,
     maxLogsPerInstance: state.maxLogsPerInstance,
