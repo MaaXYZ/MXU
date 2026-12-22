@@ -63,10 +63,13 @@ async function harness(desktop: boolean) {
   if (desktop) Object.assign(window, { __TAURI__: {} });
   const store: typeof import('../src/stores/appStore.ts') =
     await server.ssrLoadModule('/src/stores/appStore.ts');
+  const formControls: typeof import('../src/components/FormControls.tsx') =
+    await server.ssrLoadModule('/src/components/FormControls.tsx');
   store.useAppStore.setState({ projectInterface: project, dataPath: '.' });
   return {
     data,
     store,
+    formControls,
     async close() {
       store.useAppStore.getState().setConfigPersistenceReady(false);
       store.flushSaveConfig();
@@ -124,6 +127,19 @@ test('WebUI preserves the desktop interface zoom value when other local preferen
     assert.ok(saved);
     assert.equal(saved.settings.interfaceZoom, 75);
     assert.equal(saved.settings.theme, 'light');
+  } finally {
+    await h.close();
+  }
+});
+
+test('settings task hotkey validation rejects shortcuts reserved for interface zoom', async () => {
+  const h = await harness(true);
+  try {
+    for (const combo of ['Ctrl+=', 'Ctrl++', 'Ctrl+Shift++', 'Ctrl+-', 'Ctrl+0']) {
+      assert.equal(h.formControls.isAllowedSettingsHotkey(combo), false, combo);
+    }
+    assert.equal(h.formControls.isAllowedSettingsHotkey('F10'), true);
+    assert.equal(h.formControls.isAllowedSettingsHotkey('Ctrl+F10'), true);
   } finally {
     await h.close();
   }

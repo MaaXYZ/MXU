@@ -99,11 +99,11 @@ import {
   MIN_LEFT_PANEL_WIDTH,
 } from '@/utils/windowUtils';
 import { LoadingScreen } from './components/app';
+import { InterfaceZoomShortcuts } from './components/app/InterfaceZoomShortcuts';
 import { ConnectionLostOverlay } from './components/app/ConnectionLostOverlay';
 import { WebUIBetaBanner } from './components/app/WebUIBetaBanner';
 import { startGlobalCallbackListener } from './components/connection/callbackCache';
 import { useIsMobile, useMediaQuery } from '@/hooks/useIsMobile';
-import { useInterfaceZoomShortcuts } from '@/hooks/useInterfaceZoomShortcuts';
 import './components/app/workspace.css';
 import { ListChecks, Monitor, ScrollText } from 'lucide-react';
 import { defaultConfig, defaultWindowSize, isValidMxuConfig } from '@/types/config';
@@ -206,7 +206,6 @@ function AppContent() {
   // 启用 MAA 回调日志监听
   useMaaCallbackLogger();
   useMaaAgentLogger();
-  useInterfaceZoomShortcuts();
 
   useEffect(() => {
     void startGlobalCallbackListener().catch(() => {});
@@ -778,7 +777,10 @@ function AppContent() {
 
       // 外观与全局设置也适用于尚无实例的配置；下方仍会按既有流程创建初始实例。
       importConfig(config);
-      await applyInterfaceZoom(useAppStore.getState().interfaceZoom);
+      await Promise.race([
+        applyInterfaceZoom(useAppStore.getState().interfaceZoom),
+        new Promise<void>((resolve) => window.setTimeout(resolve, 1000)),
+      ]);
 
       // 初始化匿名遥测（仅当 interface 声明了 telemetry.sentry.dsn 且非调试 / 开发版本）
       // 即便用户当前关闭，也传入配置以便后端缓存，用户在设置中开启时无需重启
@@ -2002,6 +2004,7 @@ function AppContent() {
           className: '!bg-bg-secondary !text-text-primary !border-border',
         }}
       />
+      <InterfaceZoomShortcuts />
     </>
   );
 

@@ -27,7 +27,6 @@ export function applyInterfaceZoom(percent: number): Promise<void> {
   desiredZoom = normalized;
 
   if (!canApplyNativeZoom()) {
-    appliedZoom = normalized;
     return Promise.resolve();
   }
 
@@ -41,7 +40,7 @@ export function applyInterfaceZoom(percent: number): Promise<void> {
             appliedZoom = next;
           } catch (error) {
             log.warn('应用界面缩放失败:', error);
-            break;
+            if (desiredZoom === next) break;
           }
         }
       } finally {
