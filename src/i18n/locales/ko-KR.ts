@@ -154,6 +154,7 @@ export default {
     interfaceZoomIndicator: '화면 배율 {{percent}}%',
     interfaceZoomWebHint:
       '브라우저에서 보고 있습니다. 브라우저의 자체 확대/축소 기능으로 화면 배율을 조정하세요.',
+    interfaceZoomApplyFailed: '화면 배율을 적용하지 못했습니다. 이전 배율로 되돌렸습니다.',
     hotkeysZoomReserved: '이 단축키는 화면 배율에 예약되어 있습니다. 다른 조합을 선택하세요.',
     hotkeysZoomReservedHint:
       'Ctrl/Cmd + +, Ctrl/Cmd + -, Ctrl/Cmd + 0은 화면 배율에 예약되어 있습니다',

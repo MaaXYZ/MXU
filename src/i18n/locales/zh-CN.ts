@@ -150,6 +150,7 @@ export default {
     interfaceZoomReset: '重置为 100%',
     interfaceZoomIndicator: '界面缩放 {{percent}}%',
     interfaceZoomWebHint: '当前通过浏览器访问，请使用浏览器自带的缩放功能调整界面比例',
+    interfaceZoomApplyFailed: '应用界面缩放失败，已恢复为之前的比例',
     hotkeysZoomReserved: '该快捷键已保留用于界面缩放，请选择其他组合',
     hotkeysZoomReservedHint: 'Ctrl/Cmd + +、Ctrl/Cmd + - 与 Ctrl/Cmd + 0 已用于界面缩放',
     minimizeToTray: '关闭时最小化到托盘',

@@ -76,7 +76,7 @@ import {
 import { isTauri } from '@/utils/paths';
 import { normalizeBuiltinSkinId } from '@/skins/types';
 import { INTERFACE_ZOOM_DEFAULT, normalizeInterfaceZoom } from '@/utils/interfaceZoom';
-import { applyInterfaceZoom } from '@/services/webviewZoom';
+import { applyInterfaceZoom, getAppliedInterfaceZoom } from '@/services/webviewZoom';
 import {
   convertPresetOptionValue,
   generateId,
@@ -338,7 +338,16 @@ export const useAppStore = create<AppState>()(
     setInterfaceZoom: (zoom) => {
       const normalized = normalizeInterfaceZoom(zoom);
       set({ interfaceZoom: normalized });
-      void applyInterfaceZoom(normalized);
+      void applyInterfaceZoom(normalized).then((applied) => {
+        if (applied || get().interfaceZoom !== normalized) return;
+        const fallback = getAppliedInterfaceZoom() ?? INTERFACE_ZOOM_DEFAULT;
+        set({ interfaceZoom: fallback });
+        void import('sonner')
+          .then(({ toast }) => {
+            toast.error(i18n.t('settings.interfaceZoomApplyFailed'));
+          })
+          .catch(() => {});
+      });
     },
     setConfirmBeforeDelete: (enabled) => set({ confirmBeforeDelete: enabled }),
     setMaxLogsPerInstance: (value) => {

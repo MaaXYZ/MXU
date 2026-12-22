@@ -163,6 +163,7 @@ test('all locales define the interface zoom and reserved hotkey copy', () => {
     'interfaceZoomReset',
     'interfaceZoomIndicator',
     'interfaceZoomWebHint',
+    'interfaceZoomApplyFailed',
     'hotkeysZoomReserved',
     'hotkeysZoomReservedHint',
   ] as const;

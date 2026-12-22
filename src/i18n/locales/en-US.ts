@@ -160,6 +160,7 @@ export default {
     interfaceZoomIndicator: 'Interface zoom {{percent}}%',
     interfaceZoomWebHint:
       'MXU is open in a browser. Use the browser zoom controls to adjust the interface scale.',
+    interfaceZoomApplyFailed: 'Failed to apply interface zoom. Reverted to the previous scale.',
     hotkeysZoomReserved:
       'This shortcut is reserved for interface zoom. Choose another combination.',
     hotkeysZoomReservedHint:

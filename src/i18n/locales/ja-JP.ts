@@ -157,6 +157,7 @@ export default {
     interfaceZoomIndicator: '表示スケール {{percent}}%',
     interfaceZoomWebHint:
       'ブラウザから表示しています。ブラウザ独自の拡大縮小機能で表示倍率を調整してください。',
+    interfaceZoomApplyFailed: '表示スケールを適用できませんでした。以前の倍率に戻しました。',
     hotkeysZoomReserved:
       'このショートカットは表示スケール用に予約されています。別の組み合わせを選択してください。',
     hotkeysZoomReservedHint:
