@@ -290,7 +290,7 @@
   padding-inline-start: clamp(1.75rem, 6vw, 4.25rem);
 }
 .task-options {
-  max-inline-size: 46rem;
+  inline-size: 100%;
 }
 .task-options > [data-group-anchor] {
   padding-block: 0.375rem;

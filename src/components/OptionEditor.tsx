@@ -984,7 +984,7 @@ export function OptionEditor({
           <OptionCollapseArrow collapsed={isCollapsed} onToggle={handleToggleCollapsed} />
         )}
         <SelectComponent
-          className="w-[36%] max-w-64 flex-shrink-0"
+          className="w-[36%] flex-shrink-0"
           value={selectedCaseName}
           disabled={effectiveDisabled}
           basePath={basePath}
