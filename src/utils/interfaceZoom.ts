@@ -55,20 +55,10 @@ export function resolveInterfaceZoomShortcut(
   if (event.key === '0' || event.code === 'Numpad0') {
     return 'reset';
   }
-  if (
-    event.key === '=' ||
-    event.key === '+' ||
-    event.code === 'NumpadAdd' ||
-    event.code === 'Equal'
-  ) {
+  if (event.key === '=' || event.key === '+' || event.code === 'NumpadAdd') {
     return 'in';
   }
-  if (
-    event.key === '-' ||
-    event.key === '_' ||
-    event.code === 'NumpadSubtract' ||
-    event.code === 'Minus'
-  ) {
+  if (event.key === '-' || event.key === '_' || event.code === 'NumpadSubtract') {
     return 'out';
   }
 

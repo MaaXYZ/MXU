@@ -96,6 +96,14 @@ test('zoom shortcuts ignore modifiers and keys that do not match', () => {
   assert.equal(resolveInterfaceZoomShortcut(keyEvent({ key: '=', altKey: true }), false), null);
   assert.equal(resolveInterfaceZoomShortcut(keyEvent({ key: '=' }), false), null);
   assert.equal(resolveInterfaceZoomShortcut(keyEvent({ key: 'f', ctrlKey: true }), false), null);
+  assert.equal(
+    resolveInterfaceZoomShortcut(keyEvent({ key: 'ß', code: 'Minus', ctrlKey: true }), false),
+    null,
+  );
+  assert.equal(
+    resolveInterfaceZoomShortcut(keyEvent({ key: '´', code: 'Equal', ctrlKey: true }), false),
+    null,
+  );
 });
 
 test('task hotkey validation reserves zoom combinations', () => {
