@@ -8,6 +8,7 @@ import { FolderOpen } from 'lucide-react';
 import clsx from 'clsx';
 import { open } from '@tauri-apps/plugin-dialog';
 import { isTauri } from '@tauri-apps/api/core';
+import { isReservedInterfaceZoomHotkey } from '@/utils/interfaceZoom';
 
 interface BaseFieldProps {
   label: string;
@@ -310,6 +311,8 @@ const SETTINGS_HOTKEY_MODIFIERS = new Set(['Ctrl', 'Alt', 'Shift', 'Meta']);
 
 /** 设置里的开始/结束快捷键：单独按键仅 F1–F24，其余必须带修饰键。 */
 export function isAllowedSettingsHotkey(combo: string): boolean {
+  if (isReservedInterfaceZoomHotkey(combo)) return false;
+
   const parts = combo.split('+').filter(Boolean);
   if (parts.length === 0) return false;
 

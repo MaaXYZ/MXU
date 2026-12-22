@@ -9,6 +9,11 @@ import {
   stepInterfaceZoom,
   type InterfaceZoomKeyEvent,
 } from '../src/utils/interfaceZoom.ts';
+import enUS from '../src/i18n/locales/en-US.ts';
+import jaJP from '../src/i18n/locales/ja-JP.ts';
+import koKR from '../src/i18n/locales/ko-KR.ts';
+import zhCN from '../src/i18n/locales/zh-CN.ts';
+import zhTW from '../src/i18n/locales/zh-TW.ts';
 
 function keyEvent(overrides: Partial<InterfaceZoomKeyEvent>) {
   return {
@@ -109,5 +114,24 @@ test('task hotkey validation reserves zoom combinations', () => {
 
   for (const combo of ['', 'F10', 'Ctrl+F10', 'Alt+-', 'Ctrl+Alt+-', 'Ctrl+Shift+A']) {
     assert.equal(isReservedInterfaceZoomHotkey(combo), false, combo);
+  }
+});
+
+test('all locales define the interface zoom and reserved hotkey copy', () => {
+  const keys = [
+    'interfaceZoom',
+    'interfaceZoomHint',
+    'interfaceZoomShortcut',
+    'interfaceZoomReset',
+    'interfaceZoomIndicator',
+    'interfaceZoomWebHint',
+    'hotkeysZoomReserved',
+    'hotkeysZoomReservedHint',
+  ] as const;
+
+  for (const locale of [zhCN, zhTW, enUS, jaJP, koKR]) {
+    for (const key of keys) {
+      assert.ok(locale.settings[key], key);
+    }
   }
 });

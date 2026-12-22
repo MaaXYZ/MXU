@@ -76,6 +76,7 @@ import {
 import { isTauri } from '@/utils/paths';
 import { normalizeBuiltinSkinId } from '@/skins/types';
 import { INTERFACE_ZOOM_DEFAULT, normalizeInterfaceZoom } from '@/utils/interfaceZoom';
+import { applyInterfaceZoom } from '@/services/webviewZoom';
 import {
   convertPresetOptionValue,
   generateId,
@@ -334,7 +335,11 @@ export const useAppStore = create<AppState>()(
       set({ backgroundOpacity: clamped });
       if (!isTauri()) patchWebUIAppearance({ backgroundOpacity: clamped });
     },
-    setInterfaceZoom: (zoom) => set({ interfaceZoom: normalizeInterfaceZoom(zoom) }),
+    setInterfaceZoom: (zoom) => {
+      const normalized = normalizeInterfaceZoom(zoom);
+      set({ interfaceZoom: normalized });
+      void applyInterfaceZoom(normalized);
+    },
     setConfirmBeforeDelete: (enabled) => set({ confirmBeforeDelete: enabled }),
     setMaxLogsPerInstance: (value) => {
       set({
@@ -1773,6 +1778,7 @@ export const useAppStore = create<AppState>()(
       const mode = resolveThemeMode(effectiveTheme);
       applyTheme(mode, effectiveAccentColor);
       setI18nLanguage(effectiveLanguage);
+      void applyInterfaceZoom(effectiveInterfaceZoom);
 
       // 同步托盘设置到后端（仅 Tauri 环境）
       const minimizeToTray = config.settings.minimizeToTray ?? false;

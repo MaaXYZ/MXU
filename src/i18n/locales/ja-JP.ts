@@ -148,6 +148,19 @@ export default {
       'ショートカット {{combo}} は既に使用されているため、グローバルショートカットは現在無効です。別のキーに変更するか、他のプログラムや重複起動したインスタンスが占有していないか確認してください。',
     hotkeysGlobalRegisterFailed:
       'グローバルショートカット {{combo}} の登録に失敗しました：{{error}}',
+    interfaceZoom: '表示スケール',
+    interfaceZoomHint:
+      'アプリ全体の表示倍率を調整します。変更はすぐに反映され、タスクの実行やデバイスのスクリーンショットには影響しません。',
+    interfaceZoomShortcut:
+      'ショートカット：{{modifier}} + + で拡大、{{modifier}} + - で縮小、{{modifier}} + 0 で 100% に戻す',
+    interfaceZoomReset: '100% に戻す',
+    interfaceZoomIndicator: '表示スケール {{percent}}%',
+    interfaceZoomWebHint:
+      'ブラウザから表示しています。ブラウザ独自の拡大縮小機能で表示倍率を調整してください。',
+    hotkeysZoomReserved:
+      'このショートカットは表示スケール用に予約されています。別の組み合わせを選択してください。',
+    hotkeysZoomReservedHint:
+      'Ctrl/Cmd + +、Ctrl/Cmd + -、Ctrl/Cmd + 0 は表示スケール用に予約されています',
     minimizeToTray: '閉じる時にトレイに最小化',
     minimizeToTrayHint: '閉じるボタンをクリックすると、終了せずにシステムトレイに隠れます',
     singleInstance: '多重起動の検出',
