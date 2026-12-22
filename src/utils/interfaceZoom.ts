@@ -14,6 +14,8 @@ export interface InterfaceZoomKeyEvent {
   metaKey: boolean;
   altKey: boolean;
   shiftKey: boolean;
+  defaultPrevented?: boolean;
+  isComposing?: boolean;
 }
 
 export function normalizeInterfaceZoom(value: unknown): InterfaceZoomLevel {
@@ -47,12 +49,16 @@ export function resolveInterfaceZoomShortcut(
   event: InterfaceZoomKeyEvent,
   isMac: boolean,
 ): InterfaceZoomShortcutAction | null {
-  const primaryModifier = isMac ? event.metaKey : event.ctrlKey;
-  if (!primaryModifier || event.altKey) {
+  if (event.defaultPrevented || event.isComposing || event.altKey) {
     return null;
   }
 
-  if (event.key === '0' || event.code === 'Numpad0') {
+  const primaryModifier = isMac ? event.metaKey : event.ctrlKey;
+  if (!primaryModifier) {
+    return null;
+  }
+
+  if (event.key === '0') {
     return 'reset';
   }
   if (event.key === '=' || event.key === '+' || event.code === 'NumpadAdd') {

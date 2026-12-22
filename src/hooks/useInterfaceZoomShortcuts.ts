@@ -31,8 +31,6 @@ export function useInterfaceZoomShortcuts() {
     };
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing) return;
-
       const action = resolveInterfaceZoomShortcut(event, isMac);
       if (!action) return;
 

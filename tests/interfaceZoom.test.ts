@@ -97,6 +97,27 @@ test('zoom shortcuts ignore modifiers and keys that do not match', () => {
   assert.equal(resolveInterfaceZoomShortcut(keyEvent({ key: '=' }), false), null);
   assert.equal(resolveInterfaceZoomShortcut(keyEvent({ key: 'f', ctrlKey: true }), false), null);
   assert.equal(
+    resolveInterfaceZoomShortcut(
+      keyEvent({ key: '0', code: 'Numpad0', ctrlKey: true, defaultPrevented: true }),
+      false,
+    ),
+    null,
+  );
+  assert.equal(
+    resolveInterfaceZoomShortcut(
+      keyEvent({ key: '0', code: 'Numpad0', ctrlKey: true, isComposing: true }),
+      false,
+    ),
+    null,
+  );
+  assert.equal(
+    resolveInterfaceZoomShortcut(
+      keyEvent({ key: 'Insert', code: 'Numpad0', ctrlKey: true }),
+      false,
+    ),
+    null,
+  );
+  assert.equal(
     resolveInterfaceZoomShortcut(keyEvent({ key: 'ß', code: 'Minus', ctrlKey: true }), false),
     null,
   );
@@ -121,7 +142,15 @@ test('task hotkey validation reserves zoom combinations', () => {
     assert.equal(isReservedInterfaceZoomHotkey(combo), true, combo);
   }
 
-  for (const combo of ['', 'F10', 'Ctrl+F10', 'Alt+-', 'Ctrl+Alt+-', 'Ctrl+Shift+A']) {
+  for (const combo of [
+    '',
+    'F10',
+    'Ctrl+F10',
+    'Ctrl+Insert',
+    'Alt+-',
+    'Ctrl+Alt+-',
+    'Ctrl+Shift+A',
+  ]) {
     assert.equal(isReservedInterfaceZoomHotkey(combo), false, combo);
   }
 });
