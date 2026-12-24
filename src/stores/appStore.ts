@@ -278,6 +278,20 @@ const MAX_RECENTLY_CLOSED = 30;
 // 任务折叠状态：本端视图与写回共享配置的值分开管理，见 TaskViewStateSync
 const taskViewSync = new TaskViewStateSync();
 
+// 应用界面缩放，失败时回滚到最后成功的档位并提示；用户操作与配置导入共用
+function applyInterfaceZoomWithRollback(zoom: number) {
+  void applyInterfaceZoom(zoom).then((applied) => {
+    if (applied || useAppStore.getState().interfaceZoom !== zoom) return;
+    const fallback = getAppliedInterfaceZoom() ?? INTERFACE_ZOOM_DEFAULT;
+    useAppStore.setState({ interfaceZoom: fallback });
+    void import('sonner')
+      .then(({ toast }) => {
+        toast.error(i18n.t('settings.interfaceZoomApplyFailed'));
+      })
+      .catch(() => {});
+  });
+}
+
 export const useAppStore = create<AppState>()(
   subscribeWithSelector((set, get) => ({
     // 启动流程完成前禁止落盘，避免空状态覆盖已有配置
@@ -338,16 +352,7 @@ export const useAppStore = create<AppState>()(
     setInterfaceZoom: (zoom) => {
       const normalized = normalizeInterfaceZoom(zoom);
       set({ interfaceZoom: normalized });
-      void applyInterfaceZoom(normalized).then((applied) => {
-        if (applied || get().interfaceZoom !== normalized) return;
-        const fallback = getAppliedInterfaceZoom() ?? INTERFACE_ZOOM_DEFAULT;
-        set({ interfaceZoom: fallback });
-        void import('sonner')
-          .then(({ toast }) => {
-            toast.error(i18n.t('settings.interfaceZoomApplyFailed'));
-          })
-          .catch(() => {});
-      });
+      applyInterfaceZoomWithRollback(normalized);
     },
     setConfirmBeforeDelete: (enabled) => set({ confirmBeforeDelete: enabled }),
     setMaxLogsPerInstance: (value) => {
@@ -1787,7 +1792,7 @@ export const useAppStore = create<AppState>()(
       const mode = resolveThemeMode(effectiveTheme);
       applyTheme(mode, effectiveAccentColor);
       setI18nLanguage(effectiveLanguage);
-      void applyInterfaceZoom(effectiveInterfaceZoom);
+      applyInterfaceZoomWithRollback(effectiveInterfaceZoom);
 
       // 同步托盘设置到后端（仅 Tauri 环境）
       const minimizeToTray = config.settings.minimizeToTray ?? false;

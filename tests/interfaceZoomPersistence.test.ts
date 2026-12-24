@@ -208,3 +208,25 @@ test('desktop interface zoom applies through the native command and rolls back o
     await h.close();
   }
 });
+
+test('imported interface zoom rolls back to the last applied value when the native command fails', async () => {
+  const h = await harness(true, { name: 'native-import', native: true });
+  try {
+    const state = () => h.store.useAppStore.getState();
+
+    state().importConfig(config({ interfaceZoom: 110 }));
+    await waitFor(() => h.nativeCalls.length === 1);
+    await tick();
+    assert.equal(state().interfaceZoom, 110);
+
+    h.setFailOnValue(125);
+    state().importConfig(config({ interfaceZoom: 125 }));
+    assert.equal(state().interfaceZoom, 125);
+    await waitFor(() => h.nativeCalls.length === 2);
+    assert.equal(h.nativeCalls[1].args.value, 1.25);
+    await waitFor(() => state().interfaceZoom === 110);
+    assert.equal(h.store.captureConfigForDraft()?.settings.interfaceZoom, 110);
+  } finally {
+    await h.close();
+  }
+});
