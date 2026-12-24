@@ -142,6 +142,16 @@ export default {
     hotkeysGlobalConflict:
       '快捷鍵 {{combo}} 已被佔用，全域快捷鍵目前未生效。請更換按鍵，或檢查是否有其他程式 / 重複執行的實例佔用該組合鍵。',
     hotkeysGlobalRegisterFailed: '全域快捷鍵 {{combo}} 註冊失敗：{{error}}',
+    interfaceZoom: '介面縮放',
+    interfaceZoomHint: '調整整個應用程式介面的顯示比例，修改後立即生效，不影響任務執行與裝置截圖',
+    interfaceZoomShortcut:
+      '快捷鍵：{{modifier}} + + 放大，{{modifier}} + - 縮小，{{modifier}} + 0 恢復 100%',
+    interfaceZoomReset: '重設為 100%',
+    interfaceZoomIndicator: '介面縮放 {{percent}}%',
+    interfaceZoomWebHint: '目前透過瀏覽器存取，請使用瀏覽器內建的縮放功能調整介面比例',
+    interfaceZoomApplyFailed: '套用介面縮放失敗，已恢復為先前的比例',
+    hotkeysZoomReserved: '此快捷鍵已保留用於介面縮放，請選擇其他組合',
+    hotkeysZoomReservedHint: 'Ctrl/Cmd + +、Ctrl/Cmd + - 與 Ctrl/Cmd + 0 已用於介面縮放',
     minimizeToTray: '關閉時最小化到托盤',
     minimizeToTrayHint: '點選關閉按鈕時隱藏到系統托盤而非退出程式',
     singleInstance: '多開偵測',

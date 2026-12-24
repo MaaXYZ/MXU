@@ -75,6 +75,8 @@ import {
 } from '@/services/appearanceStorage';
 import { isTauri } from '@/utils/paths';
 import { normalizeBuiltinSkinId } from '@/skins/types';
+import { INTERFACE_ZOOM_DEFAULT, normalizeInterfaceZoom } from '@/utils/interfaceZoom';
+import { applyInterfaceZoom, getAppliedInterfaceZoom } from '@/services/webviewZoom';
 import {
   convertPresetOptionValue,
   generateId,
@@ -276,6 +278,20 @@ const MAX_RECENTLY_CLOSED = 30;
 // 任务折叠状态：本端视图与写回共享配置的值分开管理，见 TaskViewStateSync
 const taskViewSync = new TaskViewStateSync();
 
+// 应用界面缩放，失败时回滚到最后成功的档位并提示；用户操作与配置导入共用
+function applyInterfaceZoomWithRollback(zoom: number) {
+  void applyInterfaceZoom(zoom).then((applied) => {
+    if (applied || useAppStore.getState().interfaceZoom !== zoom) return;
+    const fallback = getAppliedInterfaceZoom() ?? INTERFACE_ZOOM_DEFAULT;
+    useAppStore.setState({ interfaceZoom: fallback });
+    void import('sonner')
+      .then(({ toast }) => {
+        toast.error(i18n.t('settings.interfaceZoomApplyFailed'));
+      })
+      .catch(() => {});
+  });
+}
+
 export const useAppStore = create<AppState>()(
   subscribeWithSelector((set, get) => ({
     // 启动流程完成前禁止落盘，避免空状态覆盖已有配置
@@ -290,6 +306,7 @@ export const useAppStore = create<AppState>()(
     language: 'system',
     backgroundImage: undefined,
     backgroundOpacity: 50,
+    interfaceZoom: INTERFACE_ZOOM_DEFAULT,
     confirmBeforeDelete: false,
     maxLogsPerInstance: DEFAULT_MAX_LOGS_PER_INSTANCE,
     autoClearLogsOnLaunch: false,
@@ -331,6 +348,11 @@ export const useAppStore = create<AppState>()(
       const clamped = Math.max(0, Math.min(100, opacity));
       set({ backgroundOpacity: clamped });
       if (!isTauri()) patchWebUIAppearance({ backgroundOpacity: clamped });
+    },
+    setInterfaceZoom: (zoom) => {
+      const normalized = normalizeInterfaceZoom(zoom);
+      set({ interfaceZoom: normalized });
+      applyInterfaceZoomWithRollback(normalized);
     },
     setConfirmBeforeDelete: (enabled) => set({ confirmBeforeDelete: enabled }),
     setMaxLogsPerInstance: (value) => {
@@ -1639,6 +1661,7 @@ export const useAppStore = create<AppState>()(
         : config.settings.backgroundImage;
       const effectiveBgOpacity =
         localAppearance?.backgroundOpacity ?? config.settings.backgroundOpacity ?? 50;
+      const effectiveInterfaceZoom = normalizeInterfaceZoom(config.settings.interfaceZoom);
       const effectiveCustomAccents = localAppearance?.customAccents ?? config.customAccents ?? [];
 
       // 加载自定义强调色
@@ -1667,6 +1690,7 @@ export const useAppStore = create<AppState>()(
         language: effectiveLanguage,
         backgroundImage: effectiveBgImage,
         backgroundOpacity: effectiveBgOpacity,
+        interfaceZoom: effectiveInterfaceZoom,
         confirmBeforeDelete: config.settings.confirmBeforeDelete ?? false,
         maxLogsPerInstance: config.settings.maxLogsPerInstance ?? DEFAULT_MAX_LOGS_PER_INSTANCE,
         autoClearLogsOnLaunch: config.settings.autoClearLogsOnLaunch ?? false,
@@ -1768,6 +1792,7 @@ export const useAppStore = create<AppState>()(
       const mode = resolveThemeMode(effectiveTheme);
       applyTheme(mode, effectiveAccentColor);
       setI18nLanguage(effectiveLanguage);
+      applyInterfaceZoomWithRollback(effectiveInterfaceZoom);
 
       // 同步托盘设置到后端（仅 Tauri 环境）
       const minimizeToTray = config.settings.minimizeToTray ?? false;
@@ -2722,6 +2747,7 @@ function generateConfig(): MxuConfig {
           language: ba?.language ?? state.language,
           backgroundImage: ba?.backgroundImage ?? state.backgroundImage,
           backgroundOpacity: ba?.backgroundOpacity ?? state.backgroundOpacity,
+          interfaceZoom: state.interfaceZoom,
           confirmBeforeDelete: state.confirmBeforeDelete,
           maxLogsPerInstance: state.maxLogsPerInstance,
           autoClearLogsOnLaunch: state.autoClearLogsOnLaunch,
@@ -2819,6 +2845,7 @@ useAppStore.subscribe(
       connectionPanelExpanded: state.connectionPanelExpanded,
       screenshotPanelExpanded: state.screenshotPanelExpanded,
       screenshotFrameRate: state.screenshotFrameRate,
+      interfaceZoom: state.interfaceZoom,
     }),
     confirmBeforeDelete: state.confirmBeforeDelete,
     maxLogsPerInstance: state.maxLogsPerInstance,
