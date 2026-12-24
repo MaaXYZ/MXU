@@ -5,6 +5,7 @@ import { isTauri } from '@/utils/paths';
 const log = loggers.ui;
 
 let desiredZoom = 100;
+let desiredGeneration = 0;
 let appliedZoom: number | null = null;
 let applyLoop: Promise<boolean> | null = null;
 
@@ -29,7 +30,10 @@ export function getAppliedInterfaceZoom(): number | null {
  */
 export function applyInterfaceZoom(percent: number): Promise<boolean> {
   const normalized = normalizeInterfaceZoom(percent);
-  desiredZoom = normalized;
+  if (desiredZoom !== normalized) {
+    desiredZoom = normalized;
+    desiredGeneration += 1;
+  }
 
   if (!canApplyNativeZoom()) {
     return Promise.resolve(true);
@@ -48,12 +52,14 @@ export function applyInterfaceZoom(percent: number): Promise<boolean> {
     try {
       while (appliedZoom !== desiredZoom) {
         const next = desiredZoom;
+        const generation = desiredGeneration;
         try {
           await setNativeZoom(next);
           appliedZoom = next;
         } catch (error) {
           log.warn('应用界面缩放失败:', error);
-          if (desiredZoom === next) {
+          // 目标在调用期间变更过时，这次失败属于旧请求，按最新目标再试一次
+          if (desiredGeneration === generation) {
             applied = false;
             break;
           }

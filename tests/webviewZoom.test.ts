@@ -165,3 +165,23 @@ test('native zoom failure resolves false and retries the latest desired value', 
     await h.close();
   }
 });
+
+test('a failed native call from a superseded request is retried when the target returns to the same value', async () => {
+  const h = await harness('generation');
+  try {
+    const first = h.service.applyInterfaceZoom(125);
+    await waitFor(() => h.calls.length === 1);
+    const away = h.service.applyInterfaceZoom(80);
+    const back = h.service.applyInterfaceZoom(125);
+
+    h.rejectNext(new Error('zoom denied'));
+    await waitFor(() => h.calls.length === 2);
+    assert.equal(h.calls[1].args.value, 1.25);
+    h.resolveNext();
+
+    assert.deepEqual(await Promise.all([first, away, back]), [true, true, true]);
+    assert.equal(h.service.getAppliedInterfaceZoom(), 125);
+  } finally {
+    await h.close();
+  }
+});
