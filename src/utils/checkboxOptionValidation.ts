@@ -1,4 +1,3 @@
-import { createDefaultOptionValue, sanitizeOptionValue } from '@/stores/helpers';
 import type {
   CheckboxOption,
   OptionDefinition,
@@ -10,6 +9,7 @@ import { getPretaskItem, isPretaskName } from '@/types/pretasks';
 import { getMxuSpecialTask, isMxuSpecialTask } from '@/types/specialTasks';
 import type { TFunction } from 'i18next';
 import { findSwitchCase } from './optionHelpers';
+import { resolveOptionValue } from './optionValues';
 
 export interface CheckboxCountViolation {
   optionKey: string;
@@ -133,10 +133,7 @@ function validateOptionKeys(
     const optionDef = allOptions[optionKey];
     if (!optionDef || isOptionIncompatible(optionDef, controllerName, resourceName)) return;
 
-    const savedValue = optionValues[optionKey];
-    const optionValue =
-      (savedValue && sanitizeOptionValue(optionKey, savedValue, allOptions)) ||
-      createDefaultOptionValue(optionDef);
+    const optionValue = resolveOptionValue(optionDef, optionValues[optionKey]);
 
     if (optionDef.type === 'checkbox' && optionValue.type === 'checkbox') {
       const selectedCount = new Set(optionValue.caseNames).size;

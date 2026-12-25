@@ -7,7 +7,6 @@
 // - WebUI（非 Tauri）远程模式不初始化，仅本机 Tauri 进程上报。
 
 import { isDebugVersion } from '@/services/updateService';
-import { createDefaultOptionValue, sanitizeOptionValue } from '@/stores/helpers';
 import type {
   InputItem,
   OptionDefinition,
@@ -17,6 +16,7 @@ import type {
 } from '@/types/interface';
 import { loggers } from '@/utils/logger';
 import { findSwitchCase } from '@/utils/optionHelpers';
+import { resolveOptionValue } from '@/utils/optionValues';
 import { isPasswordInput } from '@/utils/passwordOptionValues';
 import { isTauri } from '@/utils/paths';
 
@@ -58,10 +58,7 @@ const collectOptionSummary = (
   const optionDef = optionDefs[optionKey];
   if (!optionDef || Object.keys(summary).length >= MAX_OPTION_ENTRIES) return;
 
-  const savedValue = optionValues[optionKey];
-  const optionValue =
-    (savedValue ? sanitizeOptionValue(optionKey, savedValue, optionDefs) : null) ||
-    createDefaultOptionValue(optionDef);
+  const optionValue = resolveOptionValue(optionDef, optionValues[optionKey]);
 
   const put = (key: string, value: string) => {
     if (Object.keys(summary).length >= MAX_OPTION_ENTRIES) return;

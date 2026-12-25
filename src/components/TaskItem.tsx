@@ -45,6 +45,7 @@ import { getInterfaceLangKey } from '@/i18n';
 import clsx from 'clsx';
 import { loggers } from '@/utils/logger';
 import { isPasswordInput } from '@/utils/passwordOptionValues';
+import { resolveOptionValue } from '@/utils/optionValues';
 
 /** 选项预览标签组件 */
 function OptionPreviewTag({
@@ -248,7 +249,8 @@ function OptionListRenderer({
     return keys.map((optionKey) => {
       const optionDef = getOptionDef(optionKey);
       const value = optionValues[optionKey];
-      const isChecked = value?.type === 'switch' ? value.value : false;
+      const resolvedValue = optionDef ? resolveOptionValue(optionDef, value) : undefined;
+      const isChecked = resolvedValue?.type === 'switch' ? resolvedValue.value : false;
       const isMxuOption = optionKey.startsWith('__MXU_');
 
       // 对于 MXU 内置选项，使用 t() 翻译；否则使用 resolveI18nText
@@ -762,7 +764,8 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
       const optionValue = task.optionValues[optionKey];
 
       if (optionDef.type === 'switch') {
-        const isOn = optionValue?.type === 'switch' ? optionValue.value : false;
+        const resolvedValue = resolveOptionValue(optionDef, optionValue);
+        const isOn = resolvedValue.type === 'switch' ? resolvedValue.value : false;
         previews.push({
           key: optionKey,
           label: optionLabel,

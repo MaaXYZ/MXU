@@ -16,7 +16,8 @@ import type {
 } from './interface';
 import { normalizePretaskConfigs } from './interface';
 import { findSwitchCase } from '@/utils/optionHelpers';
-import { createDefaultOptionValue, isTaskCompatible, sanitizeOptionValue } from '@/stores/helpers';
+import { resolveOptionValue } from '@/utils/optionValues';
+import { isTaskCompatible } from '@/stores/helpers';
 import { getMxuSpecialTask } from './specialTasks';
 import { loggers } from '@/utils/logger';
 
@@ -147,9 +148,7 @@ function collectPretaskOptionValues(
 
   if (result[optionKey] !== undefined) return;
 
-  const savedValue = optionValues[optionKey];
-  const sanitizedValue = savedValue ? sanitizeOptionValue(optionKey, savedValue, allOptions) : null;
-  const optionValue = sanitizedValue || createDefaultOptionValue(optionDef);
+  const optionValue = resolveOptionValue(optionDef, optionValues[optionKey]);
 
   if (optionValue.type === 'checkbox') {
     const selected = new Set(optionValue.caseNames);

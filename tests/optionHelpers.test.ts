@@ -105,12 +105,29 @@ test('switch：按布尔值取对应分支，两个分支都可挂子项', () =>
   );
 });
 
-test('switch：value 缺失时按未选中处理', () => {
+test('switch：value 缺失时按 default_case 解析，与 override 保持一致', () => {
   const optionDef = {
     type: 'switch' as const,
     cases: [{ name: 'Yes', option: ['on1'] }, { name: 'No' }] as [CaseItem, CaseItem],
   };
-  assert.deepEqual(getSelectedCasesWithOptions(optionDef, undefined), []);
+  // 无 default_case 时沿用首个 case（Yes），不能按 false 当作未选中
+  assert.deepEqual(
+    getSelectedCasesWithOptions(optionDef, undefined).map((c) => c.name),
+    ['Yes'],
+  );
+
+  const defaultOff = {
+    type: 'switch' as const,
+    cases: [
+      { name: 'Yes', option: ['on1'] },
+      { name: 'No', option: ['off1'] },
+    ] as [CaseItem, CaseItem],
+    default_case: 'No',
+  };
+  assert.deepEqual(
+    getSelectedCasesWithOptions(defaultOff, undefined).map((c) => c.name),
+    ['No'],
+  );
 });
 
 test('select：按 caseName 取对应 case', () => {

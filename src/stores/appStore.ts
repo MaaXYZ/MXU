@@ -57,7 +57,11 @@ import {
   collectPasswordPlaintexts,
 } from '@/utils/passwordOptionValues';
 import { loggers } from '@/utils/logger';
-import { findSwitchCase } from '@/utils/optionHelpers';
+import {
+  fillMissingOptionValues,
+  resolveOptionCase,
+  sanitizeOptionValues,
+} from '@/utils/optionValues';
 import { create } from 'zustand';
 import { generateTaskPipelineOverride } from '@/utils/pipelineOverride';
 import { subscribeWithSelector } from 'zustand/middleware';
@@ -81,7 +85,6 @@ import {
   getCurrentControllerAndResource,
   initializeAllOptionValues,
   isTaskCompatible,
-  sanitizeOptionValues,
 } from './helpers';
 import { captureRunLog } from '@/services/runHistoryService';
 import { cacheTaskEnabledForController } from '@/utils/taskControllerCache';
@@ -184,6 +187,28 @@ function restoreOptionValuesFromConfig(
   const cleaned = cleanOptionValues(optionValues, pi);
   if (!pi?.option) return cleaned;
   return decryptPasswordOptionValues(cleaned, pi.option, projectName);
+}
+
+/**
+ * 按有效值递归补齐缺失/失效的选项（已有值不覆盖），确有补全时记录一条 config 日志。
+ */
+function fillMissingOptionValuesWithLog(
+  optionKeys: string[] | undefined,
+  allOptions: Record<string, OptionDefinition> | undefined,
+  existing: Record<string, OptionValue>,
+  context: string,
+): Record<string, OptionValue> {
+  if (!optionKeys || optionKeys.length === 0 || !allOptions) return existing;
+
+  const beforeKeys = new Set(Object.keys(existing));
+  fillMissingOptionValues(optionKeys, allOptions, existing, (message) =>
+    loggers.config.warn(message),
+  );
+  const filledKeys = Object.keys(existing).filter((optionKey) => !beforeKeys.has(optionKey));
+  if (filledKeys.length > 0) {
+    loggers.config.info(`${context}：按默认值补全选项 ${filledKeys.join(', ')}`);
+  }
+  return existing;
 }
 
 function persistOptionValues(
@@ -738,6 +763,13 @@ export const useAppStore = create<AppState>()(
             }
           }
         }
+        // 预设值可能落在非默认分支：按生效值补齐该分支下缺失的嵌套选项
+        fillMissingOptionValuesWithLog(
+          optionKeys,
+          pi.option,
+          optionValues,
+          `预设 "${presetName}" 任务 "${taskName}" 选项`,
+        );
         return {
           id: generateId(),
           taskName,
@@ -1041,36 +1073,18 @@ export const useAppStore = create<AppState>()(
 
               const newOptionValues = { ...t.optionValues, [optionKey]: value };
 
-              // 当选项值改变时，初始化新的嵌套选项
+              // 当选项值改变时，按有效值补齐新 case 下的嵌套选项
               if (pi?.option) {
                 const optDef = pi.option[optionKey];
-                if (
-                  optDef &&
-                  (optDef.type === 'switch' || optDef.type === 'select' || !optDef.type) &&
-                  'cases' in optDef
-                ) {
-                  let selectedCase;
-
-                  if (optDef.type === 'switch') {
-                    const isChecked = value.type === 'switch' && value.value;
-                    selectedCase = findSwitchCase(optDef.cases, isChecked);
-                  } else {
-                    const caseName =
-                      value.type === 'select' ? value.caseName : optDef.cases?.[0]?.name;
-                    selectedCase = optDef.cases?.find((c) => c.name === caseName);
-                  }
-
-                  // 初始化嵌套选项（如果尚未初始化）
+                if (optDef) {
+                  const selectedCase = resolveOptionCase(optDef, value);
                   if (selectedCase?.option && selectedCase.option.length > 0) {
-                    for (const nestedKey of selectedCase.option) {
-                      if (!newOptionValues[nestedKey]) {
-                        const nestedDef = pi.option[nestedKey];
-                        if (nestedDef) {
-                          const nestedValues = initializeAllOptionValues([nestedKey], pi.option);
-                          Object.assign(newOptionValues, nestedValues);
-                        }
-                      }
-                    }
+                    fillMissingOptionValuesWithLog(
+                      selectedCase.option,
+                      pi.option,
+                      newOptionValues,
+                      `任务选项 "${optionKey}"`,
+                    );
                   }
                 }
               }
@@ -1096,32 +1110,18 @@ export const useAppStore = create<AppState>()(
       set((state) => {
         const newValues = { ...state.globalOptionValues, [optionKey]: value };
 
-        // 当选项值改变时，初始化新的嵌套选项（与 setTaskOptionValue 逻辑一致）
+        // 当选项值改变时，按有效值补齐新 case 下的嵌套选项（与 setTaskOptionValue 逻辑一致）
         if (pi?.option) {
           const optDef = pi.option[optionKey];
-          if (
-            optDef &&
-            (optDef.type === 'switch' || optDef.type === 'select' || !optDef.type) &&
-            'cases' in optDef
-          ) {
-            let selectedCase;
-            if (optDef.type === 'switch') {
-              const isChecked = value.type === 'switch' && value.value;
-              selectedCase = findSwitchCase(optDef.cases, isChecked);
-            } else {
-              const caseName = value.type === 'select' ? value.caseName : optDef.cases?.[0]?.name;
-              selectedCase = optDef.cases?.find((c) => c.name === caseName);
-            }
-
+          if (optDef) {
+            const selectedCase = resolveOptionCase(optDef, value);
             if (selectedCase?.option && selectedCase.option.length > 0) {
-              for (const nestedKey of selectedCase.option) {
-                if (!newValues[nestedKey]) {
-                  const nestedDef = pi.option[nestedKey];
-                  if (nestedDef) {
-                    Object.assign(newValues, initializeAllOptionValues([nestedKey], pi.option));
-                  }
-                }
-              }
+              fillMissingOptionValuesWithLog(
+                selectedCase.option,
+                pi.option,
+                newValues,
+                `全局选项 "${optionKey}"`,
+              );
             }
           }
         }
@@ -1511,14 +1511,13 @@ export const useAppStore = create<AppState>()(
                 pi,
                 get().projectInterface?.name,
               );
-              const defaultValues =
-                pretaskItem?.option && pi?.option
-                  ? initializeAllOptionValues(pretaskItem.option, pi.option)
-                  : {};
-              const mergedValues = {
-                ...defaultValues,
-                ...cleanedValues,
-              };
+              // 按有效值补齐缺失的 option：父选项的已存值决定下钻的 case
+              const mergedValues = fillMissingOptionValuesWithLog(
+                pretaskItem?.option,
+                pi?.option,
+                { ...cleanedValues },
+                `pretask "${t.taskName}" 选项还原`,
+              );
               return {
                 id: t.id,
                 taskName: t.taskName,
@@ -1537,16 +1536,13 @@ export const useAppStore = create<AppState>()(
               pi,
               get().projectInterface?.name,
             );
-            // 为缺失的 option 添加默认值（根据 default_case）
-            const defaultValues =
-              taskDef?.option && pi?.option
-                ? initializeAllOptionValues(taskDef.option, pi.option)
-                : {};
-            // 用户保存的值优先，缺失的使用默认值
-            const mergedValues = {
-              ...defaultValues,
-              ...cleanedValues,
-            };
+            // 按有效值补齐缺失的 option：父选项的已存值决定下钻的 case
+            const mergedValues = fillMissingOptionValuesWithLog(
+              taskDef?.option,
+              pi?.option,
+              { ...cleanedValues },
+              `任务 "${t.taskName}" 选项还原`,
+            );
             return {
               id: t.id,
               taskName: t.taskName,
@@ -1749,18 +1745,19 @@ export const useAppStore = create<AppState>()(
         showAddTaskPanel: detectedNewTaskNames.length > 0,
         // v2.3.0: 恢复预设初始化标记
         presetInitialized: config.presetInitialized ?? false,
-        // 全局任务设置值：以 global_option 的默认值为基底，合并已保存值（保存值优先）
+        // 全局任务设置值：以已保存的有效值为基底，按 default_case 递归补齐缺失项
         globalOptionValues: (() => {
           const globalKeys = pi?.global_option;
           const projectName = pi?.name;
           if (!globalKeys || globalKeys.length === 0 || !pi?.option) {
             return restoreOptionValuesFromConfig(config.globalOptionValues || {}, pi, projectName);
           }
-          const defaults = initializeAllOptionValues(globalKeys, pi.option);
-          return {
-            ...defaults,
-            ...restoreOptionValuesFromConfig(config.globalOptionValues || {}, pi, projectName),
-          };
+          return fillMissingOptionValuesWithLog(
+            globalKeys,
+            pi.option,
+            restoreOptionValuesFromConfig(config.globalOptionValues || {}, pi, projectName),
+            '全局选项初始化',
+          );
         })(),
       });
 

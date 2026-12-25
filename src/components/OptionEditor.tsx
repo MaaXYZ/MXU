@@ -28,7 +28,8 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import { getInterfaceLangKey } from '@/i18n';
-import { getSelectedCasesWithOptions, findSwitchCase } from '@/utils/optionHelpers';
+import { getSelectedCasesWithOptions } from '@/utils/optionHelpers';
+import { resolveOptionCase, resolveOptionValue } from '@/utils/optionValues';
 import { isPasswordInput } from '@/utils/passwordOptionValues';
 import { getCheckboxMaxCount, getCheckboxMinCount } from '@/utils/checkboxOptionValidation';
 import { SwitchButton, TextInput, FileInput, TimeInput, HotkeyInput } from './FormControls';
@@ -474,20 +475,14 @@ export function OptionEditor({
     optionKeys: caseItem.option ?? [],
   });
 
+  // 与 override 生成共用同一套取值语义：缺键 / 类型不符时按 default_case 解析
+  const selectedOptionCase = resolveOptionCase(optionDef, effectiveValue);
   const selectedCaseDescriptions =
     'cases' in optionDef
       ? optionDef.cases.filter((item) => {
           if (effectiveValue?.type === 'checkbox')
             return effectiveValue.caseNames.includes(item.name);
-          if (effectiveValue?.type === 'switch')
-            return findSwitchCase(optionDef.cases, effectiveValue.value)?.name === item.name;
-          const name =
-            effectiveValue?.type === 'select'
-              ? effectiveValue.caseName
-              : typeof optionDef.default_case === 'string'
-                ? optionDef.default_case
-                : optionDef.cases[0]?.name;
-          return item.name === name;
+          return item.name === selectedOptionCase?.name;
         })
       : [];
   const caseDescriptions = selectedCaseDescriptions.map((item) => (
@@ -585,7 +580,8 @@ export function OptionEditor({
 
   // Switch 类型
   if (optionDef.type === 'switch') {
-    const isChecked = effectiveValue?.type === 'switch' ? effectiveValue.value : false;
+    const resolvedValue = resolveOptionValue(optionDef, effectiveValue);
+    const isChecked = resolvedValue.type === 'switch' ? resolvedValue.value : false;
     const handleToggleSwitch = () => {
       if (effectiveDisabled) return;
       commitOptionValue({

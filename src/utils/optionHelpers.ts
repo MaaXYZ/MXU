@@ -2,7 +2,7 @@
  * 选项相关的工具函数
  */
 
-import type { CaseItem, OptionDefinition, OptionValue } from '@/types/interface';
+import type { CaseItem, OptionDefinition, OptionValue, SwitchOption } from '@/types/interface';
 
 const YES_CASE_NAMES = ['Yes', 'yes', 'Y', 'y'] as const;
 
@@ -22,6 +22,26 @@ export function findSwitchCase(
 
   const targetNames: readonly string[] = isChecked ? YES_CASE_NAMES : NO_CASE_NAMES;
   return cases.find((c) => targetNames.includes(c.name));
+}
+
+/**
+ * switch 未保存值时的默认开关态：default_case 缺失时与 createDefaultOptionValue 一致取首个 case
+ */
+export function getSwitchDefaultValue(
+  optionDef: Pick<SwitchOption, 'cases' | 'default_case'>,
+): boolean {
+  const defaultCase = optionDef.default_case || optionDef.cases[0]?.name || 'Yes';
+  return (YES_CASE_NAMES as readonly string[]).includes(defaultCase);
+}
+
+/**
+ * switch 的生效开关态：缺键时按 default_case 回退，与 pipeline_override 生成保持一致
+ */
+export function isSwitchChecked(
+  optionDef: Pick<SwitchOption, 'cases' | 'default_case'>,
+  value?: OptionValue | null,
+): boolean {
+  return value?.type === 'switch' ? value.value : getSwitchDefaultValue(optionDef);
 }
 
 /**
@@ -46,8 +66,7 @@ export function getSelectedCasesWithOptions(
   }
 
   if (optionDef.type === 'switch') {
-    const isChecked = value?.type === 'switch' ? value.value : false;
-    const matched = findSwitchCase(optionDef.cases, isChecked);
+    const matched = findSwitchCase(optionDef.cases, isSwitchChecked(optionDef, value));
     return matched && hasNestedOption(matched) ? [matched] : [];
   }
 

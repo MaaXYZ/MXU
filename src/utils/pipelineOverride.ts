@@ -13,8 +13,7 @@ import type {
 import { isMxuSpecialTask, getMxuSpecialTask } from '@/types/specialTasks';
 import i18n from '@/i18n';
 import { loggers } from './logger';
-import { findSwitchCase } from './optionHelpers';
-import { createDefaultOptionValue, sanitizeOptionValue } from '@/stores/helpers';
+import { resolveOptionCase, resolveOptionValue } from './optionValues';
 
 /**
  * 检查选项是否与当前控制器/资源不兼容
@@ -384,13 +383,8 @@ const collectOptionOverrides = (
     return;
   }
 
-  const savedValue = optionValues[optionKey];
-  const sanitizedValue = savedValue
-    ? sanitizeOptionValue(optionKey, savedValue, allOptions, (message) =>
-        loggers.task.warn(message),
-      )
-    : null;
-  const optionValue = sanitizedValue || createDefaultOptionValue(optionDef);
+  // 与 UI 共用同一套取值语义：缺键 / 类型不符时按 default_case 解析
+  const optionValue = resolveOptionValue(optionDef, optionValues[optionKey]);
 
   if (optionValue.type === 'checkbox' && optionDef.type === 'checkbox') {
     // v2.3.0: checkbox 多选类型，按 cases 定义顺序合并所有选中的 case
@@ -416,16 +410,8 @@ const collectOptionOverrides = (
     (optionValue.type === 'select' || optionValue.type === 'switch') &&
     'cases' in optionDef
   ) {
-    let caseName: string;
-    if (optionValue.type === 'switch') {
-      const isChecked = optionValue.value;
-      const switchCase = findSwitchCase(optionDef.cases, isChecked);
-      caseName = switchCase?.name || (isChecked ? 'Yes' : 'No');
-    } else {
-      caseName = optionValue.caseName;
-    }
-
-    const caseDef = optionDef.cases?.find((c) => c.name === caseName);
+    // 与 UI 共用同一个 case 解析函数，杜绝“界面显示关、实际按开执行”
+    const caseDef = resolveOptionCase(optionDef, optionValue);
 
     if (caseDef?.pipeline_override) {
       overrides.push(caseDef.pipeline_override as Record<string, unknown>);
