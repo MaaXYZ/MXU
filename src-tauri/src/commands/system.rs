@@ -1258,6 +1258,36 @@ fn until_next_minute(unix_ms: i64) -> std::time::Duration {
     std::time::Duration::from_millis(60_000 - unix_ms.rem_euclid(60_000) as u64)
 }
 
+#[derive(serde::Serialize)]
+pub struct WindowLogicalSize {
+    pub width: u32,
+    pub height: u32,
+}
+
+/// 读取窗口内容区尺寸（逻辑像素），Linux/GTK 下需避开 `inner_size()` 携带的 CSD 装饰尺寸。
+#[tauri::command]
+pub fn get_window_size(window: tauri::WebviewWindow) -> Result<WindowLogicalSize, String> {
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::*;
+
+        let (width, height) = window.gtk_window().map_err(|e| e.to_string())?.size();
+        Ok(WindowLogicalSize {
+            width: width.max(0) as u32,
+            height: height.max(0) as u32,
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let size = window.inner_size().map_err(|e| e.to_string())?;
+        let scale_factor = window.scale_factor().map_err(|e| e.to_string())?;
+        Ok(WindowLogicalSize {
+            width: (size.width as f64 / scale_factor).round() as u32,
+            height: (size.height as f64 / scale_factor).round() as u32,
+        })
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[tauri::command]
 pub async fn wait_for_schedule_minute() {

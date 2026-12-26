@@ -13,8 +13,6 @@
     "core:window:allow-outer-position",
     "core:window:allow-center",
     "core:window:allow-available-monitors",
-    "core:window:allow-inner-size",
-    "core:window:allow-scale-factor",
     "core:window:allow-minimize",
     "core:window:allow-unminimize",
     "core:window:allow-toggle-maximize",
