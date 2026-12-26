@@ -321,12 +321,77 @@ pub async fn run_and_wait(file_path: String) -> Result<i32, String> {
     }
 }
 
+/// 将裸程序名按 PATH（Windows 还含 PATHEXT）解析为可执行文件路径；
+/// 带路径的输入原样返回。
+fn resolve_program_path(program: &str) -> std::path::PathBuf {
+    use std::path::{Component, Path, PathBuf};
+
+    let path = PathBuf::from(program);
+    let mut components = Path::new(program).components();
+    let is_bare_name = matches!(
+        (components.next(), components.next()),
+        (Some(Component::Normal(_)), None)
+    );
+    if !is_bare_name {
+        return path;
+    }
+
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return path;
+    };
+    find_program_in_path(program, &path_var).unwrap_or(path)
+}
+
+fn find_program_in_path(program: &str, path_var: &std::ffi::OsStr) -> Option<std::path::PathBuf> {
+    #[cfg(windows)]
+    let extensions: Vec<String> = {
+        let pathext =
+            std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string());
+        std::iter::once(String::new())
+            .chain(
+                pathext
+                    .split(';')
+                    .filter(|ext| !ext.is_empty())
+                    .map(str::to_string),
+            )
+            .collect()
+    };
+
+    for dir in std::env::split_paths(path_var) {
+        #[cfg(windows)]
+        {
+            for ext in &extensions {
+                let candidate = dir.join(format!("{program}{ext}"));
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+
+        #[cfg(not(windows))]
+        {
+            let candidate = dir.join(program);
+            if let Ok(metadata) = candidate.metadata() {
+                if metadata.is_file() {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        if metadata.permissions().mode() & 0o111 == 0 {
+                            continue;
+                        }
+                    }
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    None
+}
+
 /// 检查指定程序是否正在运行（通过完整路径比较，避免同名程序误判）
 /// 公共工具函数，可被其他模块调用
 pub fn check_process_running(program: &str) -> bool {
-    use std::path::PathBuf;
-
-    let resolved_path = PathBuf::from(program);
+    let resolved_path = resolve_program_path(program);
 
     // 尝试规范化路径用于精确比较
     let canonical_target = resolved_path
@@ -375,7 +440,7 @@ pub fn check_process_running(program: &str) -> bool {
                         if let Ok(running_path) =
                             process.QueryFullProcessImageName(PROCESS_NAME::WIN32)
                         {
-                            let running_canonical = PathBuf::from(&running_path)
+                            let running_canonical = std::path::PathBuf::from(&running_path)
                                 .canonicalize()
                                 .map(|p| p.to_string_lossy().to_lowercase())
                                 .unwrap_or_else(|_| running_path.to_lowercase());
@@ -476,7 +541,7 @@ pub fn check_process_running(program: &str) -> bool {
                 }
 
                 if let Ok(path_str) = std::str::from_utf8(&path_buf[..ret as usize]) {
-                    let pid_path = PathBuf::from(path_str);
+                    let pid_path = std::path::PathBuf::from(path_str);
                     let canonical = pid_path.canonicalize().unwrap_or(pid_path);
                     if canonical == canonical_target {
                         info!(
@@ -1277,4 +1342,21 @@ fn schedule_wait_targets_the_next_wall_clock_minute() {
     assert_eq!(until_next_minute(120_000).as_millis(), 60_000);
     assert_eq!(until_next_minute(137_800).as_millis(), 42_200);
     assert_eq!(until_next_minute(179_999).as_millis(), 1);
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn find_program_in_path_matches_executables_only() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("mxu-test-tool");
+    std::fs::write(&bin, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let path_var = dir.path().as_os_str();
+    assert!(find_program_in_path("mxu-test-tool", path_var).is_none());
+
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(find_program_in_path("mxu-test-tool", path_var), Some(bin));
+    assert!(find_program_in_path("mxu-missing-tool", path_var).is_none());
 }
