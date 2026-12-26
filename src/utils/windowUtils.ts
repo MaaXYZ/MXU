@@ -6,9 +6,9 @@ export { isTauri };
 
 const log = loggers.app;
 
-// 最小窗口尺寸（逻辑像素）
-export const MIN_WINDOW_WIDTH = 800;
-export const MIN_WINDOW_HEIGHT = 500;
+// 校验下限（逻辑像素），低于各平台实际最小内容尺寸
+export const MIN_WINDOW_WIDTH = 600;
+export const MIN_WINDOW_HEIGHT = 400;
 
 // 最大窗口尺寸（逻辑像素）
 // 多屏/DPI 异常时可能出现离谱的尺寸回传，需在持久化与恢复前拦截
@@ -110,15 +110,8 @@ export async function getWindowPosition(): Promise<{ x: number; y: number } | nu
 export async function getWindowSize(): Promise<{ width: number; height: number } | null> {
   if (isTauri()) {
     try {
-      const { getCurrentWindow } = await import('@tauri-apps/api/window');
-      const currentWindow = getCurrentWindow();
-      const size = await currentWindow.innerSize();
-      const scaleFactor = await currentWindow.scaleFactor();
-      // innerSize 是物理像素，这里统一转换并存储为逻辑像素
-      return {
-        width: Math.round(size.width / scaleFactor),
-        height: Math.round(size.height / scaleFactor),
-      };
+      const { invoke } = await import('@tauri-apps/api/core');
+      return await invoke<{ width: number; height: number }>('get_window_size');
     } catch (err) {
       log.warn('获取窗口大小失败:', err);
     }
