@@ -28,8 +28,11 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import { getInterfaceLangKey } from '@/i18n';
-import { getSelectedCasesWithOptions } from '@/utils/optionHelpers';
-import { resolveOptionCase, resolveOptionValue } from '@/utils/optionValues';
+import {
+  getSelectedCases,
+  getSelectedCasesWithOptions,
+  resolveOptionValue,
+} from '@/utils/optionValues';
 import { isPasswordInput } from '@/utils/passwordOptionValues';
 import { getCheckboxMaxCount, getCheckboxMinCount } from '@/utils/checkboxOptionValidation';
 import { SwitchButton, TextInput, FileInput, TimeInput, HotkeyInput } from './FormControls';
@@ -421,6 +424,8 @@ export function OptionEditor({
 
   // 全局作用域下顶层值取自 globalOptionValues；否则用传入的 value
   const effectiveValue = globalScope ? (value ?? globalOptionValues[optionKey]) : value;
+  // 统一解析语义：缺键 / 类型不符 / select 的 case 失效时均回退默认值
+  const resolvedValue = resolveOptionValue(optionDef, effectiveValue);
   // 统一提交入口：全局作用域写 globalOptionValues，否则写任务实例
   const commitOptionValue = (next: OptionValue) => {
     if (globalScope) {
@@ -475,20 +480,13 @@ export function OptionEditor({
     optionKeys: caseItem.option ?? [],
   });
 
-  // 与 override 生成共用同一套取值语义：缺键 / 类型不符时按 default_case 解析
-  const selectedOptionCase = resolveOptionCase(optionDef, effectiveValue);
-  const selectedCaseDescriptions =
-    'cases' in optionDef
-      ? optionDef.cases.filter((item) => {
-          if (effectiveValue?.type === 'checkbox')
-            return effectiveValue.caseNames.includes(item.name);
-          return item.name === selectedOptionCase?.name;
-        })
-      : [];
+  // 与 override 生成共用同一套取值语义：按解析后的有效值取全部选中 case
+  const selectedOptionCases = getSelectedCases(optionDef, resolvedValue);
+  const selectedCaseDescriptions = 'cases' in optionDef ? selectedOptionCases : [];
   const caseDescriptions = selectedCaseDescriptions.map((item) => (
     <PiDescription key={item.name} source={item.description} />
   ));
-  const nestedGroups = getSelectedCasesWithOptions(optionDef, effectiveValue).map(toNestedGroup);
+  const nestedGroups = getSelectedCasesWithOptions(optionDef, resolvedValue).map(toNestedGroup);
   const nestedOptionKeys = nestedGroups.flatMap((g) => g.optionKeys);
 
   // 当前选项的子选项是否处于折叠状态。
@@ -537,35 +535,28 @@ export function OptionEditor({
       const def = resolveDef(key);
       if (!def) return;
 
-      const children = getSelectedCasesWithOptions(def, allOptionValues[key]).flatMap(
-        (c) => c.option ?? [],
-      );
+      const value = resolveOptionValue(def, allOptionValues[key]);
+      const children = getSelectedCasesWithOptions(def, value).flatMap((c) => c.option ?? []);
       if (children.length > 0) {
         children.forEach((child) => walk(child, level + 1, seen));
         return;
       }
 
-      const value = allOptionValues[key];
       let text = '';
       if (def.type === 'checkbox') {
         const total = def.cases.length;
-        // 没有显式值时，展开态用的是 default_case，摘要必须跟着用，否则显示 0/N
-        const selected =
-          value?.type === 'checkbox'
-            ? value.caseNames.length
-            : ((def.default_case as string[] | undefined)?.length ?? 0);
+        const selected = value.type === 'checkbox' ? value.caseNames.length : 0;
         if (total > 0) text = `${selected}/${total}`;
       } else if (def.type === 'input') {
         const first = def.inputs[0];
         if (first) {
-          const raw = value?.type === 'input' ? value.values[first.name] : first.default;
+          const raw = value.type === 'input' ? value.values[first.name] : first.default;
           // 输入值可能是长 URL / base64：摘要里只留开头，避免整条塞进去把行撑爆
           if (raw) text = isPasswordInput(first) ? '••••' : shorten(String(raw));
         }
       } else if (def.type === 'select' || def.type === undefined) {
-        const caseName =
-          value?.type === 'select' ? value.caseName : (def.default_case ?? def.cases[0]?.name);
-        const item = def.cases.find((c) => c.name === caseName) ?? def.cases[0];
+        const caseName = value.type === 'select' ? value.caseName : '';
+        const item = def.cases.find((c) => c.name === caseName);
         if (item) text = resolveCaseLabel(key, item);
       }
       if (!text) return;
@@ -580,7 +571,6 @@ export function OptionEditor({
 
   // Switch 类型
   if (optionDef.type === 'switch') {
-    const resolvedValue = resolveOptionValue(optionDef, effectiveValue);
     const isChecked = resolvedValue.type === 'switch' ? resolvedValue.value : false;
     const handleToggleSwitch = () => {
       if (effectiveDisabled) return;
@@ -693,8 +683,7 @@ export function OptionEditor({
 
   // Checkbox 类型 (多选)
   if (optionDef.type === 'checkbox') {
-    const selectedCases =
-      effectiveValue?.type === 'checkbox' ? effectiveValue.caseNames : optionDef.default_case || [];
+    const selectedCases = resolvedValue.type === 'checkbox' ? resolvedValue.caseNames : [];
     const selectedCount = new Set(selectedCases).size;
     const minCount = getCheckboxMinCount(optionDef);
     const maxCount = getCheckboxMaxCount(optionDef);
@@ -874,9 +863,7 @@ export function OptionEditor({
             default: defaultValue,
           }));
     const inputValues =
-      effectiveValue?.type === 'input' || effectiveValue?.type === 'hotkey'
-        ? effectiveValue.values
-        : {};
+      resolvedValue.type === 'input' || resolvedValue.type === 'hotkey' ? resolvedValue.values : {};
 
     return (
       <div
@@ -935,10 +922,7 @@ export function OptionEditor({
   }
 
   // Select 类型 (默认)
-  const selectedCaseName =
-    effectiveValue?.type === 'select'
-      ? effectiveValue.caseName
-      : optionDef.default_case || optionDef.cases[0]?.name;
+  const selectedCaseName = resolvedValue.type === 'select' ? resolvedValue.caseName : '';
 
   // 选项超过 4 个时使用 ComboBox（带搜索功能）
   const useComboBox = optionDef.cases.length > 4;

@@ -58,8 +58,8 @@ import {
 } from '@/utils/passwordOptionValues';
 import { loggers } from '@/utils/logger';
 import {
+  createDefaultOptionValue,
   fillMissingOptionValues,
-  resolveOptionCase,
   sanitizeOptionValues,
 } from '@/utils/optionValues';
 import { create } from 'zustand';
@@ -209,6 +209,84 @@ function fillMissingOptionValuesWithLog(
     loggers.config.info(`${context}：按默认值补全选项 ${filledKeys.join(', ')}`);
   }
   return existing;
+}
+
+interface OptionScope {
+  keys: string[];
+  defs: Record<string, OptionDefinition>;
+}
+
+/** 去重并过滤掉当前定义中不存在的选项键 */
+function dedupeOptionKeys(keys: string[], defs: Record<string, OptionDefinition>): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const key of keys) {
+    if (seen.has(key) || !defs[key]) continue;
+    seen.add(key);
+    result.push(key);
+  }
+  return result;
+}
+
+/** 全局作用域：global_option + setting[].option（去重、过滤未定义项） */
+function getGlobalOptionScope(pi: ProjectInterface | null | undefined): OptionScope {
+  const defs = pi?.option ?? {};
+  const keys = [
+    ...(pi?.global_option ?? []),
+    ...(pi?.setting ?? []).flatMap((section) => section.option ?? []),
+  ];
+  return { keys: dedupeOptionKeys(keys, defs), defs };
+}
+
+/**
+ * 任务作用域：MXU 特殊任务 / pretask / 普通任务。
+ * 普通任务额外包含当前 controller / resource 级 option；定义均来自 pi.option。
+ */
+function getTaskOptionScope(
+  pi: ProjectInterface | null | undefined,
+  taskName: string,
+  controllerName?: string,
+  resourceName?: string,
+): OptionScope {
+  const specialTask = getMxuSpecialTask(taskName);
+  if (specialTask) {
+    const defs = specialTask.optionDefs;
+    return { keys: dedupeOptionKeys(specialTask.taskDef.option ?? [], defs), defs };
+  }
+
+  const defs = pi?.option ?? {};
+  if (isPretaskName(taskName)) {
+    const pretask = getPretaskItem(pi, taskName);
+    return { keys: dedupeOptionKeys(pretask?.option ?? [], defs), defs };
+  }
+
+  const taskDef = pi?.task.find((task) => task.name === taskName);
+  if (!taskDef) return { keys: [], defs };
+  const controllerDef = controllerName
+    ? pi?.controller.find((controller) => controller.name === controllerName)
+    : undefined;
+  const resourceDef = resourceName
+    ? pi?.resource.find((resource) => resource.name === resourceName)
+    : undefined;
+  const keys = dedupeOptionKeys(
+    [...(taskDef.option ?? []), ...(controllerDef?.option ?? []), ...(resourceDef?.option ?? [])],
+    defs,
+  );
+  return { keys, defs };
+}
+
+/** 比较两份选项值是否有语义变化（忽略对象引用与键顺序） */
+function isDifferentOptionValues(
+  before: Record<string, OptionValue>,
+  after: Record<string, OptionValue>,
+): boolean {
+  if (Object.keys(before).length !== Object.keys(after).length) return true;
+  return Object.keys(after).some((key) => {
+    const prev = before[key];
+    const next = after[key];
+    if (prev === next) return false;
+    return JSON.stringify(prev) !== JSON.stringify(next);
+  });
 }
 
 function persistOptionValues(
@@ -688,6 +766,66 @@ export const useAppStore = create<AppState>()(
       return state.instances.find((i) => i.id === state.activeInstanceId) || null;
     },
 
+    /**
+     * 开始前兜底：按当前 ProjectInterface 物化全局与各任务作用域的选项值。
+     * 仅在确有变化时写回 store（由既有订阅防抖保存），返回写回后的最新实例。
+     */
+    prepareInstanceForRun: (instanceId) => {
+      const state = get();
+      const pi = state.projectInterface;
+      const instance = state.instances.find((item) => item.id === instanceId);
+      if (!instance) return null;
+
+      const globalScope = getGlobalOptionScope(pi);
+      let globalValues = state.globalOptionValues;
+      if (globalScope.keys.length > 0) {
+        const nextGlobalValues = { ...globalValues };
+        fillMissingOptionValuesWithLog(
+          globalScope.keys,
+          globalScope.defs,
+          nextGlobalValues,
+          '全局选项',
+        );
+        if (isDifferentOptionValues(globalValues, nextGlobalValues)) {
+          globalValues = nextGlobalValues;
+        }
+      }
+      const globalChanged = globalValues !== state.globalOptionValues;
+
+      const { controllerName, resourceName } = getCurrentControllerAndResource(state, instanceId);
+      let tasksChanged = false;
+      const selectedTasks = instance.selectedTasks.map((task) => {
+        const scope = getTaskOptionScope(pi, task.taskName, controllerName, resourceName);
+        if (scope.keys.length === 0) return task;
+        const nextOptionValues = { ...task.optionValues };
+        fillMissingOptionValuesWithLog(
+          scope.keys,
+          scope.defs,
+          nextOptionValues,
+          `任务 "${task.taskName}" 选项`,
+        );
+        if (!isDifferentOptionValues(task.optionValues, nextOptionValues)) return task;
+        tasksChanged = true;
+        return { ...task, optionValues: nextOptionValues };
+      });
+
+      if (globalChanged || tasksChanged) {
+        const preparedInstance = tasksChanged ? { ...instance, selectedTasks } : instance;
+        set((current) => ({
+          ...(globalChanged ? { globalOptionValues: globalValues } : {}),
+          ...(tasksChanged
+            ? {
+                instances: current.instances.map((item) =>
+                  item.id === instanceId ? preparedInstance : item,
+                ),
+              }
+            : {}),
+        }));
+      }
+
+      return get().instances.find((item) => item.id === instanceId) ?? null;
+    },
+
     // 任务操作
     addTaskToInstance: (instanceId, task, options) => {
       const pi = get().projectInterface;
@@ -742,7 +880,7 @@ export const useAppStore = create<AppState>()(
 
       const preset = pi.preset.find((p) => p.name === presetName);
       if (!preset) return;
-      const { controllerName } = getCurrentControllerAndResource(get(), instanceId);
+      const { controllerName, resourceName } = getCurrentControllerAndResource(get(), instanceId);
       if (!isPresetCompatible(preset, controllerName)) return;
 
       const newTasks: SelectedTask[] = [];
@@ -750,11 +888,11 @@ export const useAppStore = create<AppState>()(
       // 按默认值初始化选项，再用预设值覆盖
       const buildSelectedTask = (
         taskName: string,
-        optionKeys: string[] | undefined,
+        scope: OptionScope,
         presetTask: PresetTaskItem,
       ): SelectedTask => {
         const optionValues =
-          optionKeys && pi.option ? initializeAllOptionValues(optionKeys, pi.option) : {};
+          scope.keys.length > 0 ? initializeAllOptionValues(scope.keys, scope.defs) : {};
         if (presetTask.option && pi.option) {
           for (const [optionKey, presetValue] of Object.entries(presetTask.option)) {
             const converted = convertPresetOptionValue(optionKey, presetValue, pi.option);
@@ -765,8 +903,8 @@ export const useAppStore = create<AppState>()(
         }
         // 预设值可能落在非默认分支：按生效值补齐该分支下缺失的嵌套选项
         fillMissingOptionValuesWithLog(
-          optionKeys,
-          pi.option,
+          scope.keys,
+          scope.defs,
           optionValues,
           `预设 "${presetName}" 任务 "${taskName}" 选项`,
         );
@@ -804,7 +942,7 @@ export const useAppStore = create<AppState>()(
             newTasks.push(
               buildSelectedTask(
                 pretaskName(item),
-                item.option,
+                getTaskOptionScope(pi, pretaskName(item), controllerName, resourceName),
                 presetPretask ?? { name: item.name ?? item.exec, enabled: false },
               ),
             );
@@ -820,7 +958,13 @@ export const useAppStore = create<AppState>()(
           );
           continue;
         }
-        newTasks.push(buildSelectedTask(presetTask.name, taskDef.option, presetTask));
+        newTasks.push(
+          buildSelectedTask(
+            presetTask.name,
+            getTaskOptionScope(pi, presetTask.name, controllerName, resourceName),
+            presetTask,
+          ),
+        );
       }
 
       set((state) => ({
@@ -864,35 +1008,31 @@ export const useAppStore = create<AppState>()(
         string,
         OptionDefinition,
       ][]) {
-        if (optionDef.type === 'input') {
-          const values: Record<string, string> = {};
-          for (const input of optionDef.inputs || []) {
-            values[input.name] = initialValues?.[input.name] ?? input.default ?? '';
+        let value = createDefaultOptionValue(optionDef);
+
+        if (
+          initialValues &&
+          (optionDef.type === 'input' || optionDef.type === 'hotkey') &&
+          (value.type === 'input' || value.type === 'hotkey')
+        ) {
+          const fields = optionDef.type === 'input' ? optionDef.inputs : optionDef.hotkeys;
+          const values = { ...value.values };
+          for (const field of fields) {
+            const initial = initialValues[field.name];
+            if (initial !== undefined) values[field.name] = initial;
           }
-          optionValues[optionKey] = { type: 'input', values };
-        } else if (optionDef.type === 'switch') {
+          value =
+            optionDef.type === 'input' ? { type: 'input', values } : { type: 'hotkey', values };
+        }
+
+        if (optionDef.type === 'switch') {
           const overridden = taskOptions?.switchOverrides?.[optionKey];
           if (overridden !== undefined) {
-            optionValues[optionKey] = { type: 'switch', value: overridden };
-          } else {
-            const defaultCase = optionDef.default_case;
-            const isOn = defaultCase === 'Yes' || defaultCase === optionDef.cases[0]?.name;
-            optionValues[optionKey] = { type: 'switch', value: isOn };
+            value = { type: 'switch', value: overridden };
           }
-        } else if (optionDef.type === 'checkbox') {
-          const defaultCases = optionDef.default_case || [];
-          optionValues[optionKey] = { type: 'checkbox', caseNames: [...defaultCases] };
-        } else if (optionDef.type === 'select') {
-          const caseName =
-            (optionDef.default_case as string | undefined) || optionDef.cases?.[0]?.name || '';
-          optionValues[optionKey] = { type: 'select', caseName };
-        } else if (optionDef.type === 'hotkey') {
-          const values: Record<string, string> = {};
-          for (const input of optionDef.hotkeys || []) {
-            values[input.name] = initialValues?.[input.name] ?? input.default ?? '';
-          }
-          optionValues[optionKey] = { type: 'hotkey', values };
         }
+
+        optionValues[optionKey] = value;
       }
 
       const newTask: SelectedTask = {
@@ -1060,71 +1200,60 @@ export const useAppStore = create<AppState>()(
     },
 
     setTaskOptionValue: (instanceId, taskId, optionKey, value) => {
-      const pi = get().projectInterface;
+      set((state) => {
+        const pi = state.projectInterface;
+        const { controllerName, resourceName } = getCurrentControllerAndResource(state, instanceId);
 
-      set((state) => ({
-        instances: state.instances.map((i) => {
-          if (i.id !== instanceId) return i;
+        return {
+          instances: state.instances.map((i) => {
+            if (i.id !== instanceId) return i;
 
-          return {
-            ...i,
-            selectedTasks: i.selectedTasks.map((t) => {
-              if (t.id !== taskId) return t;
+            return {
+              ...i,
+              selectedTasks: i.selectedTasks.map((t) => {
+                if (t.id !== taskId) return t;
 
-              const newOptionValues = { ...t.optionValues, [optionKey]: value };
+                const newOptionValues = { ...t.optionValues, [optionKey]: value };
+                // 按完整作用域规范化/补齐：覆盖 checkbox 多选、嵌套子项与 input/hotkey 字段
+                const scope = getTaskOptionScope(pi, t.taskName, controllerName, resourceName);
+                const scopeKeys =
+                  scope.defs[optionKey] && !scope.keys.includes(optionKey)
+                    ? [...scope.keys, optionKey]
+                    : scope.keys;
+                fillMissingOptionValuesWithLog(
+                  scopeKeys,
+                  scope.defs,
+                  newOptionValues,
+                  `任务选项 "${optionKey}"`,
+                );
 
-              // 当选项值改变时，按有效值补齐新 case 下的嵌套选项
-              if (pi?.option) {
-                const optDef = pi.option[optionKey];
-                if (optDef) {
-                  const selectedCase = resolveOptionCase(optDef, value);
-                  if (selectedCase?.option && selectedCase.option.length > 0) {
-                    fillMissingOptionValuesWithLog(
-                      selectedCase.option,
-                      pi.option,
-                      newOptionValues,
-                      `任务选项 "${optionKey}"`,
-                    );
-                  }
-                }
-              }
-
-              const updated = { ...t, optionValues: newOptionValues };
-              if (
-                state.instanceTaskRunStatus[instanceId]?.[taskId] === 'pending' &&
-                !validateQueuedTask(state, instanceId, updated)
-              )
-                return t;
-              return updated;
-            }),
-          };
-        }),
-      }));
+                const updated = { ...t, optionValues: newOptionValues };
+                if (
+                  state.instanceTaskRunStatus[instanceId]?.[taskId] === 'pending' &&
+                  !validateQueuedTask(state, instanceId, updated)
+                )
+                  return t;
+                return updated;
+              }),
+            };
+          }),
+        };
+      });
     },
 
     globalOptionValues: {},
 
     setGlobalOptionValue: (optionKey, value) => {
-      const pi = get().projectInterface;
-
       set((state) => {
         const newValues = { ...state.globalOptionValues, [optionKey]: value };
 
-        // 当选项值改变时，按有效值补齐新 case 下的嵌套选项（与 setTaskOptionValue 逻辑一致）
-        if (pi?.option) {
-          const optDef = pi.option[optionKey];
-          if (optDef) {
-            const selectedCase = resolveOptionCase(optDef, value);
-            if (selectedCase?.option && selectedCase.option.length > 0) {
-              fillMissingOptionValuesWithLog(
-                selectedCase.option,
-                pi.option,
-                newValues,
-                `全局选项 "${optionKey}"`,
-              );
-            }
-          }
-        }
+        // 全局作用域含 global_option 与 setting[].option；按完整作用域规范化/补齐
+        const scope = getGlobalOptionScope(state.projectInterface);
+        const scopeKeys =
+          scope.defs[optionKey] && !scope.keys.includes(optionKey)
+            ? [...scope.keys, optionKey]
+            : scope.keys;
+        fillMissingOptionValuesWithLog(scopeKeys, scope.defs, newValues, `全局选项 "${optionKey}"`);
 
         return { globalOptionValues: newValues };
       });
@@ -1485,19 +1614,33 @@ export const useAppStore = create<AppState>()(
 
         // 恢复已保存的任务，过滤掉无效任务（taskName 在 interface 或 MXU
         // 特殊任务中不存在的），并清理已删除的 option
+        const controllerName =
+          inst.controllerName && pi?.controller.some((c) => c.name === inst.controllerName)
+            ? inst.controllerName
+            : pi?.controller[0]?.name;
+        const resourceName =
+          inst.resourceName && pi?.resource.some((r) => r.name === inst.resourceName)
+            ? inst.resourceName
+            : pi?.resource[0]?.name;
         const savedTasks: SelectedTask[] = inst.tasks
           .filter((t) => validTaskNames.has(t.taskName))
           .map((t) => {
-            // MXU 特殊任务使用独立的选项系统，直接保留其
-            // optionValues
+            // MXU 特殊任务使用独立的选项定义，按其 optionDefs 规范化并补齐缺失项
             if (isMxuSpecialTask(t.taskName)) {
+              const scope = getTaskOptionScope(pi, t.taskName);
+              const optionValues = fillMissingOptionValuesWithLog(
+                scope.keys,
+                scope.defs,
+                { ...(t.optionValues ?? {}) },
+                `特殊任务 "${t.taskName}" 选项还原`,
+              );
               return {
                 id: t.id,
                 taskName: t.taskName,
                 customName: t.customName,
                 enabled: t.enabled,
                 enabledByController: t.enabledByController,
-                optionValues: t.optionValues,
+                optionValues,
                 expanded: prevExpandedByTask.get(t.id) ?? t.expanded ?? false,
                 collapsedOptions: prevCollapsedByTask.get(t.id) ?? t.collapsedOptions,
               };
@@ -1505,16 +1648,16 @@ export const useAppStore = create<AppState>()(
 
             // pretask 伪任务的 option 引用顶层 pi.option
             if (isPretaskName(t.taskName)) {
-              const pretaskItem = getPretaskItem(pi, t.taskName);
               const cleanedValues = restoreOptionValuesFromConfig(
                 t.optionValues,
                 pi,
                 get().projectInterface?.name,
               );
+              const scope = getTaskOptionScope(pi, t.taskName);
               // 按有效值补齐缺失的 option：父选项的已存值决定下钻的 case
               const mergedValues = fillMissingOptionValuesWithLog(
-                pretaskItem?.option,
-                pi?.option,
+                scope.keys,
+                scope.defs,
                 { ...cleanedValues },
                 `pretask "${t.taskName}" 选项还原`,
               );
@@ -1530,16 +1673,16 @@ export const useAppStore = create<AppState>()(
               };
             }
 
-            const taskDef = pi?.task.find((td) => td.name === t.taskName);
             const cleanedValues = restoreOptionValuesFromConfig(
               t.optionValues,
               pi,
               get().projectInterface?.name,
             );
+            const scope = getTaskOptionScope(pi, t.taskName, controllerName, resourceName);
             // 按有效值补齐缺失的 option：父选项的已存值决定下钻的 case
             const mergedValues = fillMissingOptionValuesWithLog(
-              taskDef?.option,
-              pi?.option,
+              scope.keys,
+              scope.defs,
               { ...cleanedValues },
               `任务 "${t.taskName}" 选项还原`,
             );
@@ -1747,17 +1890,14 @@ export const useAppStore = create<AppState>()(
         presetInitialized: config.presetInitialized ?? false,
         // 全局任务设置值：以已保存的有效值为基底，按 default_case 递归补齐缺失项
         globalOptionValues: (() => {
-          const globalKeys = pi?.global_option;
           const projectName = pi?.name;
-          if (!globalKeys || globalKeys.length === 0 || !pi?.option) {
-            return restoreOptionValuesFromConfig(config.globalOptionValues || {}, pi, projectName);
-          }
-          return fillMissingOptionValuesWithLog(
-            globalKeys,
-            pi.option,
-            restoreOptionValuesFromConfig(config.globalOptionValues || {}, pi, projectName),
-            '全局选项初始化',
+          const restored = restoreOptionValuesFromConfig(
+            config.globalOptionValues || {},
+            pi,
+            projectName,
           );
+          const scope = getGlobalOptionScope(pi);
+          return fillMissingOptionValuesWithLog(scope.keys, scope.defs, restored, '全局选项初始化');
         })(),
       });
 

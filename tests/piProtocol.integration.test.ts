@@ -4,6 +4,7 @@ import { createServer, type ViteDevServer } from 'vite';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { fillMissingOptionValues } from '../src/utils/optionValues.ts';
 
 let server: ViteDevServer;
 let pipeline: typeof import('../src/utils/pipelineOverride.ts');
@@ -552,4 +553,280 @@ test('PI reports v2.13.0 and passes the declaration without local target data to
     assert.equal(env.PI_INTERFACE_VERSION, 'v2.13.0');
     assert.deepEqual(JSON.parse(env.PI_CONTROLLER), controller);
   }
+});
+
+test('checkbox 多选嵌套子项缺失时，补齐前后 override 一致且按定义顺序', () => {
+  const pi = project();
+  const optionValues: Record<string, import('../src/types/interface.ts').OptionValue> = {
+    Parent: { type: 'checkbox', caseNames: ['B', 'A'] },
+  };
+  const task = { id: 't', taskName: 'Run', enabled: true, expanded: true, optionValues };
+  const generate = () =>
+    JSON.parse(pipeline.generateTaskPipelineOverride(task, pi, 'Desktop', 'Base'));
+  const expected = [{ Node: { order: 'A' } }, { Node: { count: 1 } }, { Node: { order: 'B' } }];
+
+  // 配置缺失 ChildA/ChildB 时，override 仍按默认值生成
+  assert.deepEqual(generate(), expected);
+
+  fillMissingOptionValues(['Parent'], pi.option, optionValues, () => {});
+  assert.deepEqual(optionValues.ChildA, { type: 'input', values: { count: '1' } });
+  assert.deepEqual(optionValues.ChildB, { type: 'input', values: { text: 'hidden' } });
+  assert.deepEqual(generate(), expected);
+});
+
+test('setTaskOptionValue：勾选 checkbox case 时补齐子项默认值并写入 store', () => {
+  const pi = project();
+  const app = store.useAppStore;
+  app.setState({ projectInterface: pi });
+  const instanceId = app.getState().createInstance();
+  const task = app.getState().addTaskToInstance(instanceId, pi.task[0])!;
+
+  // 模拟旧配置：只有 Parent 勾选了 A，ChildA 缺失
+  app.setState((state) => ({
+    instances: state.instances.map((inst) =>
+      inst.id !== instanceId
+        ? inst
+        : {
+            ...inst,
+            selectedTasks: inst.selectedTasks.map((t) =>
+              t.id !== task.id
+                ? t
+                : {
+                    ...t,
+                    optionValues: { Parent: { type: 'checkbox', caseNames: ['A'] } },
+                  },
+            ),
+          },
+    ),
+  }));
+
+  app.getState().setTaskOptionValue(instanceId, task.id, 'Parent', {
+    type: 'checkbox',
+    caseNames: ['A', 'B'],
+  });
+
+  const stored = app
+    .getState()
+    .instances.find((inst) => inst.id === instanceId)!
+    .selectedTasks.find((t) => t.id === task.id)!;
+  assert.deepEqual(stored.optionValues.Parent, { type: 'checkbox', caseNames: ['A', 'B'] });
+  assert.deepEqual(stored.optionValues.ChildA, { type: 'input', values: { count: '1' } });
+  assert.deepEqual(stored.optionValues.ChildB, { type: 'input', values: { text: 'hidden' } });
+});
+
+const extendedProject = () => {
+  const base = project();
+  return {
+    ...base,
+    global_option: ['GlobalCheck'],
+    setting: [
+      {
+        name: 'General',
+        option: ['SettingInput', 'GlobalCheck', 'MissingSettingOption'],
+      },
+    ],
+    controller: [{ name: 'Desktop', type: 'Win32' as const, option: ['CtrlOpt'] }],
+    resource: [{ name: 'Base', path: ['./resource'], option: ['ResOpt'] }],
+    task: [{ name: 'Run', entry: 'Node', option: ['Parent', 'TaskInput'] }],
+    option: {
+      ...base.option,
+      Parent: {
+        type: 'checkbox' as const,
+        default_case: ['A', 'B'],
+        cases: [
+          { name: 'A', option: ['ChildA'], pipeline_override: { Node: { order: 'A' } } },
+          { name: 'B', option: ['ChildB'], pipeline_override: { Node: { order: 'B' } } },
+        ],
+      },
+      TaskInput: {
+        type: 'input' as const,
+        inputs: [
+          { name: 'host', default: 'localhost' },
+          { name: 'port', default: '8080' },
+        ],
+      },
+      GlobalCheck: {
+        type: 'checkbox' as const,
+        default_case: ['G1'],
+        cases: [{ name: 'G1', option: ['GlobalChild'] }, { name: 'G2' }],
+      },
+      GlobalChild: {
+        type: 'input' as const,
+        inputs: [
+          { name: 'x', default: '1' },
+          { name: 'y', default: '2' },
+        ],
+      },
+      SettingInput: {
+        type: 'input' as const,
+        inputs: [
+          { name: 'host', default: 'default-host' },
+          { name: 'port', default: '9000' },
+        ],
+      },
+      CtrlOpt: {
+        type: 'switch' as const,
+        cases: [{ name: 'Yes' }, { name: 'No' }] as const,
+        default_case: 'Yes',
+      },
+      ResOpt: {
+        type: 'select' as const,
+        cases: [{ name: 'R1' }, { name: 'R2' }],
+        default_case: 'R2',
+      },
+    },
+  };
+};
+
+test('prepareInstanceForRun：物化全局/setting、普通任务、controller/resource 与特殊任务配置，且幂等', () => {
+  const pi = extendedProject();
+  const app = store.useAppStore;
+  app.setState({ projectInterface: pi });
+  const instanceId = app.getState().createInstance();
+  const runTask = app.getState().addTaskToInstance(instanceId, pi.task[0])!;
+  const sleepTaskId = app.getState().addMxuSpecialTask(instanceId, '__MXU_SLEEP__');
+
+  // 模拟旧配置：字段/键缺失、全局选项只存在于 setting、显式 false、特殊任务无默认字段
+  app.setState((state) => ({
+    globalOptionValues: {
+      GlobalCheck: { type: 'checkbox', caseNames: ['G1'] },
+      SettingInput: { type: 'input', values: { host: 'kept-host' } },
+    },
+    instances: state.instances.map((inst) =>
+      inst.id !== instanceId
+        ? inst
+        : {
+            ...inst,
+            selectedTasks: inst.selectedTasks.map((t) => {
+              if (t.id === runTask.id) {
+                return {
+                  ...t,
+                  optionValues: {
+                    Parent: { type: 'checkbox', caseNames: ['A'] },
+                    TaskInput: { type: 'input', values: { host: 'kept' } },
+                    CtrlOpt: { type: 'switch', value: false },
+                  },
+                };
+              }
+              if (t.id === sleepTaskId) {
+                return {
+                  ...t,
+                  optionValues: {
+                    __MXU_SLEEP_OPTION__: { type: 'input', values: {} },
+                  },
+                };
+              }
+              return t;
+            }),
+          },
+    ),
+  }));
+
+  const prepared = app.getState().prepareInstanceForRun(instanceId);
+  assert.ok(prepared);
+  assert.equal(
+    prepared,
+    app.getState().instances.find((inst) => inst.id === instanceId),
+  );
+
+  // 全局作用域：global_option + setting[].option，checkbox 子项与 input 字段补齐
+  const globalValues = app.getState().globalOptionValues;
+  assert.deepEqual(globalValues.GlobalCheck, { type: 'checkbox', caseNames: ['G1'] });
+  assert.deepEqual(globalValues.GlobalChild, { type: 'input', values: { x: '1', y: '2' } });
+  assert.deepEqual(globalValues.SettingInput, {
+    type: 'input',
+    values: { host: 'kept-host', port: '9000' },
+  });
+
+  const run = prepared.selectedTasks.find((t) => t.id === runTask.id)!;
+  assert.deepEqual(run.optionValues, {
+    Parent: { type: 'checkbox', caseNames: ['A'] },
+    TaskInput: { type: 'input', values: { host: 'kept', port: '8080' } },
+    CtrlOpt: { type: 'switch', value: false },
+    ResOpt: { type: 'select', caseName: 'R2' },
+    ChildA: { type: 'input', values: { count: '1' } },
+  });
+  assert.equal('ChildB' in run.optionValues, false);
+
+  const sleepTask = prepared.selectedTasks.find((t) => t.id === sleepTaskId)!;
+  assert.deepEqual(sleepTask.optionValues, {
+    __MXU_SLEEP_OPTION__: { type: 'input', values: { sleep_time: '5' } },
+  });
+
+  // 幂等：无变化时不写回 store，保持原对象引用
+  const instancesRef = app.getState().instances;
+  const globalRef = app.getState().globalOptionValues;
+  const preparedAgain = app.getState().prepareInstanceForRun(instanceId);
+  assert.equal(preparedAgain, prepared);
+  assert.equal(app.getState().instances, instancesRef);
+  assert.equal(app.getState().globalOptionValues, globalRef);
+
+  // 找不到实例返回 null，且不影响状态
+  assert.equal(app.getState().prepareInstanceForRun('missing-instance'), null);
+  assert.equal(app.getState().instances, instancesRef);
+});
+
+test('importConfig：MXU 特殊任务按 defs 规范化，setting 选项纳入全局初始化', (t) => {
+  const pi = extendedProject();
+  const app = store.useAppStore;
+  app.setState({ projectInterface: pi });
+  app.getState().createInstance();
+  const snapshot = JSON.parse(JSON.stringify(store.captureConfigForDraft()!));
+  snapshot.instances[0].tasks = [
+    {
+      id: 't-run',
+      taskName: 'Run',
+      enabled: true,
+      optionValues: {
+        Parent: { type: 'checkbox', caseNames: ['A'] },
+        TaskInput: { type: 'input', values: { host: 'old' } },
+        CtrlOpt: { type: 'switch', value: false },
+      },
+      expanded: true,
+    },
+    {
+      id: 't-sleep',
+      taskName: '__MXU_SLEEP__',
+      enabled: true,
+      optionValues: {
+        __MXU_SLEEP_OPTION__: { type: 'input', values: { removed: 'x' } },
+      },
+      expanded: false,
+    },
+  ];
+  snapshot.globalOptionValues = {
+    GlobalCheck: { type: 'checkbox', caseNames: ['G1'] },
+    SettingInput: { type: 'input', values: { host: 'saved-host' } },
+  };
+
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: { documentElement: { classList: { toggle() {} }, style: { setProperty() {} } } },
+  });
+  t.after(() => Reflect.deleteProperty(globalThis, 'document'));
+
+  app.getState().importConfig(snapshot);
+
+  const restored = app.getState().instances[0];
+  const run = restored.selectedTasks.find((task) => task.id === 't-run')!;
+  assert.deepEqual(run.optionValues, {
+    Parent: { type: 'checkbox', caseNames: ['A'] },
+    TaskInput: { type: 'input', values: { host: 'old', port: '8080' } },
+    CtrlOpt: { type: 'switch', value: false },
+    ResOpt: { type: 'select', caseName: 'R2' },
+    ChildA: { type: 'input', values: { count: '1' } },
+  });
+
+  const sleepTask = restored.selectedTasks.find((task) => task.id === 't-sleep')!;
+  assert.deepEqual(sleepTask.optionValues, {
+    __MXU_SLEEP_OPTION__: { type: 'input', values: { sleep_time: '5' } },
+  });
+
+  const globalValues = app.getState().globalOptionValues;
+  assert.deepEqual(globalValues.GlobalCheck, { type: 'checkbox', caseNames: ['G1'] });
+  assert.deepEqual(globalValues.GlobalChild, { type: 'input', values: { x: '1', y: '2' } });
+  assert.deepEqual(globalValues.SettingInput, {
+    type: 'input',
+    values: { host: 'saved-host', port: '9000' },
+  });
 });

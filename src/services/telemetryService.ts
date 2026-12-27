@@ -15,8 +15,7 @@ import type {
   SelectedTask,
 } from '@/types/interface';
 import { loggers } from '@/utils/logger';
-import { findSwitchCase } from '@/utils/optionHelpers';
-import { resolveOptionValue } from '@/utils/optionValues';
+import { getSelectedCases, resolveOptionValue } from '@/utils/optionValues';
 import { isPasswordInput } from '@/utils/passwordOptionValues';
 import { isTauri } from '@/utils/paths';
 
@@ -108,17 +107,8 @@ const collectOptionSummary = (
 
   // select / switch / checkbox 的 case 可携带嵌套选项，一并收集
   if (!('cases' in optionDef)) return;
-  const selectedCaseNames =
-    optionValue.type === 'checkbox'
-      ? optionValue.caseNames
-      : optionValue.type === 'select'
-        ? [optionValue.caseName]
-        : optionValue.type === 'switch'
-          ? [findSwitchCase(optionDef.cases, optionValue.value)?.name ?? '']
-          : [];
-  for (const caseDef of optionDef.cases) {
-    if (!caseDef.option || !selectedCaseNames.includes(caseDef.name)) continue;
-    for (const nestedKey of caseDef.option) {
+  for (const caseDef of getSelectedCases(optionDef, optionValues[optionKey])) {
+    for (const nestedKey of caseDef.option ?? []) {
       collectOptionSummary(nestedKey, optionValues, optionDefs, summary);
     }
   }

@@ -773,11 +773,12 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
           type: 'switch',
         });
       } else if (optionDef.type === 'input') {
-        const inputValues = optionValue?.type === 'input' ? optionValue.values : {};
+        const resolvedValue = resolveOptionValue(optionDef, optionValue);
+        const inputValues = resolvedValue.type === 'input' ? resolvedValue.values : {};
         // 获取第一个有值的输入项
         const firstInput = optionDef.inputs[0];
         if (firstInput) {
-          const inputValue = inputValues[firstInput.name] || firstInput.default || '';
+          const inputValue = inputValues[firstInput.name] || '';
           if (inputValue) {
             previews.push({
               key: optionKey,
@@ -788,8 +789,8 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
           }
         }
       } else if (optionDef.type === 'checkbox') {
-        const caseNames =
-          optionValue?.type === 'checkbox' ? optionValue.caseNames : optionDef.default_case || [];
+        const resolvedValue = resolveOptionValue(optionDef, optionValue);
+        const caseNames = resolvedValue.type === 'checkbox' ? resolvedValue.caseNames : [];
         previews.push({
           key: optionKey,
           label: optionLabel,
@@ -797,14 +798,9 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
           type: 'checkbox',
         });
       } else if (optionDef.type === 'select' || optionDef.type === undefined) {
-        const caseName =
-          optionValue?.type === 'select'
-            ? optionValue.caseName
-            : optionDef.default_case || optionDef.cases?.[0]?.name || '';
-        const selectedCase =
-          optionDef.cases?.find((c: CaseItem) => c.name === caseName) ||
-          optionDef.cases?.find((c: CaseItem) => c.name === optionDef.default_case) ||
-          optionDef.cases?.[0];
+        const resolvedValue = resolveOptionValue(optionDef, optionValue);
+        const caseName = resolvedValue.type === 'select' ? resolvedValue.caseName : '';
+        const selectedCase = optionDef.cases?.find((c: CaseItem) => c.name === caseName);
         const caseLabel = selectedCase
           ? isMxuOption
             ? t(selectedCase.label || selectedCase.name)

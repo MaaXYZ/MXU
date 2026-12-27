@@ -7,27 +7,55 @@
  * 注意：本模块只依赖相对路径与纯类型，不依赖 @/ 别名或运行环境，便于 node:test + tsx 单测。
  */
 
-import type { CaseItem, OptionDefinition, OptionValue } from '../types/interface';
-import { findSwitchCase, getSwitchDefaultValue } from './optionHelpers';
+import type { CaseItem, OptionDefinition, OptionValue, SwitchOption } from '../types/interface';
 
 /** 选项取值告警回调（通常接入 loggers.config / loggers.task） */
 export type OptionValueSanitizeLogger = (message: string) => void;
+
+const YES_CASE_NAMES = ['Yes', 'yes', 'Y', 'y'] as const;
+const NO_CASE_NAMES = ['No', 'no', 'N', 'n'] as const;
+
+/** 根据 switch 的选中状态查找对应的 case（Yes/No 及大小写别名） */
+export function findSwitchCase(
+  cases: CaseItem[] | undefined,
+  isChecked: boolean,
+): CaseItem | undefined {
+  if (!cases) return undefined;
+  const targetNames: readonly string[] = isChecked ? YES_CASE_NAMES : NO_CASE_NAMES;
+  return cases.find((c) => targetNames.includes(c.name));
+}
+
+/** switch 未保存值时的默认开关态：default_case 缺失时取首个 case */
+export function getSwitchDefaultValue(
+  optionDef: Pick<SwitchOption, 'cases' | 'default_case'>,
+): boolean {
+  const defaultCase = optionDef.default_case || optionDef.cases[0]?.name || 'Yes';
+  return (YES_CASE_NAMES as readonly string[]).includes(defaultCase);
+}
+
+/** switch 的生效开关态：缺键时按 default_case 回退 */
+export function isSwitchChecked(
+  optionDef: Pick<SwitchOption, 'cases' | 'default_case'>,
+  value?: OptionValue | null,
+): boolean {
+  return value?.type === 'switch' ? value.value : getSwitchDefaultValue(optionDef);
+}
 
 /** 创建选项默认值 */
 export const createDefaultOptionValue = (optionDef: OptionDefinition): OptionValue => {
   if (optionDef.type === 'input') {
     const values: Record<string, string> = {};
-    optionDef.inputs.forEach((input) => {
-      values[input.name] = input.default || '';
-    });
+    for (const input of optionDef.inputs) {
+      values[input.name] = input.default ?? '';
+    }
     return { type: 'input', values };
   }
 
   if (optionDef.type === 'hotkey') {
     const values: Record<string, string> = {};
-    optionDef.hotkeys.forEach((input) => {
-      values[input.name] = input.default || '';
-    });
+    for (const hotkey of optionDef.hotkeys) {
+      values[hotkey.name] = hotkey.default ?? '';
+    }
     return { type: 'hotkey', values };
   }
 
@@ -36,13 +64,86 @@ export const createDefaultOptionValue = (optionDef: OptionDefinition): OptionVal
   }
 
   if (optionDef.type === 'checkbox') {
-    const defaultCases = optionDef.default_case || [];
-    return { type: 'checkbox', caseNames: [...defaultCases] };
+    const validNames = new Set(optionDef.cases.map((caseDef) => caseDef.name));
+    const defaultCases = (optionDef.default_case ?? []).filter((name) => validNames.has(name));
+    return { type: 'checkbox', caseNames: defaultCases };
   }
 
   // select type (default)
-  const defaultCase = optionDef.default_case || optionDef.cases[0]?.name || '';
+  const cases = optionDef.cases ?? [];
+  const defaultCase =
+    optionDef.default_case && cases.some((caseDef) => caseDef.name === optionDef.default_case)
+      ? optionDef.default_case
+      : (cases[0]?.name ?? '');
   return { type: 'select', caseName: defaultCase };
+};
+
+/**
+ * 按当前选项定义规范化一个已存在的取值：过滤失效的 case/字段，补齐 input/hotkey
+ * 缺失字段的默认值。类型不符或 select 的 case 失效时返回 null（由调用方回退默认值）。
+ */
+const normalizeOptionValue = (
+  optionDef: OptionDefinition,
+  value: OptionValue | null | undefined,
+): OptionValue | null => {
+  if (!value) return null;
+
+  const expectedType = optionDef.type || 'select';
+  if (value.type !== expectedType) return null;
+
+  if (!optionDef.type || optionDef.type === 'select') {
+    if (value.type !== 'select') return null;
+    const caseExists = optionDef.cases.some((caseDef) => caseDef.name === value.caseName);
+    return caseExists ? { type: 'select', caseName: value.caseName } : null;
+  }
+
+  if (optionDef.type === 'checkbox') {
+    if (value.type !== 'checkbox') return null;
+    const validNames = new Set(optionDef.cases.map((caseDef) => caseDef.name));
+    const caseNames = value.caseNames.filter((caseName) => validNames.has(caseName));
+    // 原来非空但全部失效：交由调用方回退默认值；原本显式清空（[]）仍是有效值
+    if (value.caseNames.length > 0 && caseNames.length === 0) return null;
+    return { type: 'checkbox', caseNames };
+  }
+
+  if (optionDef.type === 'switch') {
+    if (value.type !== 'switch') return null;
+    return { type: 'switch', value: value.value };
+  }
+
+  if (optionDef.type === 'input') {
+    if (value.type !== 'input') return null;
+    const validNames = new Set(optionDef.inputs.map((input) => input.name));
+    const values: Record<string, string> = {};
+    for (const input of optionDef.inputs) {
+      const saved = value.values?.[input.name];
+      values[input.name] = typeof saved === 'string' ? saved : (input.default ?? '');
+    }
+    const encryptedValues: Record<string, string> = {};
+    for (const [name, encrypted] of Object.entries(value.encryptedValues ?? {})) {
+      if (validNames.has(name) && typeof encrypted === 'string') {
+        encryptedValues[name] = encrypted;
+      }
+    }
+    return {
+      type: 'input',
+      values,
+      ...(Object.keys(encryptedValues).length > 0 ? { encryptedValues } : {}),
+    };
+  }
+
+  // hotkey
+  if (optionDef.type === 'hotkey') {
+    if (value.type !== 'hotkey') return null;
+    const values: Record<string, string> = {};
+    for (const hotkey of optionDef.hotkeys) {
+      const saved = value.values?.[hotkey.name];
+      values[hotkey.name] = typeof saved === 'string' ? saved : (hotkey.default ?? '');
+    }
+    return { type: 'hotkey', values };
+  }
+
+  return null;
 };
 
 /**
@@ -69,49 +170,31 @@ export const sanitizeOptionValue = (
     return null;
   }
 
-  if ((!optionDef.type || optionDef.type === 'select') && value.type === 'select') {
-    const caseExists = optionDef.cases.some((caseDef) => caseDef.name === value.caseName);
-    if (!caseExists) {
-      warn?.(`选项 "${optionKey}" 的 case "${value.caseName}" 已不存在，已重置为默认值`);
-      return null;
+  if (!optionDef.type || optionDef.type === 'select') {
+    if (value.type === 'select') {
+      const caseExists = optionDef.cases.some((caseDef) => caseDef.name === value.caseName);
+      if (!caseExists) {
+        warn?.(`选项 "${optionKey}" 的 case "${value.caseName}" 已不存在，已重置为默认值`);
+        return null;
+      }
     }
-    return value;
+    return normalizeOptionValue(optionDef, value);
   }
 
   if (optionDef.type === 'checkbox' && value.type === 'checkbox') {
     const validNames = new Set(optionDef.cases.map((caseDef) => caseDef.name));
-    const caseNames = value.caseNames.filter((caseName) => validNames.has(caseName));
-    if (caseNames.length !== value.caseNames.length) {
-      const removedNames = value.caseNames.filter((caseName) => !validNames.has(caseName));
+    const removedNames = value.caseNames.filter((caseName) => !validNames.has(caseName));
+    if (removedNames.length > 0) {
       warn?.(`选项 "${optionKey}" 包含已不存在的 case "${removedNames.join(', ')}"，已过滤`);
     }
-    if (value.caseNames.length > 0 && caseNames.length === 0) {
+    if (value.caseNames.length > 0 && removedNames.length === value.caseNames.length) {
       warn?.(`选项 "${optionKey}" 保存的 case 已全部失效，已重置为默认值`);
       return null;
     }
-    return { type: 'checkbox', caseNames };
+    return normalizeOptionValue(optionDef, value);
   }
 
-  if (optionDef.type === 'input' && value.type === 'input') {
-    const validNames = new Set(optionDef.inputs.map((input) => input.name));
-    const values: Record<string, string> = {};
-    for (const [name, val] of Object.entries(value.values)) {
-      if (validNames.has(name)) values[name] = val;
-    }
-    const encryptedValues: Record<string, string> = {};
-    if (value.encryptedValues) {
-      for (const [name, val] of Object.entries(value.encryptedValues)) {
-        if (validNames.has(name)) encryptedValues[name] = val;
-      }
-    }
-    return {
-      type: 'input',
-      values,
-      ...(Object.keys(encryptedValues).length > 0 ? { encryptedValues } : {}),
-    };
-  }
-
-  return value;
+  return normalizeOptionValue(optionDef, value);
 };
 
 export const sanitizeOptionValues = (
@@ -130,46 +213,67 @@ export const sanitizeOptionValues = (
 };
 
 /**
- * 解析选项的最终生效值。
- * 无值（配置里缺这个键）或保存值类型与当前定义不符时，回退到 default_case，
- * 与 select / checkbox 的既有行为保持一致；否则原样返回保存值。
+ * 解析选项的最终生效值：无值 / 类型不符 / select 的 case 失效时回退默认值；
+ * 有效保存值会被规范化（input/hotkey 补齐缺失字段、checkbox 过滤失效 case）。
  */
 export const resolveOptionValue = (
   optionDef: OptionDefinition,
   savedValue?: OptionValue | null,
 ): OptionValue => {
-  if (!savedValue) return createDefaultOptionValue(optionDef);
-
-  const expectedType = optionDef.type || 'select';
-  if (savedValue.type !== expectedType) return createDefaultOptionValue(optionDef);
-
-  return savedValue;
+  return normalizeOptionValue(optionDef, savedValue) ?? createDefaultOptionValue(optionDef);
 };
 
 /**
- * 解析选项生效值当前对应的 case（用于渲染/触发嵌套选项、选择 pipeline_override）。
- * UI 与 override 生成共用此函数，保证两者对“当前选中哪个 case”的判断完全一致。
+ * 返回当前生效值对应的全部选中 case：
+ * - checkbox：按 cases 定义顺序返回全部匹配 case
+ * - switch：按 Yes/No 别名匹配的单个 case
+ * - select：按 caseName 匹配的单个 case
+ * - input / hotkey：返回空数组
  */
+export const getSelectedCases = (
+  optionDef: OptionDefinition,
+  savedValue?: OptionValue | null,
+): CaseItem[] => {
+  if (!('cases' in optionDef) || !optionDef.cases) return [];
+
+  const optionValue = resolveOptionValue(optionDef, savedValue);
+  if (optionValue.type === 'checkbox') {
+    const selectedNames = new Set(optionValue.caseNames);
+    return optionDef.cases.filter((caseDef) => selectedNames.has(caseDef.name));
+  }
+  if (optionValue.type === 'switch') {
+    const matched = findSwitchCase(optionDef.cases, optionValue.value);
+    return matched ? [matched] : [];
+  }
+  if (optionValue.type === 'select') {
+    const matched = optionDef.cases.find((caseDef) => caseDef.name === optionValue.caseName);
+    return matched ? [matched] : [];
+  }
+  return [];
+};
+
+/** 返回当前选中且带子选项的 case 列表，供渲染嵌套 option 使用 */
+export const getSelectedCasesWithOptions = (
+  optionDef: OptionDefinition,
+  savedValue?: OptionValue | null,
+): CaseItem[] => {
+  return getSelectedCases(optionDef, savedValue).filter(
+    (caseDef) => (caseDef.option?.length ?? 0) > 0,
+  );
+};
+
+/** 解析选项生效值当前对应的首个 case（兼容既有调用与测试） */
 export const resolveOptionCase = (
   optionDef: OptionDefinition,
   savedValue?: OptionValue | null,
 ): CaseItem | undefined => {
-  if (!('cases' in optionDef)) return undefined;
-
-  const optionValue = resolveOptionValue(optionDef, savedValue);
-  if (optionValue.type === 'switch') {
-    return findSwitchCase(optionDef.cases, optionValue.value);
-  }
-  if (optionValue.type === 'select') {
-    return optionDef.cases.find((caseDef) => caseDef.name === optionValue.caseName);
-  }
-  return undefined;
+  return getSelectedCases(optionDef, savedValue)[0];
 };
 
 /**
  * 按默认值补齐缺失或失效的选项（已有有效值不覆盖）。
  *
- * 递归下钻时使用“有效值”（已存 → sanitize → 默认）选择 case：
+ * 递归下钻时使用“有效值”（已存 → sanitize → 默认）选择 case，
  * 因此父选项缺键时会进入 default_case，而不是按 false 或首个 case 下钻。
  * 用 visited 集合防止选项定义循环引用导致死循环。
  *
@@ -199,15 +303,14 @@ export const fillMissingOptionValues = (
         ? sanitizeOptionValue(optionKey, savedValue, allOptions, warn)
         : null;
 
-      // 只补缺失/失效的键，已有有效值保持不变
-      if (!sanitizedValue) {
-        existing[optionKey] = createDefaultOptionValue(optionDef);
-      }
-
       const effectiveValue = sanitizedValue ?? createDefaultOptionValue(optionDef);
-      const selectedCase = resolveOptionCase(optionDef, effectiveValue);
-      if (selectedCase?.option && selectedCase.option.length > 0) {
-        visit(selectedCase.option);
+      // 写回规范化后的值：补齐 input/hotkey 新增字段、过滤 checkbox 失效项
+      existing[optionKey] = effectiveValue;
+
+      for (const selectedCase of getSelectedCases(optionDef, effectiveValue)) {
+        if (selectedCase.option && selectedCase.option.length > 0) {
+          visit(selectedCase.option);
+        }
       }
     }
   };

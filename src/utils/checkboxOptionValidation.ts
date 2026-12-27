@@ -8,8 +8,7 @@ import type {
 import { getPretaskItem, isPretaskName } from '@/types/pretasks';
 import { getMxuSpecialTask, isMxuSpecialTask } from '@/types/specialTasks';
 import type { TFunction } from 'i18next';
-import { findSwitchCase } from './optionHelpers';
-import { resolveOptionValue } from './optionValues';
+import { getSelectedCases, resolveOptionValue } from './optionValues';
 
 export interface CheckboxCountViolation {
   optionKey: string;
@@ -159,19 +158,11 @@ function validateOptionKeys(
           ...context,
         });
       }
-
-      return;
     }
 
-    if (optionDef.type === 'switch' && optionValue.type === 'switch') {
-      findSwitchCase(optionDef.cases, optionValue.value)?.option?.forEach(visit);
-      return;
-    }
-
-    if ((!optionDef.type || optionDef.type === 'select') && optionValue.type === 'select') {
-      optionDef.cases
-        .find((caseDef) => caseDef.name === optionValue.caseName)
-        ?.option?.forEach(visit);
+    // checkbox 校验完 min/max 后仍需继续校验其选中 case 下的嵌套 option
+    for (const selectedCase of getSelectedCases(optionDef, optionValues[optionKey])) {
+      selectedCase.option?.forEach(visit);
     }
   };
 

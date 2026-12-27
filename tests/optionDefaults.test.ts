@@ -13,9 +13,12 @@ import type { OptionDefinition, OptionValue } from '../src/types/interface.ts';
 import { initializeAllOptionValues } from '../src/stores/helpers.ts';
 import { getSelectedCasesWithOptions } from '../src/utils/optionHelpers.ts';
 import {
+  createDefaultOptionValue,
   fillMissingOptionValues,
+  getSelectedCases,
   resolveOptionCase,
   resolveOptionValue,
+  sanitizeOptionValue,
 } from '../src/utils/optionValues.ts';
 
 const switchDef = (defaultCase?: string): OptionDefinition => ({
@@ -311,4 +314,203 @@ test('回归 #8116：旧配置缺新增的地区「使用刻写券」子开关�
     resolveOptionCase(ticketDef, saved.AutoEssenceUseEngraveTicket_WLYinglungPass)?.name,
     'No',
   );
+});
+
+test('createDefaultOptionValue：select 的 default_case 失效时回退首项，checkbox 过滤失效默认项', () => {
+  assert.deepEqual(
+    createDefaultOptionValue({
+      type: 'select',
+      cases: [{ name: 'A' }, { name: 'B' }],
+      default_case: 'Missing',
+    }),
+    { type: 'select', caseName: 'A' },
+  );
+  assert.deepEqual(
+    createDefaultOptionValue({
+      type: 'checkbox',
+      cases: [{ name: 'A' }, { name: 'B' }],
+      default_case: ['B', 'Missing', 'A'],
+    }),
+    { type: 'checkbox', caseNames: ['B', 'A'] },
+  );
+});
+
+const checkboxTree: Record<string, OptionDefinition> = {
+  Multi: {
+    type: 'checkbox',
+    default_case: ['B', 'A', 'Missing'],
+    cases: [
+      { name: 'A', option: ['A1', 'A2'] },
+      { name: 'B', option: ['B1'] },
+      { name: 'C', option: ['C1'] },
+    ],
+  },
+  A1: { type: 'switch', cases: [{ name: 'Yes' }, { name: 'No' }], default_case: 'No' },
+  A2: { type: 'input', inputs: [{ name: 'a', default: 'A2-default' }] },
+  B1: { type: 'switch', cases: [{ name: 'Yes' }, { name: 'No' }], default_case: 'Yes' },
+  C1: { type: 'select', cases: [{ name: 'X' }, { name: 'Y' }], default_case: 'X' },
+};
+
+test('fillMissingOptionValues：checkbox 默认多选 case 的子项全部递归补齐，显式 false 不被覆盖', () => {
+  const existing: Record<string, OptionValue> = {
+    B1: { type: 'switch', value: false },
+  };
+
+  fillMissingOptionValues(['Multi'], checkboxTree, existing, () => {});
+
+  assert.deepEqual(existing.Multi, { type: 'checkbox', caseNames: ['B', 'A'] });
+  assert.deepEqual(existing.A1, { type: 'switch', value: false });
+  assert.deepEqual(existing.A2, { type: 'input', values: { a: 'A2-default' } });
+  assert.deepEqual(existing.B1, { type: 'switch', value: false });
+  // 未选中的 C 分支不会补入新键
+  assert.equal('C1' in existing, false);
+});
+
+test('fillMissingOptionValues：checkbox 多选新增 case 的子项全部补齐，非激活分支旧值保留', () => {
+  const existing: Record<string, OptionValue> = {
+    Multi: { type: 'checkbox', caseNames: ['C'] },
+    A1: { type: 'switch', value: true },
+    C1: { type: 'select', caseName: 'Y' },
+  };
+
+  fillMissingOptionValues(['Multi'], checkboxTree, existing, () => {});
+
+  // 原有勾选未被默认值覆盖；未勾选 case 下的子项不会新增
+  assert.deepEqual(existing.Multi, { type: 'checkbox', caseNames: ['C'] });
+  assert.equal('A2' in existing, false);
+  assert.equal('B1' in existing, false);
+
+  // 用户继续勾选 A、B 后，新激活的多个子项全部补齐；已有有效值与非激活分支旧值保留
+  existing.Multi = { type: 'checkbox', caseNames: ['C', 'A', 'B'] };
+  fillMissingOptionValues(['Multi'], checkboxTree, existing, () => {});
+  assert.deepEqual(existing.A1, { type: 'switch', value: true });
+  assert.deepEqual(existing.A2, { type: 'input', values: { a: 'A2-default' } });
+  assert.deepEqual(existing.B1, { type: 'switch', value: true });
+  assert.deepEqual(existing.C1, { type: 'select', caseName: 'Y' });
+});
+
+test('sanitizeOptionValue / fillMissingOptionValues：input 过滤失效字段并补齐默认，保留加密值', () => {
+  const defs: Record<string, OptionDefinition> = {
+    Form: {
+      type: 'input',
+      inputs: [
+        { name: 'host', default: 'localhost' },
+        { name: 'port', default: '8080' },
+        { name: 'token', password: true },
+      ],
+    },
+  };
+  const saved: OptionValue = {
+    type: 'input',
+    values: { host: 'example', removed: 'x' },
+    encryptedValues: { token: 'ENC', removedEnc: 'y' },
+  };
+
+  assert.deepEqual(sanitizeOptionValue('Form', saved, defs), {
+    type: 'input',
+    values: { host: 'example', port: '8080', token: '' },
+    encryptedValues: { token: 'ENC' },
+  });
+
+  const existing: Record<string, OptionValue> = { Form: saved };
+  fillMissingOptionValues(['Form'], defs, existing);
+  assert.deepEqual(existing.Form, {
+    type: 'input',
+    values: { host: 'example', port: '8080', token: '' },
+    encryptedValues: { token: 'ENC' },
+  });
+});
+
+test('sanitizeOptionValue / fillMissingOptionValues：hotkey 过滤失效字段并补齐默认', () => {
+  const defs: Record<string, OptionDefinition> = {
+    Keys: {
+      type: 'hotkey',
+      hotkeys: [
+        { name: 'combo', default: 'Ctrl+A' },
+        { name: 'secondary', default: 'Ctrl+B' },
+      ],
+    },
+  };
+  const saved: OptionValue = {
+    type: 'hotkey',
+    values: { combo: 'Ctrl+C', removed: 'X' },
+  };
+
+  assert.deepEqual(sanitizeOptionValue('Keys', saved, defs), {
+    type: 'hotkey',
+    values: { combo: 'Ctrl+C', secondary: 'Ctrl+B' },
+  });
+
+  const existing: Record<string, OptionValue> = { Keys: saved };
+  fillMissingOptionValues(['Keys'], defs, existing);
+  assert.deepEqual(existing.Keys, {
+    type: 'hotkey',
+    values: { combo: 'Ctrl+C', secondary: 'Ctrl+B' },
+  });
+});
+
+test('resolveOptionValue / sanitizeOptionValue：失效 select case 回退合法默认值，默认值失效回退首项', () => {
+  const defs: Record<string, OptionDefinition> = {
+    Sel: { type: 'select', cases: [{ name: 'A' }, { name: 'B' }], default_case: 'B' },
+    BrokenDefault: {
+      type: 'select',
+      cases: [{ name: 'A' }, { name: 'B' }],
+      default_case: 'Missing',
+    },
+  };
+  const warnings: string[] = [];
+
+  assert.equal(
+    sanitizeOptionValue('Sel', { type: 'select', caseName: 'Gone' }, defs, (m) => warnings.push(m)),
+    null,
+  );
+  assert.equal(warnings.length, 1);
+  assert.deepEqual(resolveOptionValue(defs.Sel, { type: 'select', caseName: 'Gone' }), {
+    type: 'select',
+    caseName: 'B',
+  });
+  assert.deepEqual(resolveOptionValue(defs.BrokenDefault), { type: 'select', caseName: 'A' });
+  assert.deepEqual(resolveOptionValue(defs.BrokenDefault, { type: 'select', caseName: 'Gone' }), {
+    type: 'select',
+    caseName: 'A',
+  });
+  // 有效保存值不因 default_case 存在与否被改写
+  assert.deepEqual(resolveOptionValue(defs.BrokenDefault, { type: 'select', caseName: 'B' }), {
+    type: 'select',
+    caseName: 'B',
+  });
+});
+
+test('getSelectedCases：checkbox 多选按定义顺序，switch/select 单 case，input/hotkey 为空', () => {
+  const checkboxDef: OptionDefinition = {
+    type: 'checkbox',
+    cases: [{ name: 'A' }, { name: 'B' }, { name: 'C' }],
+  };
+  assert.deepEqual(
+    getSelectedCases(checkboxDef, { type: 'checkbox', caseNames: ['C', 'A'] }).map((c) => c.name),
+    ['A', 'C'],
+  );
+  // 缺失值走默认空数组
+  assert.deepEqual(getSelectedCases(checkboxDef), []);
+
+  const switchDefs: OptionDefinition = {
+    type: 'switch',
+    cases: [{ name: 'Yes' }, { name: 'No' }],
+    default_case: 'No',
+  };
+  assert.deepEqual(
+    getSelectedCases(switchDefs, { type: 'switch', value: true }).map((c) => c.name),
+    ['Yes'],
+  );
+  assert.deepEqual(
+    getSelectedCases(switchDefs).map((c) => c.name),
+    ['No'],
+  );
+
+  assert.deepEqual(
+    getSelectedCases(selectDef, { type: 'select', caseName: 'Gone' }).map((c) => c.name),
+    ['B'],
+  );
+  assert.deepEqual(getSelectedCases({ type: 'input', inputs: [{ name: 'x' }] }).length, 0);
+  assert.deepEqual(getSelectedCases({ type: 'hotkey', hotkeys: [{ name: 'combo' }] }).length, 0);
 });
