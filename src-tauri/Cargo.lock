@@ -3219,6 +3219,7 @@ dependencies = [
  "dunce",
  "flate2",
  "futures-util",
+ "gtk",
  "image",
  "libc",
  "log",
