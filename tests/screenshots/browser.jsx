@@ -5,6 +5,7 @@ import { DashboardView } from '@/components/DashboardView';
 import { TabBar } from '@/components/TabBar';
 import { CustomAccentModal } from '@/components/settings/CustomAccentModal';
 import { ExportLogsModal } from '@/components/settings/ExportLogsModal';
+import { SelectDropdown } from '@/components/ui/SelectDropdown';
 import { ConnectionPanel } from '@/components/ConnectionPanel';
 import { ScreenshotPanel } from '@/components/ScreenshotPanel';
 import { ActionItem } from '@/components/ActionItem';
@@ -955,6 +956,125 @@ async function probePageNavigation() {
   );
 }
 
+async function probeSelectDropdown() {
+  const options = [
+    { value: 'two', label: 'Second' },
+    { value: '', label: 'None' },
+    { value: 'one', label: 'First' },
+  ];
+  const changes = [];
+  const show = (props = {}) =>
+    render(
+      <div style={{ overflow: 'hidden', position: 'fixed', bottom: 0 }}>
+        <SelectDropdown
+          id="fixture-select"
+          value=""
+          options={options}
+          onChange={(value) => changes.push(value)}
+          {...props}
+        />
+      </div>,
+    );
+  const list = () => document.querySelector('[role="listbox"]');
+  const press = (key) =>
+    flushSync(() =>
+      document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })),
+    );
+
+  show();
+  const trigger = document.getElementById('fixture-select');
+  trigger.focus();
+  click(trigger);
+  check(
+    'dropdown escapes its clipping container and selects the empty-string option',
+    list() &&
+      !document.getElementById('root').contains(list()) &&
+      list().querySelector('[aria-selected="true"]')?.textContent === 'None',
+  );
+  // The fixture omits app CSS, so inspect the computed placement supplied to the portal.
+  const popup = list()?.closest('.mxu-overlay-surface');
+  check(
+    'dropdown flips above a trigger at the bottom of the viewport',
+    popup &&
+      parseFloat(popup.style.bottom) >= window.innerHeight - trigger.getBoundingClientRect().top,
+  );
+  flushSync(() => trigger.parentElement.dispatchEvent(new Event('scroll')));
+  check('a delayed scroll without anchor movement leaves the dropdown open', list());
+  press('ArrowDown');
+  show({ options: [...options].reverse() });
+  press('Enter');
+  check(
+    'keyboard selection follows the highlighted value across a reorder',
+    changes.length === 1 && changes[0] === 'one' && !list() && document.activeElement === trigger,
+  );
+  click(trigger);
+  click(list().querySelectorAll('[role="option"]')[2]);
+  check('clicking an option selects it and closes the menu', changes[1] === 'two' && !list());
+  show({ disabled: true });
+  click(trigger);
+  check('disabled dropdown cannot open', trigger.disabled && !list());
+
+  show({ searchable: true });
+  click(trigger);
+  await waitFor(() => document.activeElement instanceof HTMLInputElement);
+  const input = document.querySelector('input');
+  check('searchable dropdown focuses the search input', input && document.activeElement === input);
+  if (!input) return;
+  const search = (query) => {
+    // Use the native setter so React sees an actual input change.
+    const field = document.querySelector('input');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, query);
+    flushSync(() => field.dispatchEvent(new Event('input', { bubbles: true })));
+  };
+  search('TWO');
+  show({ searchable: true, options: options.map((option) => ({ ...option })) });
+  check(
+    'search by value survives a parent render with fresh options',
+    document.activeElement === input && input.value === 'TWO' && list()?.textContent === 'Second',
+  );
+  search('no matches');
+  press('Enter');
+  check(
+    'Enter with no search results keeps the menu open and does not commit',
+    list() && !list().querySelector('[role="option"]') && changes.length === 2,
+  );
+  press('Escape');
+  check(
+    'Escape cancels search and restores focus without committing',
+    !list() && document.activeElement === trigger && changes.length === 2,
+  );
+  click(trigger);
+  search('one');
+  show({ searchable: false });
+  await waitFor(() => !list());
+  click(trigger);
+  check(
+    'switching to plain selection clears any previous search filter',
+    !document.querySelector('input') && list()?.querySelectorAll('[role="option"]').length === 3,
+  );
+  press('Escape');
+  show({ value: 'removed' });
+  click(trigger);
+  check(
+    'a stale value shows the placeholder without selecting or committing the first option',
+    trigger.textContent === i18n.t('option.select') &&
+      list() &&
+      !list().querySelector('[aria-selected="true"]') &&
+      changes.length === 2,
+  );
+  press('Enter');
+  check('a stale value can be replaced using the keyboard', changes[2] === 'two' && !list());
+
+  show({ searchable: true });
+  click(trigger);
+  show({ searchable: false });
+  await waitFor(() => !list());
+  check(
+    'leaving an empty search closes the menu and restores focus',
+    !list() && document.activeElement === trigger,
+  );
+}
+
 function probeSettingsModals() {
   const dialog = () => document.querySelector('body > div > [role="dialog"][aria-modal="true"]');
   let closed = 0;
@@ -981,6 +1101,7 @@ probe()
   .then(probeProjectConnections)
   .then(probeDashboardQueue)
   .then(probePageNavigation)
+  .then(probeSelectDropdown)
   .then(probeSettingsModals)
   .catch((error) => results.push({ name: String(error.stack || error), passed: false }))
   .finally(() => {
