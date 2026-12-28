@@ -10,6 +10,8 @@ pub mod single_instance;
 mod sleep_inhibitor;
 mod tray;
 mod web_server;
+#[cfg(windows)]
+mod webview_restart;
 pub mod ws_broadcast;
 
 use commands::{AppConfigState, MaaState};
@@ -24,11 +26,25 @@ static BUILD_DONE_AT: OnceLock<Instant> = OnceLock::new();
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "macos")]
+    let (mut owner, socket) = commands::macos_instance::acquire_or_exit()
+        .unwrap_or_else(|e| {
+            early_log::warn(
+                "mxu_lib::macos_instance",
+                &format!("Single-instance check failed: {e}"),
+            );
+            std::process::exit(1);
+        })
+        .unzip();
+
     // 日志目录：exe 目录/debug/logs（与前端日志同目录）
     let logs_dir = commands::utils::get_logs_dir();
 
     // 确保日志目录存在
     let _ = std::fs::create_dir_all(&logs_dir);
+
+    #[cfg(windows)]
+    webview_restart::wait_for_previous();
 
     early_log::info("mxu_lib", "[startup] 开始构建 Tauri 应用");
     let build_start = Instant::now();
@@ -70,7 +86,8 @@ pub fn run() {
                 })
                 .build(),
         )
-        .setup(|app| {
+        .setup(move |app| {
+            log::info!("[startup] 进入 Tauri setup (pid={})", std::process::id());
             // Tauri 可能在 WebView 创建失败后仍注册逻辑窗口并执行 setup。
             // 此时 HWND 不可用，必须先退出，避免留下托盘和后台服务。
             #[cfg(windows)]
@@ -95,9 +112,18 @@ pub fn run() {
                 tauri::webview_version().unwrap_or_else(|e| format!("获取失败: {e}"))
             );
 
+            #[cfg(windows)]
+            if let Some(window) = app.get_webview_window("main") {
+                webview_restart::remember(&window);
+            }
+
             // 创建接收重复启动唤起消息的窗口
             #[cfg(windows)]
             single_instance::create_message_window(app.handle());
+            #[cfg(target_os = "macos")]
+            if let Some(socket) = socket {
+                commands::macos_instance::listen(app.handle().clone(), socket);
+            }
 
             // 创建 MaaState 并注册为 Tauri 管理状态
             let maa_state = Arc::new(MaaState::default());
@@ -359,6 +385,10 @@ pub fn run() {
             commands::run_history::clear_run_history,
             // 更新安装命令
             commands::update::extract_zip,
+            #[cfg(target_os = "macos")]
+            commands::dmg::install_dmg,
+            #[cfg(target_os = "macos")]
+            commands::dmg::dmg_recovery,
             commands::update::validate_update_target,
             commands::update::check_changes_json,
             commands::update::apply_incremental_update,
@@ -373,8 +403,11 @@ pub fn run() {
             commands::download::download_file,
             commands::download::cancel_download,
             // 系统相关命令
+            commands::system::get_window_size,
             commands::system::is_elevated,
             commands::system::is_workstation_locked,
+            #[cfg(target_os = "macos")]
+            commands::macos_instance::wait_for_macos_autostart,
             commands::system::is_autostart,
             commands::system::get_start_instance,
             commands::system::has_quit_after_run_flag,
@@ -492,9 +525,15 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             commands::notification::shutdown_macos_notifications();
             commands::telemetry::on_app_exit();
+            #[cfg(windows)]
+            if requested_exit_code.get() == Some(tauri::RESTART_EXIT_CODE) {
+                webview_restart::prepare(_app_handle);
+            }
             // 更新后重启会在 Exit 回调之后拉起新进程，须先释放单实例锁
             #[cfg(windows)]
             single_instance::release();
+            #[cfg(target_os = "macos")]
+            drop(owner.take());
         }
     };
 
@@ -502,6 +541,7 @@ pub fn run() {
     {
         // tauri-runtime-wry 2.9.3 的 ControlFlow::Exit 丢失请求的退出码。
         // 先让事件循环完成退出回调和框架清理，再向操作系统报告该退出码。
+        log::info!("[startup] 进入 Tauri 事件循环 (pid={})", std::process::id());
         let runtime_exit_code = app.run_return(on_event);
         let exit_code = final_exit_code.get().unwrap_or(runtime_exit_code);
         log::info!(

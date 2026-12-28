@@ -1,10 +1,14 @@
 import React from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
+import { Provider as TooltipProvider } from '@radix-ui/react-tooltip';
+import { Toaster } from 'sonner';
+import { AddTaskPanel } from '@/components/AddTaskPanel';
 import { DashboardView } from '@/components/DashboardView';
 import { TabBar } from '@/components/TabBar';
 import { CustomAccentModal } from '@/components/settings/CustomAccentModal';
 import { ExportLogsModal } from '@/components/settings/ExportLogsModal';
+import { SelectDropdown } from '@/components/ui/SelectDropdown';
 import { ConnectionPanel } from '@/components/ConnectionPanel';
 import { ScreenshotPanel } from '@/components/ScreenshotPanel';
 import { ActionItem } from '@/components/ActionItem';
@@ -13,6 +17,13 @@ import { Toolbar } from '@/components/Toolbar';
 import { useAppStore } from '@/stores/appStore';
 import { maaService } from '@/services/maaService';
 import { taskStartService } from '@/services/taskStartService';
+import {
+  MXU_LAUNCH_TASK_NAME,
+  MXU_SLEEP_TASK_NAME,
+  MXU_WEBHOOK_TASK_NAME,
+} from '@/types/specialTasks';
+import { buildTaskSharingText } from '@/utils/taskSharing';
+import { packWirePayload } from '@/utils/tabExportImport';
 import i18n from '@/i18n';
 
 const id = 'dashboard-fixture';
@@ -873,12 +884,290 @@ async function probeDashboardQueue() {
   flushSync(() => useAppStore.getState().endInstanceStarting(instanceId));
   const start = button('taskList.startTasks');
   check('a compatible run-once task enables dashboard Start', start && !start.disabled);
+  const { backendOS } = useAppStore.getState();
+  useAppStore.setState({ backendOS: 'macos', installStatus: 'installing' });
+  start?.click();
+  await settle();
+  check(
+    'dashboard blocks task starts during a macOS update',
+    !submitted && !useAppStore.getState().instanceStarting[instanceId],
+  );
+  useAppStore.getState().setInstallStatus('idle');
   start?.click();
   await waitFor(() => submitted);
   check(
     'dashboard submits only the compatible run-once entry for the saved controller',
     submitted?.length === 1 && submitted[0].selected_task_id === 'once',
   );
+  useAppStore.setState({ backendOS });
+}
+
+async function probeClipboardTaskImport() {
+  const instanceId = 'clipboard-import';
+  const sourceId = 'clipboard-source';
+  const copyTargetId = 'copy-target';
+  const makeTask = (taskName, enabled = true) => ({
+    id: taskName,
+    taskName,
+    enabled,
+    optionValues: {},
+  });
+  const project = {
+    name: 'Clipboard fixture',
+    controller: [
+      { name: 'android', type: 'Adb' },
+      { name: 'windows', type: 'Win32' },
+    ],
+    resource: [{ name: 'Base' }],
+    task: [
+      { name: 'Normal', entry: 'Normal' },
+      { name: 'Disabled', entry: 'Disabled' },
+      { name: 'OtherController', entry: 'OtherController', controller: ['windows'] },
+      { name: 'OtherResource', entry: 'OtherResource', resource: ['Other'] },
+    ],
+  };
+  const original = makeTask('Normal');
+  const sourceTask = { ...original, enabledByController: { windows: false, android: false } };
+  useAppStore.setState({
+    activeInstanceId: instanceId,
+    instances: [
+      { id: instanceId, name: 'Clipboard', isRunning: false, selectedTasks: [original] },
+      { id: sourceId, name: 'Source', isRunning: false, selectedTasks: [sourceTask] },
+      { id: copyTargetId, name: 'Copy target', isRunning: false, selectedTasks: [] },
+    ],
+    projectInterface: project,
+    selectedController: { [sourceId]: 'windows', [copyTargetId]: 'android' },
+  });
+  const store = useAppStore.getState();
+  check(
+    'cross-config copy resolves the target state and keeps the live source state',
+    store.copyTaskToInstance(sourceId, sourceTask.id, copyTargetId) &&
+      useAppStore
+        .getState()
+        .instances.find((instance) => instance.id === copyTargetId)
+        .selectedTasks.some(
+          (task) => !task.enabled && task.enabledByController?.windows === true,
+        ) &&
+      sourceTask.enabledByController.windows === false,
+  );
+  let queued = 0;
+  maaService.runTask = async () => ++queued;
+  const tasks = [
+    sourceTask,
+    makeTask('Disabled', false),
+    makeTask('OtherController'),
+    makeTask('OtherResource'),
+    makeTask(MXU_LAUNCH_TASK_NAME),
+  ];
+  const selected = () => useAppStore.getState().instances[0].selectedTasks;
+  const read = deferred();
+  let clipboard = read.promise;
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { readText: () => clipboard },
+  });
+  render(
+    <TooltipProvider>
+      <AddTaskPanel />
+      <Toaster />
+    </TooltipProvider>,
+  );
+  const importButton = () =>
+    [...document.querySelectorAll('button')].find(
+      (el) => el.getAttribute('aria-label') === i18n.t('addTaskPanel.importFromClipboard'),
+    );
+  const text = await buildTaskSharingText(
+    tasks,
+    project.name,
+    undefined,
+    undefined,
+    undefined,
+    'windows',
+  );
+  importButton().click();
+  useAppStore.getState().updateInstance(instanceId, { isRunning: true });
+  read.resolve(text);
+  await waitFor(() => selected().length === 6);
+  check(
+    'clipboard imports only update configuration when a run starts during clipboard access',
+    queued === 0 &&
+      selected()[0] === original &&
+      selected()
+        .slice(1)
+        .map(({ taskName }) => taskName)
+        .join() === tasks.map(({ taskName }) => taskName).join() &&
+      selected()[2]?.enabled === false,
+  );
+  check(
+    'clipboard import resolves controller state and disables incompatible controller and resource tasks',
+    selected()[1]?.enabled === false &&
+      selected()[1]?.enabledByController?.windows === true &&
+      selected()[3]?.enabled === false &&
+      selected()[4]?.enabled === false &&
+      selected()[4]?.enabledByController?.android === false,
+  );
+  check(
+    'clipboard-imported system operations are disabled without restoring controller states',
+    selected()[5]?.taskName === MXU_LAUNCH_TASK_NAME &&
+      selected()[5]?.enabled === false &&
+      Object.values(selected()[5]?.enabledByController ?? {}).every((enabled) => !enabled),
+  );
+
+  clipboard = await buildTaskSharingText([makeTask('Normal')], project.name);
+  importButton().click();
+  await waitFor(() => selected().length === 7);
+  check(
+    'clipboard import does not enqueue into an already running instance',
+    queued === 0 && selected().length === 7,
+  );
+
+  const before = selected();
+  const validWireTask = { i: 'wire-task', tn: 'Normal', e: true, ov: {} };
+  const data = await packWirePayload({ t: [validWireTask, { ...validWireTask, e: 'false' }] });
+  clipboard = `${project.name}://task-sharing/v1/${data}`;
+  importButton().click();
+  const formatError = i18n.t('addTaskPanel.importTaskFailed');
+  await waitFor(() => document.body.textContent.includes(formatError));
+  check(
+    'malformed clipboard tasks show a format error without a partial import',
+    selected() === before,
+  );
+
+  clipboard = await buildTaskSharingText(
+    [makeTask('Normal'), makeTask(MXU_WEBHOOK_TASK_NAME)],
+    project.name,
+  );
+  importButton().click();
+  const error = i18n.t('addTaskPanel.importTaskNotFound', { taskName: MXU_WEBHOOK_TASK_NAME });
+  await waitFor(() => document.body.textContent.includes(error));
+  check(
+    'hidden Webhook tasks cause the whole clipboard import to be rejected',
+    document.body.textContent.includes(error) && selected() === before && queued === 0,
+  );
+
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: {
+      readText: async () => {
+        throw new DOMException('Access denied', 'NotAllowedError');
+      },
+    },
+  });
+  importButton().click();
+  const clipboardError = i18n.t('addTaskPanel.importClipboardReadFailed');
+  await waitFor(() => document.body.textContent.includes(clipboardError));
+  check(
+    'denied clipboard access shows a dedicated error without changing the configuration',
+    selected() === before,
+  );
+
+  useAppStore.setState({
+    activeInstanceId: instanceId,
+    instances: [
+      {
+        id: instanceId,
+        name: 'Clipboard',
+        isRunning: false,
+        controllerName: 'android',
+        resourceName: 'Base',
+        selectedTasks: [makeTask(MXU_SLEEP_TASK_NAME)],
+      },
+      ...Array.from({ length: 6 }, (_, index) => ({
+        id: `menu-target-${index}`,
+        name: `Target ${index + 1}`,
+        isRunning: false,
+        selectedTasks: [],
+      })),
+    ],
+    projectInterface: {
+      ...project,
+      task: [...project.task, { name: 'Normal', entry: 'Normal' }],
+    },
+  });
+  render(<TaskItem instanceId={instanceId} task={makeTask(MXU_SLEEP_TASK_NAME)} />);
+  const taskCard = document.querySelector('[data-skin-slot="task-item"]');
+  openContextMenu(taskCard);
+  const copyMenuItem = menuAction('contextMenu.copyTaskTo');
+  copyMenuItem?.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+  await settle();
+  const copySubmenu = copyMenuItem?.parentElement?.querySelector('[role="menu"]');
+  if (copySubmenu) copySubmenu.classList.remove('hidden');
+  check(
+    'copy submenu with more than six options is scrollable and fits the viewport',
+    !!copySubmenu &&
+      getComputedStyle(copySubmenu).overflowY === 'auto' &&
+      copySubmenu.getBoundingClientRect().height <= window.innerHeight - 16,
+  );
+  if (copySubmenu) {
+    const lastAction = [...copySubmenu.querySelectorAll('button')].at(-1);
+    copySubmenu.scrollTop = copySubmenu.scrollHeight;
+    const submenuRect = copySubmenu.getBoundingClientRect();
+    const lastActionRect = lastAction?.getBoundingClientRect();
+    check(
+      'all copy submenu actions fit in the scrollable viewport',
+      !!lastActionRect &&
+        lastActionRect.top >= submenuRect.top &&
+        lastActionRect.bottom <= submenuRect.bottom,
+    );
+  }
+  render(null);
+
+  useAppStore.setState({
+    activeInstanceId: instanceId,
+    instances: [
+      {
+        id: instanceId,
+        name: 'Webhook',
+        isRunning: false,
+        selectedTasks: [makeTask(MXU_WEBHOOK_TASK_NAME)],
+      },
+    ],
+  });
+  render(<TaskItem instanceId={instanceId} task={makeTask(MXU_WEBHOOK_TASK_NAME)} />);
+  openContextMenu(document.querySelector('[data-skin-slot="task-item"]'));
+  const webhookCopyMenuItem = menuAction('contextMenu.copyTaskTo');
+  webhookCopyMenuItem?.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+  await settle();
+  check(
+    'legacy Webhook task copy menu hides clipboard sharing and its separator',
+    !!webhookCopyMenuItem &&
+      !!menuAction('contextMenu.createTaskCopy') &&
+      ![...document.querySelectorAll('button')].some(
+        (button) => button.textContent === i18n.t('contextMenu.copyTaskToClipboard'),
+      ),
+  );
+  render(null);
+
+  useAppStore.setState({
+    activeInstanceId: instanceId,
+    instances: [
+      {
+        id: instanceId,
+        name: 'Clipboard',
+        isRunning: false,
+        selectedTasks: [makeTask('Normal')],
+      },
+      { id: copyTargetId, name: 'Target', isRunning: false, selectedTasks: [] },
+    ],
+    projectInterface: {
+      ...project,
+      task: [...project.task, { name: 'Normal', entry: 'Normal' }],
+    },
+  });
+  render(<TaskItem instanceId={instanceId} task={makeTask('Normal')} />);
+  const normalTaskCard = document.querySelector('[data-skin-slot="task-item"]');
+  openContextMenu(normalTaskCard);
+  const normalCopyMenuItem = menuAction('contextMenu.copyTaskTo');
+  normalCopyMenuItem?.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+  await settle();
+  const menuOpenedBeforeRun = !!normalCopyMenuItem && !!document.querySelector('[role="menu"]');
+  useAppStore.getState().updateInstance(instanceId, { isRunning: true });
+  await settle();
+  check(
+    'an open task context menu closes when its source instance starts',
+    menuOpenedBeforeRun && !document.querySelector('[role="menu"]'),
+  );
+  render(null);
 }
 
 async function probePageNavigation() {
@@ -940,6 +1229,7 @@ async function probePageNavigation() {
     currentTab() === 'First' + i18n.t('common.copySuffix'),
   );
   click(settings);
+  await settle();
   const list = document.querySelector('[data-skin-slot="tabs-list"]');
   // The fixture has no app CSS. Reproduce an overflowing tab strip.
   list.style.cssText = 'display:flex; overflow:auto; width:140px';
@@ -948,10 +1238,129 @@ async function probePageNavigation() {
   click(button('recentlyClosed.title'));
   await waitFor(() => button('recentlyClosed.reopen'));
   click(button('recentlyClosed.reopen'));
-  await waitFor(() => list.scrollLeft > 0);
+  await waitFor(() => currentTab() === 'Restored' && list.scrollLeft > 0);
   check(
     'a restored tab opens and scrolls into view from settings',
     currentTab() === 'Restored' && list.scrollLeft > 0,
+  );
+}
+
+async function probeSelectDropdown() {
+  const options = [
+    { value: 'two', label: 'Second' },
+    { value: '', label: 'None' },
+    { value: 'one', label: 'First' },
+  ];
+  const changes = [];
+  const show = (props = {}) =>
+    render(
+      <div style={{ overflow: 'hidden', position: 'fixed', bottom: 0 }}>
+        <SelectDropdown
+          id="fixture-select"
+          value=""
+          options={options}
+          onChange={(value) => changes.push(value)}
+          {...props}
+        />
+      </div>,
+    );
+  const list = () => document.querySelector('[role="listbox"]');
+  const press = (key) =>
+    flushSync(() =>
+      document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })),
+    );
+
+  show();
+  const trigger = document.getElementById('fixture-select');
+  trigger.focus();
+  click(trigger);
+  check(
+    'dropdown escapes its clipping container and selects the empty-string option',
+    list() &&
+      !document.getElementById('root').contains(list()) &&
+      list().querySelector('[aria-selected="true"]')?.textContent === 'None',
+  );
+  // The fixture omits app CSS, so inspect the computed placement supplied to the portal.
+  const popup = list()?.closest('.mxu-overlay-surface');
+  check(
+    'dropdown flips above a trigger at the bottom of the viewport',
+    popup &&
+      parseFloat(popup.style.bottom) >= window.innerHeight - trigger.getBoundingClientRect().top,
+  );
+  flushSync(() => trigger.parentElement.dispatchEvent(new Event('scroll')));
+  check('a delayed scroll without anchor movement leaves the dropdown open', list());
+  press('ArrowDown');
+  show({ options: [...options].reverse() });
+  press('Enter');
+  check(
+    'keyboard selection follows the highlighted value across a reorder',
+    changes.length === 1 && changes[0] === 'one' && !list() && document.activeElement === trigger,
+  );
+  click(trigger);
+  click(list().querySelectorAll('[role="option"]')[2]);
+  check('clicking an option selects it and closes the menu', changes[1] === 'two' && !list());
+  show({ disabled: true });
+  click(trigger);
+  check('disabled dropdown cannot open', trigger.disabled && !list());
+
+  show({ searchable: true });
+  click(trigger);
+  await waitFor(() => document.activeElement instanceof HTMLInputElement);
+  const input = document.querySelector('input');
+  check('searchable dropdown focuses the search input', input && document.activeElement === input);
+  if (!input) return;
+  const search = (query) => {
+    // Use the native setter so React sees an actual input change.
+    const field = document.querySelector('input');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, query);
+    flushSync(() => field.dispatchEvent(new Event('input', { bubbles: true })));
+  };
+  search('TWO');
+  show({ searchable: true, options: options.map((option) => ({ ...option })) });
+  check(
+    'search by value survives a parent render with fresh options',
+    document.activeElement === input && input.value === 'TWO' && list()?.textContent === 'Second',
+  );
+  search('no matches');
+  press('Enter');
+  check(
+    'Enter with no search results keeps the menu open and does not commit',
+    list() && !list().querySelector('[role="option"]') && changes.length === 2,
+  );
+  press('Escape');
+  check(
+    'Escape cancels search and restores focus without committing',
+    !list() && document.activeElement === trigger && changes.length === 2,
+  );
+  click(trigger);
+  search('one');
+  show({ searchable: false });
+  await waitFor(() => !list());
+  click(trigger);
+  check(
+    'switching to plain selection clears any previous search filter',
+    !document.querySelector('input') && list()?.querySelectorAll('[role="option"]').length === 3,
+  );
+  press('Escape');
+  show({ value: 'removed' });
+  click(trigger);
+  check(
+    'a stale value shows the placeholder without selecting or committing the first option',
+    trigger.textContent === i18n.t('option.select') &&
+      list() &&
+      !list().querySelector('[aria-selected="true"]') &&
+      changes.length === 2,
+  );
+  press('Enter');
+  check('a stale value can be replaced using the keyboard', changes[2] === 'two' && !list());
+
+  show({ searchable: true });
+  click(trigger);
+  show({ searchable: false });
+  await waitFor(() => !list());
+  check(
+    'leaving an empty search closes the menu and restores focus',
+    !list() && document.activeElement === trigger,
   );
 }
 
@@ -981,7 +1390,9 @@ probe()
   .then(probeProjectConnections)
   .then(probeDashboardQueue)
   .then(probePageNavigation)
+  .then(probeSelectDropdown)
   .then(probeSettingsModals)
+  .then(probeClipboardTaskImport)
   .catch((error) => results.push({ name: String(error.stack || error), passed: false }))
   .finally(() => {
     root.unmount();

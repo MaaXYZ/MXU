@@ -36,7 +36,7 @@ before(async () => {
           switch (command) {
             case 'validate_update_target':
             case 'cleanup_extract_dir':
-            case 'move_file_to_old':
+            case 'move_update_package_to_old':
               return;
             case 'plugin:fs|exists':
               assert.equal(args.path, zipPath);
@@ -151,7 +151,7 @@ for (const corrupt of [true, false]) {
       'cleanup_extract_dir',
       'extract_zip',
       'cleanup_extract_dir',
-      ...(corrupt ? ['move_file_to_old'] : []),
+      ...(corrupt ? ['move_update_package_to_old'] : []),
     ];
     assert.deepEqual(
       operations.map(({ command }) => command),
@@ -168,7 +168,7 @@ for (const corrupt of [true, false]) {
       assert.equal(store.useAppStore.getState().downloadSavePath, zipPath);
       await failedInstall();
       assert.equal(operations.filter(({ command }) => command === 'extract_zip').length, 2);
-      assert.ok(!operations.some(({ command }) => command === 'move_file_to_old'));
+      assert.ok(!operations.some(({ command }) => command === 'move_update_package_to_old'));
     }
   });
 }
