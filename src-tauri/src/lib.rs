@@ -10,6 +10,8 @@ pub mod single_instance;
 mod sleep_inhibitor;
 mod tray;
 mod web_server;
+#[cfg(windows)]
+mod webview_restart;
 pub mod ws_broadcast;
 
 use commands::{AppConfigState, MaaState};
@@ -29,6 +31,9 @@ pub fn run() {
 
     // 确保日志目录存在
     let _ = std::fs::create_dir_all(&logs_dir);
+
+    #[cfg(windows)]
+    webview_restart::wait_for_previous();
 
     early_log::info("mxu_lib", "[startup] 开始构建 Tauri 应用");
     let build_start = Instant::now();
@@ -71,6 +76,7 @@ pub fn run() {
                 .build(),
         )
         .setup(|app| {
+            log::info!("[startup] 进入 Tauri setup (pid={})", std::process::id());
             // Tauri 可能在 WebView 创建失败后仍注册逻辑窗口并执行 setup。
             // 此时 HWND 不可用，必须先退出，避免留下托盘和后台服务。
             #[cfg(windows)]
@@ -94,6 +100,11 @@ pub fn run() {
                     .map_or(0, |at| at.elapsed().as_millis()),
                 tauri::webview_version().unwrap_or_else(|e| format!("获取失败: {e}"))
             );
+
+            #[cfg(windows)]
+            if let Some(window) = app.get_webview_window("main") {
+                webview_restart::remember(&window);
+            }
 
             // 创建接收重复启动唤起消息的窗口
             #[cfg(windows)]
@@ -492,6 +503,10 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             commands::notification::shutdown_macos_notifications();
             commands::telemetry::on_app_exit();
+            #[cfg(windows)]
+            if requested_exit_code.get() == Some(tauri::RESTART_EXIT_CODE) {
+                webview_restart::prepare(_app_handle);
+            }
             // 更新后重启会在 Exit 回调之后拉起新进程，须先释放单实例锁
             #[cfg(windows)]
             single_instance::release();
@@ -502,6 +517,7 @@ pub fn run() {
     {
         // tauri-runtime-wry 2.9.3 的 ControlFlow::Exit 丢失请求的退出码。
         // 先让事件循环完成退出回调和框架清理，再向操作系统报告该退出码。
+        log::info!("[startup] 进入 Tauri 事件循环 (pid={})", std::process::id());
         let runtime_exit_code = app.run_return(on_event);
         let exit_code = final_exit_code.get().unwrap_or(runtime_exit_code);
         log::info!(
