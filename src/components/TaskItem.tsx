@@ -45,7 +45,6 @@ import { getInterfaceLangKey } from '@/i18n';
 import clsx from 'clsx';
 import { loggers } from '@/utils/logger';
 import { isPasswordInput } from '@/utils/passwordOptionValues';
-import { resolveOptionValue } from '@/utils/optionValues';
 
 /** 选项预览标签组件 */
 function OptionPreviewTag({
@@ -249,8 +248,7 @@ function OptionListRenderer({
     return keys.map((optionKey) => {
       const optionDef = getOptionDef(optionKey);
       const value = optionValues[optionKey];
-      const resolvedValue = optionDef ? resolveOptionValue(optionDef, value) : undefined;
-      const isChecked = resolvedValue?.type === 'switch' ? resolvedValue.value : false;
+      const isChecked = value?.type === 'switch' ? value.value : false;
       const isMxuOption = optionKey.startsWith('__MXU_');
 
       // 对于 MXU 内置选项，使用 t() 翻译；否则使用 resolveI18nText
@@ -764,8 +762,7 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
       const optionValue = task.optionValues[optionKey];
 
       if (optionDef.type === 'switch') {
-        const resolvedValue = resolveOptionValue(optionDef, optionValue);
-        const isOn = resolvedValue.type === 'switch' ? resolvedValue.value : false;
+        const isOn = optionValue?.type === 'switch' ? optionValue.value : false;
         previews.push({
           key: optionKey,
           label: optionLabel,
@@ -773,12 +770,11 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
           type: 'switch',
         });
       } else if (optionDef.type === 'input') {
-        const resolvedValue = resolveOptionValue(optionDef, optionValue);
-        const inputValues = resolvedValue.type === 'input' ? resolvedValue.values : {};
+        const inputValues = optionValue?.type === 'input' ? optionValue.values : {};
         // 获取第一个有值的输入项
         const firstInput = optionDef.inputs[0];
         if (firstInput) {
-          const inputValue = inputValues[firstInput.name] || '';
+          const inputValue = inputValues[firstInput.name] || firstInput.default || '';
           if (inputValue) {
             previews.push({
               key: optionKey,
@@ -789,8 +785,8 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
           }
         }
       } else if (optionDef.type === 'checkbox') {
-        const resolvedValue = resolveOptionValue(optionDef, optionValue);
-        const caseNames = resolvedValue.type === 'checkbox' ? resolvedValue.caseNames : [];
+        const caseNames =
+          optionValue?.type === 'checkbox' ? optionValue.caseNames : optionDef.default_case || [];
         previews.push({
           key: optionKey,
           label: optionLabel,
@@ -798,9 +794,14 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
           type: 'checkbox',
         });
       } else if (optionDef.type === 'select' || optionDef.type === undefined) {
-        const resolvedValue = resolveOptionValue(optionDef, optionValue);
-        const caseName = resolvedValue.type === 'select' ? resolvedValue.caseName : '';
-        const selectedCase = optionDef.cases?.find((c: CaseItem) => c.name === caseName);
+        const caseName =
+          optionValue?.type === 'select'
+            ? optionValue.caseName
+            : optionDef.default_case || optionDef.cases?.[0]?.name || '';
+        const selectedCase =
+          optionDef.cases?.find((c: CaseItem) => c.name === caseName) ||
+          optionDef.cases?.find((c: CaseItem) => c.name === optionDef.default_case) ||
+          optionDef.cases?.[0];
         const caseLabel = selectedCase
           ? isMxuOption
             ? t(selectedCase.label || selectedCase.name)

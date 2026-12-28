@@ -13,7 +13,8 @@ import type {
 import { isMxuSpecialTask, getMxuSpecialTask } from '@/types/specialTasks';
 import i18n from '@/i18n';
 import { loggers } from './logger';
-import { getSelectedCases, resolveOptionValue } from './optionValues';
+import { findSwitchCase } from './optionHelpers';
+import { createDefaultOptionValue, sanitizeOptionValue } from '@/stores/helpers';
 
 /**
  * 检查选项是否与当前控制器/资源不兼容
@@ -383,16 +384,55 @@ const collectOptionOverrides = (
     return;
   }
 
-  // 与 UI 共用同一套取值语义：缺键 / 类型不符时按 default_case 解析
-  const optionValue = resolveOptionValue(optionDef, optionValues[optionKey]);
+  const savedValue = optionValues[optionKey];
+  const sanitizedValue = savedValue
+    ? sanitizeOptionValue(optionKey, savedValue, allOptions, (message) =>
+        loggers.task.warn(message),
+      )
+    : null;
+  const optionValue = sanitizedValue || createDefaultOptionValue(optionDef);
 
-  if ('cases' in optionDef && optionDef.cases) {
-    // 与 UI 共用同一套选中 case 解析：checkbox 为多选（按 cases 定义顺序），其余单选
-    for (const caseDef of getSelectedCases(optionDef, optionValues[optionKey])) {
+  if (optionValue.type === 'checkbox' && optionDef.type === 'checkbox') {
+    // v2.3.0: checkbox 多选类型，按 cases 定义顺序合并所有选中的 case
+    const selectedNames = new Set(optionValue.caseNames);
+    for (const caseDef of optionDef.cases) {
+      if (!selectedNames.has(caseDef.name)) continue;
       if (caseDef.pipeline_override) {
         overrides.push(caseDef.pipeline_override as Record<string, unknown>);
       }
       for (const nestedKey of caseDef.option ?? []) {
+        collectOptionOverrides(
+          nestedKey,
+          optionValues,
+          overrides,
+          allOptions,
+          controllerName,
+          resourceName,
+          controllerType,
+        );
+      }
+    }
+  } else if (
+    (optionValue.type === 'select' || optionValue.type === 'switch') &&
+    'cases' in optionDef
+  ) {
+    let caseName: string;
+    if (optionValue.type === 'switch') {
+      const isChecked = optionValue.value;
+      const switchCase = findSwitchCase(optionDef.cases, isChecked);
+      caseName = switchCase?.name || (isChecked ? 'Yes' : 'No');
+    } else {
+      caseName = optionValue.caseName;
+    }
+
+    const caseDef = optionDef.cases?.find((c) => c.name === caseName);
+
+    if (caseDef?.pipeline_override) {
+      overrides.push(caseDef.pipeline_override as Record<string, unknown>);
+    }
+
+    if (caseDef?.option) {
+      for (const nestedKey of caseDef.option) {
         collectOptionOverrides(
           nestedKey,
           optionValues,

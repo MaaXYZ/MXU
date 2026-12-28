@@ -176,8 +176,6 @@ export interface AppState {
 
   // 获取活动实例
   getActiveInstance: () => Instance | null;
-  /** 开始前兜底：物化全局与各任务选项值并返回最新实例（找不到返回 null） */
-  prepareInstanceForRun: (instanceId: string) => Instance | null;
 
   // 任务操作
   addTaskToInstance: (

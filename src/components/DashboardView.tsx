@@ -252,45 +252,19 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
         state.beginInstanceStarting(instanceId);
 
         try {
-          // 开始前兜底：物化缺失/失效选项，并基于最新实例、控制器/资源与全局选项重新计算任务
-          state.prepareInstanceForRun(instanceId);
-          const preparedState = useAppStore.getState();
-          const preparedInstance = preparedState.instances.find((i) => i.id === instanceId);
-          if (!preparedInstance) return;
-          const latestPi = preparedState.projectInterface;
-          const latestControllerName =
-            preparedState.selectedController[instanceId] ||
-            preparedInstance.controllerName ||
-            latestPi?.controller[0]?.name;
-          const latestResourceName =
-            preparedState.selectedResource[instanceId] ||
-            preparedInstance.resourceName ||
-            latestPi?.resource[0]?.name;
-          const latestEnabledTasks = preparedInstance.selectedTasks.filter(
-            (task) =>
-              isTaskSelectedForRun(task) &&
-              isQueueTaskCompatible(
-                latestPi,
-                task.taskName,
-                latestControllerName,
-                latestResourceName,
-              ),
-          );
-          const latestGlobalOptions = preparedState.globalOptionValues;
-
           const checkboxViolations = validateInstanceCheckboxCounts(
-            latestEnabledTasks,
-            latestPi,
-            latestControllerName,
-            latestResourceName,
-            latestGlobalOptions,
+            enabledTasks,
+            projectInterface,
+            currentControllerName,
+            currentResourceName,
+            useAppStore.getState().globalOptionValues,
           );
           if (checkboxViolations.length > 0) {
             for (const violation of checkboxViolations) {
               const message = formatCheckboxCountViolation(
                 violation,
-                latestEnabledTasks,
-                latestPi,
+                enabledTasks,
+                projectInterface,
                 translations,
                 t,
               );
@@ -302,19 +276,17 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
 
           // v2.7.0: 连接 Controller 前执行 pretask（如游戏设置）
           // pretask 以伪任务形式存在于任务列表中，此处从已启用任务中筛出。
-          const enabledPretasks = latestEnabledTasks
+          const enabledPretasks = enabledTasks
             .filter((task) => isPretaskName(task.taskName))
-            .map((task) => ({ task, item: getPretaskItem(latestPi, task.taskName) }))
-            .filter(
-              (p): p is { task: (typeof latestEnabledTasks)[0]; item: PretaskItem } => !!p.item,
-            );
+            .map((task) => ({ task, item: getPretaskItem(projectInterface, task.taskName) }))
+            .filter((p): p is { task: (typeof enabledTasks)[0]; item: PretaskItem } => !!p.item);
           for (const { task, item } of enabledPretasks) {
             const args = buildPretaskArgs(
               item,
               task.optionValues ?? {},
-              latestPi,
-              latestControllerName,
-              latestResourceName,
+              projectInterface,
+              currentControllerName,
+              currentResourceName,
             );
             log.info(`[${instanceName}] 执行预任务:`, item.exec, args);
             try {
@@ -327,14 +299,14 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
             }
           }
 
-          const runnableTasks = latestEnabledTasks
+          const runnableTasks = enabledTasks
             .map((selectedTask) => {
               // pretask 不进入 Tasker 队列，已在连接 Controller 前单独执行
               if (isPretaskName(selectedTask.taskName)) return null;
               const specialTask = getMxuSpecialTask(selectedTask.taskName);
               const taskDef =
                 specialTask?.taskDef ||
-                latestPi?.task.find((t) => t.name === selectedTask.taskName);
+                projectInterface?.task.find((t) => t.name === selectedTask.taskName);
               if (!taskDef) return null;
               return {
                 taskName: selectedTask.taskName,
@@ -366,31 +338,31 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
                 entry: taskDef.entry,
                 pipeline_override: generateTaskPipelineOverride(
                   selectedTask,
-                  latestPi,
-                  latestControllerName,
-                  latestResourceName,
-                  latestGlobalOptions,
+                  projectInterface,
+                  currentControllerName,
+                  currentResourceName,
+                  useAppStore.getState().globalOptionValues,
                 ),
                 selected_task_id: selectedTask.id,
                 task_name: taskDef.name,
                 options: buildTaskOptionSummary(
                   selectedTask,
                   taskDef.option,
-                  specialTask?.optionDefs ?? latestPi?.option,
+                  specialTask?.optionDefs ?? projectInterface?.option,
                 ),
               };
             },
           );
 
           // 准备 Agent 配置（支持单个或多个 Agent）
-          const agentConfigs = normalizeAgentConfigs(latestPi?.agent);
+          const agentConfigs = normalizeAgentConfigs(projectInterface?.agent);
 
           // PI v2.5.0: 构建 Agent 子进程环境变量
           const piEnvs = agentConfigs?.length
             ? buildPiEnvVars({
-                projectInterface: latestPi,
-                controllerName: latestControllerName,
-                resourceName: latestResourceName,
+                projectInterface,
+                controllerName: currentControllerName,
+                resourceName: currentResourceName,
                 translations,
                 language,
                 maaVersion,
@@ -412,13 +384,14 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
             tcpCompatMode,
             piEnvs,
             {
-              name: latestControllerName,
-              type: latestPi?.controller.find((c) => c.name === latestControllerName)?.type,
+              name: currentControllerName,
+              type: projectInterface?.controller.find((c) => c.name === currentControllerName)
+                ?.type,
             },
             collectPasswordPlaintextsFromRunnableTasks(
               runnableTasks,
-              latestGlobalOptions,
-              latestPi?.option ?? {},
+              useAppStore.getState().globalOptionValues,
+              projectInterface?.option ?? {},
             ),
           );
 

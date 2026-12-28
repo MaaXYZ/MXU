@@ -12,11 +12,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import {
-  getSelectedCasesWithOptions,
-  findSwitchCase,
-  isSwitchChecked,
-} from '../src/utils/optionHelpers.ts';
+import { getSelectedCasesWithOptions, findSwitchCase } from '../src/utils/optionHelpers.ts';
 
 type CaseItem = {
   name: string;
@@ -109,29 +105,12 @@ test('switch：按布尔值取对应分支，两个分支都可挂子项', () =>
   );
 });
 
-test('switch：value 缺失时按 default_case 解析，与 override 保持一致', () => {
+test('switch：value 缺失时按未选中处理', () => {
   const optionDef = {
     type: 'switch' as const,
     cases: [{ name: 'Yes', option: ['on1'] }, { name: 'No' }] as [CaseItem, CaseItem],
   };
-  // 无 default_case 时沿用首个 case（Yes），不能按 false 当作未选中
-  assert.deepEqual(
-    getSelectedCasesWithOptions(optionDef, undefined).map((c) => c.name),
-    ['Yes'],
-  );
-
-  const defaultOff = {
-    type: 'switch' as const,
-    cases: [
-      { name: 'Yes', option: ['on1'] },
-      { name: 'No', option: ['off1'] },
-    ] as [CaseItem, CaseItem],
-    default_case: 'No',
-  };
-  assert.deepEqual(
-    getSelectedCasesWithOptions(defaultOff, undefined).map((c) => c.name),
-    ['No'],
-  );
+  assert.deepEqual(getSelectedCasesWithOptions(optionDef, undefined), []);
 });
 
 test('select：按 caseName 取对应 case', () => {
@@ -208,72 +187,4 @@ test('findSwitchCase：仍按 Yes/No 别名匹配', () => {
   assert.equal(findSwitchCase(cases, true)?.name, 'Yes');
   assert.equal(findSwitchCase(cases, false)?.name, 'No');
   assert.equal(findSwitchCase(undefined, true), undefined);
-});
-
-test('getSelectedCasesWithOptions：使用解析语义（缺失 / 错类型 / 失效 select 均回退默认）', () => {
-  const checkboxDef = checkbox(
-    [
-      { name: 'A', option: ['a1'] },
-      { name: 'B', option: ['b1'] },
-    ],
-    ['B'],
-  );
-  const names = (value: Parameters<typeof getSelectedCasesWithOptions>[1]) =>
-    getSelectedCasesWithOptions(checkboxDef, value).map((c) => c.name);
-
-  // 错类型（select 值塞给 checkbox）按默认值解析
-  assert.deepEqual(names({ type: 'select', caseName: 'A' }), ['B']);
-  // case 全部失效时回退 default_case
-  assert.deepEqual(names({ type: 'checkbox', caseNames: ['Gone', 'Nope'] }), ['B']);
-  // 有效值中失效项被过滤，有效项按定义顺序返回
-  assert.deepEqual(names({ type: 'checkbox', caseNames: ['B', 'Gone', 'A'] }), ['A', 'B']);
-
-  const selectDef = {
-    type: 'select' as const,
-    cases: [
-      { name: 'First', option: ['f1'] },
-      { name: 'Default', option: ['d1'] },
-    ],
-    default_case: 'Default',
-  };
-  assert.deepEqual(
-    getSelectedCasesWithOptions(selectDef, { type: 'select', caseName: 'Missing' }).map(
-      (c) => c.name,
-    ),
-    ['Default'],
-  );
-  assert.deepEqual(
-    getSelectedCasesWithOptions({ ...selectDef, default_case: 'Missing' }, {
-      type: 'switch',
-      value: true,
-    } as never).map((c) => c.name),
-    ['First'],
-  );
-
-  // input / hotkey 错类型也返回空数组
-  assert.deepEqual(
-    getSelectedCasesWithOptions(
-      { type: 'input', inputs: [{ name: 'x' }] },
-      {
-        type: 'switch',
-        value: true,
-      },
-    ),
-    [],
-  );
-  assert.deepEqual(
-    getSelectedCasesWithOptions({ type: 'hotkey', hotkeys: [{ name: 'combo' }] }, undefined),
-    [],
-  );
-});
-
-test('isSwitchChecked：缺键按 default_case，类型不符时也回退默认', () => {
-  const def = {
-    type: 'switch' as const,
-    cases: [{ name: 'Yes' }, { name: 'No' }] as [CaseItem, CaseItem],
-    default_case: 'No',
-  };
-  assert.equal(isSwitchChecked(def, { type: 'switch', value: true }), true);
-  assert.equal(isSwitchChecked(def, { type: 'select', caseName: 'No' }), false);
-  assert.equal(isSwitchChecked(def), false);
 });

@@ -7,6 +7,7 @@
 // - WebUI（非 Tauri）远程模式不初始化，仅本机 Tauri 进程上报。
 
 import { isDebugVersion } from '@/services/updateService';
+import { createDefaultOptionValue, sanitizeOptionValue } from '@/stores/helpers';
 import type {
   InputItem,
   OptionDefinition,
@@ -15,7 +16,7 @@ import type {
   SelectedTask,
 } from '@/types/interface';
 import { loggers } from '@/utils/logger';
-import { getSelectedCases, resolveOptionValue } from '@/utils/optionValues';
+import { findSwitchCase } from '@/utils/optionHelpers';
 import { isPasswordInput } from '@/utils/passwordOptionValues';
 import { isTauri } from '@/utils/paths';
 
@@ -57,7 +58,10 @@ const collectOptionSummary = (
   const optionDef = optionDefs[optionKey];
   if (!optionDef || Object.keys(summary).length >= MAX_OPTION_ENTRIES) return;
 
-  const optionValue = resolveOptionValue(optionDef, optionValues[optionKey]);
+  const savedValue = optionValues[optionKey];
+  const optionValue =
+    (savedValue ? sanitizeOptionValue(optionKey, savedValue, optionDefs) : null) ||
+    createDefaultOptionValue(optionDef);
 
   const put = (key: string, value: string) => {
     if (Object.keys(summary).length >= MAX_OPTION_ENTRIES) return;
@@ -107,8 +111,17 @@ const collectOptionSummary = (
 
   // select / switch / checkbox 的 case 可携带嵌套选项，一并收集
   if (!('cases' in optionDef)) return;
-  for (const caseDef of getSelectedCases(optionDef, optionValues[optionKey])) {
-    for (const nestedKey of caseDef.option ?? []) {
+  const selectedCaseNames =
+    optionValue.type === 'checkbox'
+      ? optionValue.caseNames
+      : optionValue.type === 'select'
+        ? [optionValue.caseName]
+        : optionValue.type === 'switch'
+          ? [findSwitchCase(optionDef.cases, optionValue.value)?.name ?? '']
+          : [];
+  for (const caseDef of optionDef.cases) {
+    if (!caseDef.option || !selectedCaseNames.includes(caseDef.name)) continue;
+    for (const nestedKey of caseDef.option) {
       collectOptionSummary(nestedKey, optionValues, optionDefs, summary);
     }
   }

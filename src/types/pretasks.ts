@@ -15,8 +15,8 @@ import type {
   OptionDefinition,
 } from './interface';
 import { normalizePretaskConfigs } from './interface';
-import { getSelectedCases, resolveOptionValue } from '@/utils/optionValues';
-import { isTaskCompatible } from '@/stores/helpers';
+import { findSwitchCase } from '@/utils/optionHelpers';
+import { createDefaultOptionValue, isTaskCompatible, sanitizeOptionValue } from '@/stores/helpers';
 import { getMxuSpecialTask } from './specialTasks';
 import { loggers } from '@/utils/logger';
 
@@ -147,16 +147,31 @@ function collectPretaskOptionValues(
 
   if (result[optionKey] !== undefined) return;
 
-  const optionValue = resolveOptionValue(optionDef, optionValues[optionKey]);
-  const selectedCases = getSelectedCases(optionDef, optionValues[optionKey]);
+  const savedValue = optionValues[optionKey];
+  const sanitizedValue = savedValue ? sanitizeOptionValue(optionKey, savedValue, allOptions) : null;
+  const optionValue = sanitizedValue || createDefaultOptionValue(optionDef);
 
   if (optionValue.type === 'checkbox') {
-    result[optionKey] = selectedCases.map((item) => item.name);
-  } else if (optionValue.type === 'switch') {
-    result[optionKey] = selectedCases[0]?.name || (optionValue.value ? 'Yes' : 'No');
-  } else if (optionValue.type === 'select') {
-    result[optionKey] = optionValue.caseName;
-  } else if (optionValue.type === 'input') {
+    const selected = new Set(optionValue.caseNames);
+    const cases =
+      'cases' in optionDef ? optionDef.cases.filter((item) => selected.has(item.name)) : [];
+    result[optionKey] = cases.map((item) => item.name);
+    for (const item of cases) {
+      for (const nestedKey of item.option ?? []) {
+        collectPretaskOptionValues(
+          nestedKey,
+          optionValues,
+          allOptions,
+          result,
+          controllerName,
+          resourceName,
+        );
+      }
+    }
+    return;
+  }
+
+  if (optionValue.type === 'input') {
     const values: Record<string, string> = {};
     if (optionDef.type === 'input') {
       for (const input of optionDef.inputs || []) {
@@ -165,7 +180,9 @@ function collectPretaskOptionValues(
     }
     result[optionKey] = values;
     return;
-  } else if (optionValue.type === 'hotkey') {
+  }
+
+  if (optionValue.type === 'hotkey') {
     const values: Record<string, string> = {};
     if (optionDef.type === 'hotkey') {
       for (const input of optionDef.hotkeys || []) {
@@ -176,17 +193,31 @@ function collectPretaskOptionValues(
     return;
   }
 
-  // select / switch / checkbox：递归处理全部选中 case 的嵌套 option
-  for (const caseDef of selectedCases) {
-    for (const nestedKey of caseDef.option ?? []) {
-      collectPretaskOptionValues(
-        nestedKey,
-        optionValues,
-        allOptions,
-        result,
-        controllerName,
-        resourceName,
-      );
+  // select / switch
+  let caseName: string;
+  if (optionValue.type === 'switch') {
+    const switchCase =
+      'cases' in optionDef ? findSwitchCase(optionDef.cases, optionValue.value) : undefined;
+    caseName = switchCase?.name || (optionValue.value ? 'Yes' : 'No');
+  } else {
+    caseName = optionValue.caseName;
+  }
+  result[optionKey] = caseName;
+
+  // 递归处理激活 case 的嵌套 option
+  if ('cases' in optionDef) {
+    const caseDef = optionDef.cases?.find((c) => c.name === caseName);
+    if (caseDef?.option) {
+      for (const nestedKey of caseDef.option) {
+        collectPretaskOptionValues(
+          nestedKey,
+          optionValues,
+          allOptions,
+          result,
+          controllerName,
+          resourceName,
+        );
+      }
     }
   }
 }

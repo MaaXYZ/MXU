@@ -1,3 +1,4 @@
+import { createDefaultOptionValue, sanitizeOptionValue } from '@/stores/helpers';
 import type {
   CheckboxOption,
   OptionDefinition,
@@ -8,7 +9,7 @@ import type {
 import { getPretaskItem, isPretaskName } from '@/types/pretasks';
 import { getMxuSpecialTask, isMxuSpecialTask } from '@/types/specialTasks';
 import type { TFunction } from 'i18next';
-import { getSelectedCases, resolveOptionValue } from './optionValues';
+import { findSwitchCase } from './optionHelpers';
 
 export interface CheckboxCountViolation {
   optionKey: string;
@@ -132,7 +133,10 @@ function validateOptionKeys(
     const optionDef = allOptions[optionKey];
     if (!optionDef || isOptionIncompatible(optionDef, controllerName, resourceName)) return;
 
-    const optionValue = resolveOptionValue(optionDef, optionValues[optionKey]);
+    const savedValue = optionValues[optionKey];
+    const optionValue =
+      (savedValue && sanitizeOptionValue(optionKey, savedValue, allOptions)) ||
+      createDefaultOptionValue(optionDef);
 
     if (optionDef.type === 'checkbox' && optionValue.type === 'checkbox') {
       const selectedCount = new Set(optionValue.caseNames).size;
@@ -158,11 +162,19 @@ function validateOptionKeys(
           ...context,
         });
       }
+
+      return;
     }
 
-    // checkbox 校验完 min/max 后仍需继续校验其选中 case 下的嵌套 option
-    for (const selectedCase of getSelectedCases(optionDef, optionValues[optionKey])) {
-      selectedCase.option?.forEach(visit);
+    if (optionDef.type === 'switch' && optionValue.type === 'switch') {
+      findSwitchCase(optionDef.cases, optionValue.value)?.option?.forEach(visit);
+      return;
+    }
+
+    if ((!optionDef.type || optionDef.type === 'select') && optionValue.type === 'select') {
+      optionDef.cases
+        .find((caseDef) => caseDef.name === optionValue.caseName)
+        ?.option?.forEach(visit);
     }
   };
 

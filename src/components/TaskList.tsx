@@ -49,8 +49,8 @@ import {
   generateId,
   initializeAllOptionValues,
   getCurrentControllerAndResource,
+  sanitizeOptionValues,
 } from '@/stores/helpers';
-import { fillMissingOptionValues, sanitizeOptionValues } from '@/utils/optionValues';
 import { decryptPasswordOptionValues } from '@/utils/passwordOptionValues';
 import { isQueueTaskVisible, isQueueTaskCompatible, isPretaskName } from '@/types/pretasks';
 import { isPresetCompatible } from '@/utils/presetCompatibility';
@@ -162,21 +162,14 @@ function useImportConfigActions(instanceId: string) {
                 projectName,
               )
             : {};
-          const mergedValues = {
-            ...defaultValues,
-            ...cleanedValues,
-          };
-          // 导入的配置可能落在非默认分支：按有效值补齐该分支下缺失的嵌套选项
-          if (taskDef.option && mergedOptions) {
-            fillMissingOptionValues(taskDef.option, mergedOptions, mergedValues, (message) =>
-              loggers.config.warn(message),
-            );
-          }
 
           return {
             ...task,
             id: generateId(),
-            optionValues: mergedValues,
+            optionValues: {
+              ...defaultValues,
+              ...cleanedValues,
+            },
             expanded: true,
           };
         })

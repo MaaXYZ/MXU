@@ -342,13 +342,6 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
     async (targetInstance: Instance, options?: TaskStartOptions): Promise<boolean> => {
       const { schedulePolicyName, onPhaseChange, startFromTaskId, singleTaskId, startupRun } =
         options || {};
-      // 开始前从 store 取最新快照并物化缺失/失效选项；找不到则回退为传入快照
-      const latestState = useAppStore.getState();
-      const projectInterface = latestState.projectInterface;
-      targetInstance =
-        latestState.prepareInstanceForRun(targetInstance.id) ??
-        latestState.instances.find((item) => item.id === targetInstance.id) ??
-        targetInstance;
       const targetId = targetInstance.id;
       const targetTasks = targetInstance.selectedTasks || [];
       lastStartCancelledRef.current = false;
@@ -379,13 +372,12 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       }
 
       // 获取控制器和资源配置：必须按 targetInstance 解析，定时任务启动的实例可能不是当前标签页
-      const stateAfterPrepare = useAppStore.getState();
       const controllerName =
-        stateAfterPrepare.selectedController[targetId] ||
+        selectedController[targetId] ||
         targetInstance.controllerName ||
         projectInterface?.controller[0]?.name;
       const resourceName =
-        stateAfterPrepare.selectedResource[targetId] ||
+        selectedResource[targetId] ||
         targetInstance.resourceName ||
         projectInterface?.resource[0]?.name;
 
@@ -1434,16 +1426,11 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
 
   const handleStartStop = async () => {
     if (!instance) return;
-    // 以 store 中的最新实例判断运行状态并传给启动流程，避免使用渲染快照
-    const latestInstance =
-      useAppStore.getState().instances.find((item) => item.id === instance.id) ?? instance;
-    const runningNow =
-      latestInstance.isRunning || preActionControlledInstanceIdRef.current === latestInstance.id;
 
-    if (runningNow) {
+    if (isStartStopRunning) {
       // 停止任务
       try {
-        await performStop(latestInstance.id);
+        await performStop(instance.id);
       } catch (err) {
         log.error('停止任务失败:', err);
       }
@@ -1458,7 +1445,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       if (startingRef.current) return;
       startingRef.current = true;
       // 权限检查也是异步的，提前标记启动中，避免检查期间下载完成触发自动安装
-      useAppStore.getState().beginInstanceStarting(latestInstance.id);
+      useAppStore.getState().beginInstanceStarting(instance.id);
 
       try {
         // 检查是否需要管理员权限
@@ -1473,7 +1460,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
 
         try {
           // 调用统一入口启动任务，传入进度回调以更新 UI 状态
-          const success = await startTasksForInstance(latestInstance, {
+          const success = await startTasksForInstance(instance, {
             onPhaseChange: setAutoConnectPhase,
           });
 
@@ -1491,7 +1478,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
         log.error('启动前检查异常:', err);
       } finally {
         startingRef.current = false;
-        useAppStore.getState().endInstanceStarting(latestInstance.id);
+        useAppStore.getState().endInstanceStarting(instance.id);
       }
     }
   };
