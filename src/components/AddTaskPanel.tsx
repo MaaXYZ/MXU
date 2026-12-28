@@ -465,9 +465,6 @@ export function AddTaskPanel() {
         return;
       }
 
-      const defaultValues = taskDef.option
-        ? initializeAllOptionValues(taskDef.option, mergedOptions)
-        : {};
       const cleanedValues = decryptPasswordOptionValues(
         sanitizeOptionValues(saved.optionValues, mergedOptions),
         mergedOptions,
@@ -484,7 +481,7 @@ export function AddTaskPanel() {
         customName: saved.customName,
         enabled: isSystemOperation ? false : saved.enabled,
         enabledByController: isSystemOperation ? undefined : saved.enabledByController,
-        optionValues: { ...defaultValues, ...cleanedValues },
+        optionValues: initializeAllOptionValues(taskDef.option ?? [], mergedOptions, cleanedValues),
         expanded: !!taskDef.option?.length || !!taskDef.description,
       });
     }

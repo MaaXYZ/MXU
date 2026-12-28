@@ -49,6 +49,7 @@ import { isPretaskName, getPretaskItem, buildPretaskDef } from '@/types/pretasks
 import { getInterfaceLangKey } from '@/i18n';
 import clsx from 'clsx';
 import { loggers } from '@/utils/logger';
+import { isSwitchOn } from '@/utils/optionHelpers';
 import { isPasswordInput } from '@/utils/passwordOptionValues';
 import { exportTasksToClipboard } from '@/utils/taskSharing';
 import { toast } from 'sonner';
@@ -255,7 +256,7 @@ function OptionListRenderer({
     return keys.map((optionKey) => {
       const optionDef = getOptionDef(optionKey);
       const value = optionValues[optionKey];
-      const isChecked = value?.type === 'switch' ? value.value : false;
+      const isChecked = isSwitchOn(optionDef, value);
       const isMxuOption = optionKey.startsWith('__MXU_');
 
       // 对于 MXU 内置选项，使用 t() 翻译；否则使用 resolveI18nText
@@ -782,7 +783,7 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
       const optionValue = task.optionValues[optionKey];
 
       if (optionDef.type === 'switch') {
-        const isOn = optionValue?.type === 'switch' ? optionValue.value : false;
+        const isOn = isSwitchOn(optionDef, optionValue);
         previews.push({
           key: optionKey,
           label: optionLabel,

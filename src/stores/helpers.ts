@@ -1,5 +1,5 @@
 import type { OptionValue, OptionDefinition, PresetOptionValue, TaskItem } from '@/types/interface';
-import { getSelectedCasesWithOptions } from '@/utils/optionHelpers';
+import { getSelectedCasesWithOptions, isSwitchOn } from '@/utils/optionHelpers';
 import type { AppState } from './types';
 
 /** 生成唯一 ID */
@@ -24,9 +24,7 @@ export const createDefaultOptionValue = (optionDef: OptionDefinition): OptionVal
   }
 
   if (optionDef.type === 'switch') {
-    const defaultCase = optionDef.default_case || optionDef.cases[0]?.name || 'Yes';
-    const isYes = ['Yes', 'yes', 'Y', 'y'].includes(defaultCase);
-    return { type: 'switch', value: isYes };
+    return { type: 'switch', value: isSwitchOn(optionDef, undefined) };
   }
 
   if (optionDef.type === 'checkbox') {
@@ -126,29 +124,27 @@ export const sanitizeOptionValues = (
 };
 
 /**
- * 递归初始化所有选项（包括嵌套选项）的默认值
+ * 递归补齐所有选项（包括嵌套选项）的默认值，已有的值保留，并沿实际选中的 case 继续补齐
  * @param optionKeys 顶层选项键列表
  * @param allOptions 所有选项定义
- * @param result 结果对象（用于递归累积）
+ * @param result 已有的选项值，就地补齐并返回
+ * @param visited 已处理的选项键（避免循环引用）
  */
 export const initializeAllOptionValues = (
   optionKeys: string[],
   allOptions: Record<string, OptionDefinition>,
   result: Record<string, OptionValue> = {},
+  visited = new Set<string>(),
 ): Record<string, OptionValue> => {
   for (const optKey of optionKeys) {
     const optDef = allOptions[optKey];
-    if (!optDef) continue;
+    if (!optDef || visited.has(optKey)) continue;
+    visited.add(optKey);
 
-    // 如果已经初始化过，跳过（避免循环引用）
-    if (result[optKey]) continue;
+    result[optKey] ??= createDefaultOptionValue(optDef);
 
-    // 创建当前选项的默认值
-    result[optKey] = createDefaultOptionValue(optDef);
-
-    // 处理嵌套选项：根据当前默认值找到对应的 case，递归初始化其子选项
     for (const selectedCase of getSelectedCasesWithOptions(optDef, result[optKey])) {
-      initializeAllOptionValues(selectedCase.option ?? [], allOptions, result);
+      initializeAllOptionValues(selectedCase.option ?? [], allOptions, result, visited);
     }
   }
 
