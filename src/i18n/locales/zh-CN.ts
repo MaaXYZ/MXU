@@ -721,6 +721,9 @@ export default {
     tabBarTitle: '管理多个配置',
     tabBarMessage:
       '通过顶部标签页可以新建或切换不同的配置——例如一个用于日常挂机，另一个用于实时小工具，各配置的任务和设备设置互相独立。',
+    taskOptionsTitle: '展开折叠的选项',
+    taskOptionsMessage:
+      '带子选项的选项默认折叠，点击选项旁的箭头即可展开子选项，查看并配置更多内容。',
     next: '下一步',
     prev: '上一步',
     gotIt: '知道了',
