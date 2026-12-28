@@ -9,6 +9,15 @@ mod webview2;
 const LOG_TARGET: &str = "mxu::startup";
 
 fn main() {
+    #[cfg(target_os = "macos")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--mxu-dmg-helper")) {
+        if let Err(error) = mxu_lib::commands::dmg::run_helper() {
+            eprintln!("DMG update: {error:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
     let _cli = mxu_lib::commands::system::init_cli();
 
     #[cfg(target_os = "windows")]
