@@ -242,6 +242,13 @@ export async function loadConfig(basePath: string, projectName?: string): Promis
   try {
     const snapshot = await readConfigSnapshot();
     acceptConfigSnapshot(snapshot);
+    if (isTauri() && projectName) {
+      try {
+        configDrafts.clearPreviousSessions(projectName, configSync.clientId);
+      } catch (error) {
+        log.warn('清理旧会话配置草稿失败:', error);
+      }
+    }
     return snapshot.config;
   } catch (error) {
     // 已连接过真实后端的客户端不能退回缓存并把它当成当前版本。

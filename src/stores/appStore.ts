@@ -2872,7 +2872,7 @@ export function captureConfigForDraft(): MxuConfig | null {
  * 取消待执行的防抖保存并立即执行一次保存。
  * 供 beforeunload 等需要确保最新状态落盘的场景使用。
  */
-export function flushSaveConfig(): void {
+export function flushSaveConfig(): Promise<boolean> | undefined {
   if (saveTimeout) {
     clearTimeout(saveTimeout);
     saveTimeout = null;
@@ -2882,5 +2882,5 @@ export function flushSaveConfig(): void {
   if (!state.projectInterface?.name || !state.dataPath || state.dataPath === '.') return;
   const config = generateConfig();
   const projectName = state.projectInterface.name;
-  saveConfig(state.dataPath, config, projectName);
+  return saveConfig(state.dataPath, config, projectName);
 }
