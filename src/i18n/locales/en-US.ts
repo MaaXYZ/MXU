@@ -662,6 +662,13 @@ export default {
     noResults: 'No matching tasks found',
     alreadyAdded: 'Already added',
     collapse: 'Collapse panel',
+    importFromClipboard: 'Import from Clipboard',
+    importTaskSuccess: 'Imported {{count}} task(s)',
+    importTaskFailed: 'Import failed: invalid format',
+    importClipboardReadFailed:
+      'Import failed: unable to read the clipboard. Check clipboard permissions.',
+    importTaskNotFound: 'Import failed: task "{{taskName}}" does not exist',
+    importIsTabConfig: 'Import failed: this is a full config, please use "Import Config"',
     specialTasks: 'Special Tasks',
     pretasks: 'Pre-tasks',
     allSpecialTasksAdded: 'All added',
@@ -770,6 +777,9 @@ export default {
     tabBarTitle: 'Manage Configurations',
     tabBarMessage:
       'Use the tabs at the top to create or switch between configurations — for example, one for daily automation and another for real-time utilities. Each configuration maintains its own tasks and device settings independently.',
+    taskOptionsTitle: 'Expand Collapsed Options',
+    taskOptionsMessage:
+      'Options with sub-options are collapsed by default. Click the arrow next to an option to expand its sub-options and configure more settings.',
     next: 'Next',
     prev: 'Previous',
     gotIt: 'Got it',
@@ -880,7 +890,15 @@ export default {
       'In-place updates inside a macOS app bundle are unavailable. Quit the app and install the complete new version; manually replaced files require re-signing. The downloaded update is kept.',
     installNow: 'Install Now',
     installUpdate: 'Install Update',
+    dmgManual:
+      'The application folder is not writable. Show the disk image in Finder and install it manually.',
+    discardDmg: 'Discard update',
+    dmgBusy: 'Wait for the running tasks to finish before updating.',
+    dmgFailed:
+      'Could not verify or install the update. The app and disk image have been kept. See dmg-update.log.',
+    dmgRestored: 'The new version failed to start. The previous version was restored.',
     installStages: {
+      preparingDmg: 'Verifying the disk image and preparing to restart…',
       extracting: 'Extracting...',
       checking: 'Checking update type...',
       applying: 'Applying update...',
@@ -992,7 +1010,16 @@ export default {
 
     // Task context menu
     addTask: 'Add Task',
-    duplicateTask: 'Duplicate Task',
+    copyTaskTo: 'Copy Task To…',
+    createTaskCopy: 'Create Copy',
+    copyTaskToClipboard: 'Copy to Clipboard',
+    copyTaskToSuccess: 'Copied to "{{tabName}}"',
+    copyTaskToFailed: 'Copy failed',
+    copyTaskToClipboardSuccess: 'Task copied to clipboard',
+    copyTaskToClipboardFailed: 'Copy failed: unable to write to clipboard',
+    copyTaskShareHint: 'Sharing my {{projectName}} task "{{taskName}}" with you~',
+    copyTaskShareFooter:
+      '👆 Copy this message, open {{projectName}}, and tap "Import from Clipboard" in the Add Task panel to use it instantly',
     deleteTask: 'Delete Task',
     renameTask: 'Rename Task',
     enableTask: 'Enable Task',

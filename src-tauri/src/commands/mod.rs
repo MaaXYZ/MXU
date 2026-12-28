@@ -21,6 +21,8 @@ pub mod app_config;
 mod callback_lifecycle;
 pub mod controller_display;
 mod custom_controller;
+#[cfg(target_os = "macos")]
+pub mod dmg;
 pub mod download;
 pub mod file_ops;
 pub mod focus;

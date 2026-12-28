@@ -35,6 +35,25 @@ export class ConfigDrafts<T> {
     return draft;
   }
 
+  /** 桌面端只保留本次会话的草稿。先收集键，避免删除时存储索引变化。 */
+  clearPreviousSessions(projectName: string, clientId: string): void {
+    const storage = this.storage();
+    const prefix = this.prefix(projectName);
+    const keys = Array.from({ length: storage.length }, (_, index) => storage.key(index));
+    for (const key of keys) {
+      if (!key?.startsWith(prefix)) continue;
+      const id = key.slice(prefix.length);
+      if (id.startsWith(`${clientId}-`)) continue;
+      // 只匹配 MXU 生成的会话 ID 和版本，避免误删同名前缀的其他项目。
+      if (
+        /^(?:[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}|\d+-[a-z0-9]+)-(?:[\da-f]{64}|fallback)$/.test(
+          id,
+        )
+      )
+        storage.removeItem(key);
+    }
+  }
+
   isPersistent(draft: ConfigDraft<T>): boolean {
     return !this.volatile.has(draft.key);
   }

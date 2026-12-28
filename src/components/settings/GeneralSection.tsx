@@ -4,8 +4,6 @@ import {
   AlertCircle,
   AppWindowMac,
   BrushCleaning,
-  Check,
-  ChevronDown,
   CopyX,
   HeartHandshake,
   ListChecks,
@@ -22,6 +20,7 @@ import { defaultAddTaskPanelHeight, defaultWindowSize } from '@/types/config';
 import { isTauri } from '@/utils/paths';
 import { SwitchButton } from '@/components/FormControls';
 import { DesktopOnlyWrapper } from '@/components/ui/DesktopOnlyWrapper';
+import { SelectDropdown } from '@/components/ui/SelectDropdown';
 import { FrameRateSelector } from '../FrameRateSelector';
 
 export function GeneralSection() {
@@ -60,10 +59,6 @@ export function GeneralSection() {
   const [autoStartLoading, setAutoStartLoading] = useState(false);
   const isWindowsRef = useRef(false);
 
-  // 自定义下拉框状态
-  const [instanceDropdownOpen, setInstanceDropdownOpen] = useState(false);
-  const dropdownRef = useRef<HTMLDivElement>(null);
-
   useEffect(() => {
     if (!isTauri()) return;
     import('@tauri-apps/api/core').then(({ invoke: tauriInvoke }) => {
@@ -85,18 +80,6 @@ export function GeneralSection() {
         .catch(() => {});
     });
   }, []);
-
-  // 点击外部关闭下拉框
-  useEffect(() => {
-    if (!instanceDropdownOpen) return;
-    const handleClickOutside = (e: MouseEvent) => {
-      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
-        setInstanceDropdownOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, [instanceDropdownOpen]);
 
   const handleAutoStartToggle = useCallback(async (enabled: boolean) => {
     if (!isTauri()) return;
@@ -144,13 +127,6 @@ export function GeneralSection() {
     }
   }, [setRightPanelWidth, setRightPanelCollapsed, setAddTaskPanelHeight]);
 
-  // 构建下拉选项列表
-  const dropdownOptions = [
-    { id: '', name: t('settings.autoStartInstanceNone') },
-    ...instances.map((inst) => ({ id: inst.id, name: inst.name })),
-  ];
-  const selectedOption = dropdownOptions.find((opt) => opt.id === (autoStartInstanceId ?? ''));
-
   return (
     <section id="section-general" className="space-y-4 scroll-mt-4">
       <h2 className="text-sm font-semibold text-text-primary uppercase tracking-wider flex items-center gap-2">
@@ -184,68 +160,28 @@ export function GeneralSection() {
             <div className="flex items-center gap-3 mb-3">
               <Play className="w-5 h-5 text-accent" />
               <div>
-                <span className="font-medium text-text-primary">
+                <label
+                  htmlFor="settings-auto-start-instance"
+                  className="font-medium text-text-primary"
+                >
                   {t('settings.autoStartInstance')}
-                </span>
+                </label>
                 <p className="text-xs text-text-muted mt-0.5">
                   {t('settings.autoStartInstanceHint')}
                 </p>
               </div>
             </div>
 
-            {/* 自定义下拉框 */}
-            <div className="relative" ref={dropdownRef}>
-              <button
-                type="button"
-                onClick={() => setInstanceDropdownOpen((prev) => !prev)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape') setInstanceDropdownOpen(false);
-                }}
-                className="w-full px-3 py-2.5 text-sm rounded-lg border flex items-center justify-between gap-2 bg-bg-tertiary border-border text-text-primary hover:bg-bg-hover transition-colors focus:outline-none focus:ring-2 focus:ring-accent/50"
-                aria-haspopup="listbox"
-                aria-expanded={instanceDropdownOpen}
-              >
-                <span className="truncate">
-                  {selectedOption?.name ?? t('settings.autoStartInstanceNone')}
-                </span>
-                <ChevronDown
-                  className={`w-4 h-4 text-text-muted shrink-0 transition-transform ${instanceDropdownOpen ? 'rotate-180' : ''}`}
-                />
-              </button>
-
-              {instanceDropdownOpen && (
-                <div
-                  className="mxu-overlay-surface absolute right-0 z-20 mt-1 w-full min-w-[160px] max-h-60 overflow-y-auto rounded-lg border border-border bg-bg-primary shadow-lg"
-                  role="listbox"
-                >
-                  {dropdownOptions.map((opt) => {
-                    const isSelected = opt.id === (autoStartInstanceId ?? '');
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        role="option"
-                        aria-selected={isSelected}
-                        className={`w-full px-3 py-2 text-sm text-left flex items-center gap-2 transition-colors ${
-                          isSelected
-                            ? 'bg-accent/10 text-accent font-medium'
-                            : 'text-text-primary hover:bg-bg-hover'
-                        }`}
-                        onClick={() => {
-                          setAutoStartInstanceId(opt.id || undefined);
-                          setInstanceDropdownOpen(false);
-                        }}
-                      >
-                        <Check
-                          className={`w-4 h-4 shrink-0 ${isSelected ? 'opacity-100' : 'opacity-0'}`}
-                        />
-                        <span className="truncate">{opt.name}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
+            <SelectDropdown
+              id="settings-auto-start-instance"
+              disabled={!isTauri()}
+              value={autoStartInstanceId ?? ''}
+              options={[
+                { value: '', label: t('settings.autoStartInstanceNone') },
+                ...instances.map((instance) => ({ value: instance.id, label: instance.name })),
+              ]}
+              onChange={(id) => setAutoStartInstanceId(id || undefined)}
+            />
 
             {/* 被删除的自动执行配置提示 */}
             {autoStartRemovedInstanceName && (

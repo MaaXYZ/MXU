@@ -65,6 +65,7 @@ export interface UpdateInfo {
   fileSize?: number;
   filename?: string;
   downloadSource?: 'mirrorchyan' | 'github';
+  sha256?: string; // 与本次 Mirror 酱下载链接配套的摘要
   // MirrorChyan API 错误信息
   errorCode?: number;
   errorMessage?: string;
@@ -183,6 +184,11 @@ export interface AppState {
     task: { name: string; option?: string[]; description?: string },
     options?: { prepend?: boolean },
   ) => SelectedTask | undefined;
+  importTasksToInstance: (
+    instanceId: string,
+    tasks: Omit<SelectedTask, 'id'>[],
+    sourceControllerName?: string,
+  ) => boolean;
   /** v2.3.0: 应用预设配置到实例 */
   applyPreset: (instanceId: string, presetName: string) => void;
   /** v2.3.0: 跳过预设选择（本次会话内该实例不再显示预设选择界面） */
@@ -235,6 +241,12 @@ export interface AppState {
 
   // 任务右键菜单操作
   duplicateTask: (instanceId: string, taskId: string) => void;
+  /** 复制任务到其他配置，返回是否复制成功 */
+  copyTaskToInstance: (
+    sourceInstanceId: string,
+    taskId: string,
+    targetInstanceId: string,
+  ) => boolean;
   moveTaskUp: (instanceId: string, taskId: string) => void;
   moveTaskDown: (instanceId: string, taskId: string) => void;
   moveTaskToTop: (instanceId: string, taskId: string) => void;
@@ -488,6 +500,9 @@ export interface AppState {
   setUpdateCheckLoading: (loading: boolean) => void;
   setShowUpdateDialog: (show: boolean) => void;
 
+  // 保留或放弃失败的镜像都只抑制该版本的自动重试。
+  failedInstall: { version: string; dmg: boolean } | null;
+  setFailedInstall: (failure: AppState['failedInstall']) => void;
   // 下载状态
   downloadStatus: DownloadStatus;
   downloadProgress: DownloadProgress | null;
@@ -504,13 +519,10 @@ export interface AppState {
   installStatus: InstallStatus;
   installError: string | null;
   justUpdatedInfo: JustUpdatedInfo | null;
-  /** 自动安装待执行标记（由 tryAutoInstallUpdate 设置，InstallConfirmModal 消费） */
-  autoInstallPending: boolean;
   setShowInstallConfirmModal: (show: boolean) => void;
   setInstallStatus: (status: InstallStatus) => void;
   setInstallError: (error: string | null) => void;
   setJustUpdatedInfo: (info: JustUpdatedInfo | null) => void;
-  setAutoInstallPending: (pending: boolean) => void;
   resetInstallState: () => void;
 
   // 最近关闭的实例

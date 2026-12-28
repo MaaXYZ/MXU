@@ -249,6 +249,156 @@ test('hotkey placeholders accept both suffix spellings and require referenced mo
   }
 });
 
+test('任务转移按目标控制器和资源禁用不兼容项，且切换控制器不恢复勾选', () => {
+  const pi = {
+    ...project(),
+    controller: [
+      { name: 'Desktop', type: 'Win32' as const },
+      { name: 'Phone', type: 'Adb' as const },
+      { name: 'Tablet', type: 'Adb' as const },
+    ],
+    resource: [
+      { name: 'Base', path: ['./resource'] },
+      { name: 'Other', path: ['./other'] },
+    ],
+    task: [
+      { name: 'Any', entry: 'Any' },
+      { name: 'PhoneOnly', entry: 'Phone', controller: ['Phone'] },
+      { name: 'OtherOnly', entry: 'Other', resource: ['Other'] },
+      { name: 'Mobile', entry: 'Mobile', controller: ['Phone', 'Tablet'] },
+    ],
+  };
+  const app = store.useAppStore;
+  app.setState({ projectInterface: pi });
+  const source = app.getState().createInstance('Source');
+  const target = app.getState().createInstance('Target');
+  app.getState().setSelectedController(source, 'Phone');
+  app.getState().updateInstance(source, {
+    selectedTasks: [
+      { id: 'any', taskName: 'Any', enabled: true, optionValues: {} },
+      { id: 'phone', taskName: 'PhoneOnly', enabled: true, optionValues: {} },
+      { id: 'resource', taskName: 'OtherOnly', enabled: true, optionValues: {} },
+    ],
+  });
+  app.getState().setSelectedController(target, 'Phone');
+  app.getState().setSelectedResource(target, 'Base');
+  const tasks = [
+    { id: 'any', taskName: 'Any', enabled: true, optionValues: {} },
+    { id: 'phone', taskName: 'PhoneOnly', enabled: true, optionValues: {} },
+    { id: 'resource', taskName: 'OtherOnly', enabled: true, optionValues: {} },
+  ];
+  const targetTasks = () =>
+    app.getState().instances.find((item) => item.id === target)!.selectedTasks;
+
+  assert.equal(app.getState().copyTaskToInstance(source, 'phone', target), true);
+  assert.equal(targetTasks().at(-1)?.enabled, true);
+  assert.equal(app.getState().copyTaskToInstance(source, 'resource', target), true);
+  assert.equal(targetTasks().at(-1)?.enabled, false);
+  assert.equal(targetTasks().at(-1)?.enabledByController?.Phone, false);
+
+  const beforeImport = targetTasks().length;
+  assert.equal(
+    app.getState().importTasksToInstance(
+      target,
+      tasks.map(({ id: _id, ...task }) => task),
+      'Desktop',
+    ),
+    true,
+  );
+  const imported = targetTasks().slice(beforeImport);
+  assert.equal(imported.length, tasks.length);
+  const importedPhone = imported.find((task) => task.taskName === 'PhoneOnly');
+  const importedResource = imported.find((task) => task.taskName === 'OtherOnly');
+  assert.equal(importedPhone?.enabled, true);
+  assert.equal(importedResource?.enabled, false);
+  assert.equal(importedResource?.enabledByController?.Phone, false);
+  assert.ok(importedResource);
+  const resourceTask = () => targetTasks().find((task) => task.id === importedResource.id);
+
+  app.getState().setSelectedResource(target, 'Other');
+  assert.equal(resourceTask()?.enabled, false);
+  app.getState().setSelectedResource(target, 'Base');
+  assert.equal(resourceTask()?.enabled, false);
+  app.getState().setSelectedResource(target, 'Other');
+  assert.equal(resourceTask()?.enabled, false);
+  app.getState().setSelectedController(target, 'Desktop');
+  app.getState().setSelectedController(target, 'Phone');
+  assert.equal(resourceTask()?.enabled, false);
+  app.getState().setSelectedResource(target, 'Base');
+  assert.equal(resourceTask()?.enabled, false);
+});
+
+test('不可用控制器和资源不覆盖其他控制器的勾选状态', () => {
+  const pi = {
+    ...project(),
+    controller: [
+      { name: 'Phone', type: 'Adb' as const },
+      { name: 'Tablet', type: 'Adb' as const },
+      { name: 'Desktop', type: 'Win32' as const },
+    ],
+    resource: [
+      { name: 'Base', path: ['./resource'] },
+      { name: 'Other', path: ['./other'] },
+    ],
+    task: [
+      { name: 'Mobile', entry: 'Mobile', controller: ['Phone', 'Tablet'] },
+      { name: 'PhoneOnly', entry: 'Phone', controller: ['Phone'] },
+    ],
+  };
+  const app = store.useAppStore;
+  app.setState({ projectInterface: pi });
+  const instance = app.getState().createInstance('State');
+  app.getState().setSelectedController(instance, 'Phone');
+  app.getState().setSelectedResource(instance, 'Base');
+  app.getState().updateInstance(instance, {
+    selectedTasks: [
+      { id: 'mobile', taskName: 'Mobile', enabled: true, optionValues: {} },
+      { id: 'phone', taskName: 'PhoneOnly', enabled: true, optionValues: {} },
+    ],
+  });
+  const task = (id: string) =>
+    app
+      .getState()
+      .instances.find((item) => item.id === instance)
+      ?.selectedTasks.find((item) => item.id === id);
+
+  app.getState().setSelectedController(instance, 'Desktop');
+  assert.equal(task('mobile')?.enabled, false);
+  assert.equal(task('phone')?.enabled, false);
+
+  app.getState().setSelectedResource(instance, 'Other');
+  app.getState().setSelectedController(instance, 'Tablet');
+  assert.equal(task('mobile')?.enabled, true);
+  app.getState().setSelectedController(instance, 'Phone');
+  assert.equal(task('phone')?.enabled, true);
+  assert.equal(task('mobile')?.enabled, true);
+});
+
+test('copyTaskToInstance refuses copies after the source starts running', () => {
+  const app = store.useAppStore;
+  const pi = { ...project(), task: [{ name: 'Run', entry: 'Node' }] };
+  app.setState({ projectInterface: pi });
+  const source = app.getState().createInstance('Source');
+  const target = app.getState().createInstance('Target');
+  app.getState().updateInstance(target, { selectedTasks: [] });
+  app.getState().updateInstance(source, {
+    selectedTasks: [
+      {
+        id: 'copy-source-task',
+        taskName: 'Run',
+        enabled: true,
+        optionValues: {},
+      },
+    ],
+  });
+  app.getState().updateInstance(source, { isRunning: true });
+  assert.equal(app.getState().copyTaskToInstance(source, 'copy-source-task', target), false);
+  assert.equal(
+    app.getState().instances.find((item) => item.id === target)?.selectedTasks.length,
+    0,
+  );
+});
+
 test('invalid hotkeys cannot change a pending task or append a task to an active run', () => {
   const shortcut = {
     type: 'hotkey' as const,

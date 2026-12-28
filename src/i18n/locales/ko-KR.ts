@@ -645,6 +645,13 @@ export default {
     noResults: '일치하는 작업을 찾을 수 없습니다',
     alreadyAdded: '추가됨',
     collapse: '패널 접기',
+    importFromClipboard: '클립보드에서 가져오기',
+    importTaskSuccess: '작업 {{count}}개를 가져왔습니다',
+    importTaskFailed: '가져오기 실패: 잘못된 형식',
+    importClipboardReadFailed:
+      '가져오기 실패: 클립보드를 읽을 수 없습니다. 접근 권한을 확인해 주세요.',
+    importTaskNotFound: '가져오기 실패: 작업 「{{taskName}}」이(가) 없습니다',
+    importIsTabConfig: '가져오기 실패: 전체 설정입니다. 「설정 가져오기」를 사용해 주세요',
     specialTasks: '특수 작업',
     pretasks: '사전 작업',
     allSpecialTasksAdded: '모두 추가됨',
@@ -752,6 +759,9 @@ export default {
     tabBarTitle: '여러 구성 관리',
     tabBarMessage:
       '상단 탭을 사용하여 구성을 새로 만들거나 전환할 수 있습니다. 예를 들어 하나는 일상 자동화용, 다른 하나는 실시간 유틸리티용으로 사용하며, 각 구성은 독립적인 작업과 기기 설정을 가집니다.',
+    taskOptionsTitle: '접힌 옵션 펼치기',
+    taskOptionsMessage:
+      '하위 옵션이 있는 옵션은 기본적으로 접혀 있습니다. 옵션 옆의 화살표를 클릭하면 하위 옵션을 펼쳐 더 많은 설정을 확인할 수 있습니다.',
     next: '다음',
     prev: '이전',
     gotIt: '알겠습니다',
@@ -862,7 +872,14 @@ export default {
       'macOS 앱 번들 내부를 덮어쓰는 업데이트는 지원하지 않습니다. 앱을 종료하고 새 버전 전체를 설치하세요. 파일을 수동으로 교체한 경우 다시 서명해야 합니다. 다운로드한 업데이트 파일은 유지됩니다.',
     installNow: '지금 설치',
     installUpdate: '업데이트 설치',
+    dmgManual: '앱 폴더에 쓸 수 없습니다. Finder에서 디스크 이미지를 열고 수동으로 설치하세요.',
+    discardDmg: '업데이트 취소',
+    dmgBusy: '작업이 끝난 후 업데이트하세요.',
+    dmgFailed:
+      '업데이트를 확인하거나 설치하지 못했습니다. 기존 앱과 디스크 이미지는 유지됩니다. dmg-update.log를 확인하세요.',
+    dmgRestored: '새 버전을 시작할 수 없어 이전 버전을 복원했습니다.',
     installStages: {
+      preparingDmg: '디스크 이미지를 확인하고 다시 시작할 준비 중…',
       extracting: '압축 해제 중...',
       checking: '업데이트 유형 확인 중...',
       applying: '업데이트 적용 중...',
@@ -974,7 +991,16 @@ export default {
 
     // 작업 컨텍스트 메뉴
     addTask: '작업 추가',
-    duplicateTask: '작업 복제',
+    copyTaskTo: '작업 복사…',
+    createTaskCopy: '사본 만들기',
+    copyTaskToClipboard: '클립보드에 복사',
+    copyTaskToSuccess: '「{{tabName}}」에 복사되었습니다',
+    copyTaskToFailed: '복사 실패',
+    copyTaskToClipboardSuccess: '작업이 클립보드에 복사되었습니다',
+    copyTaskToClipboardFailed: '복사 실패: 클립보드에 쓸 수 없습니다',
+    copyTaskShareHint: '{{projectName}} 의 「{{taskName}}」 작업 공유해요~',
+    copyTaskShareFooter:
+      '👆 이 메시지를 복사해서 {{projectName}} 의 작업 추가 패널에서 「클립보드에서 가져오기」를 누르면 바로 사용할 수 있어요',
     deleteTask: '작업 삭제',
     renameTask: '작업 이름 변경',
     enableTask: '작업 활성화',
