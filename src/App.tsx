@@ -492,6 +492,13 @@ function AppContent() {
           getState: useAppStore.getState,
           checkAndPrepareDownload,
           onResult: handleAutoUpdateCheckResult,
+          onRetainedPackageCdkError: (code) => {
+            log.warn(`更新检查返回错误: code=${code}`);
+            toast.error(i18n.t(`mirrorChyan.errors.${code}`), {
+              id: 'mirrorchyan-retained-package-cdk-error',
+              duration: 12000,
+            });
+          },
           isCancelled,
         });
       } catch (err) {
