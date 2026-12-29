@@ -20,6 +20,7 @@ import {
   type RunHistoryLog,
   type RunHistoryRecord,
   type RunHistoryResult,
+  type RunHistoryTask,
   type RunHistoryTaskStatus,
 } from '@/services/runHistoryService';
 import { loggers } from '@/utils/logger';
@@ -33,7 +34,7 @@ const OTHER_GROUP = 'other';
 interface LogGroup {
   key: string;
   label: string;
-  status?: RunHistoryTaskStatus;
+  task?: RunHistoryTask;
   logs: RunHistoryLog[];
 }
 
@@ -89,7 +90,7 @@ function buildGroups(
     groups.push({
       key: `task-${task.maaTaskId}`,
       label: task.name,
-      status: task.status,
+      task,
       logs: byTask.get(task.maaTaskId) ?? [],
     });
   }
@@ -98,14 +99,22 @@ function buildGroups(
 }
 
 function defaultExpandedKeys(record: RunHistoryRecord, groups: LogGroup[]): Set<string> {
-  const failed = groups.filter((group) => group.status === 'failed').map((group) => group.key);
+  const failed = groups
+    .filter((group) => group.task?.status === 'failed')
+    .map((group) => group.key);
   if (failed.length > 0) return new Set(failed);
   // 没有任务信息时（如启动失败）直接展开全部日志
   if (record.tasks.length === 0) return new Set(groups.map((group) => group.key));
   return new Set();
 }
 
-function RunHistoryDetail({ record, onBack }: { record: RunHistoryRecord; onBack: () => void }) {
+export function RunHistoryDetail({
+  record,
+  onBack,
+}: {
+  record: RunHistoryRecord;
+  onBack: () => void;
+}) {
   const { t, i18n } = useTranslation();
   const groups = useMemo(
     () =>
@@ -175,6 +184,7 @@ function RunHistoryDetail({ record, onBack }: { record: RunHistoryRecord; onBack
         {groups.map((group) => {
           const hasLogs = group.logs.length > 0;
           const isOpen = hasLogs && expanded.has(group.key);
+          const duration = group.task && formatDuration(group.task, t);
           return (
             <div key={group.key}>
               <button
@@ -197,15 +207,11 @@ function RunHistoryDetail({ record, onBack }: { record: RunHistoryRecord; onBack
                 ) : (
                   <span className="w-3.5 shrink-0" />
                 )}
-                {group.status && <TaskStatusIcon status={group.status} />}
+                {group.task && <TaskStatusIcon status={group.task.status} />}
                 <span className="min-w-0 flex-1 truncate">{group.label}</span>
-                <span className="text-text-muted shrink-0 tabular-nums">
-                  {hasLogs
-                    ? t('logs.history.logCount', { count: group.logs.length })
-                    : group.status === 'pending'
-                      ? t('logs.history.notRun')
-                      : null}
-                </span>
+                {duration && (
+                  <span className="text-text-muted shrink-0 tabular-nums">{duration}</span>
+                )}
               </button>
               {isOpen && (
                 <div className="ml-3 pl-2 border-l border-border/60 mb-1">
@@ -231,12 +237,12 @@ function RunHistoryDetail({ record, onBack }: { record: RunHistoryRecord; onBack
   );
 }
 
-/** 运行用时，如 45秒 / 12分30秒 / 1小时05分 */
-function formatDuration(record: RunHistoryRecord, t: TFunction) {
-  const totalSeconds = Math.max(
-    0,
-    Math.round((new Date(record.endedAt).getTime() - new Date(record.startedAt).getTime()) / 1000),
-  );
+/** 运行或单个任务的用时。旧记录和回调不完整的任务留空。 */
+function formatDuration(record: RunHistoryRecord | RunHistoryTask, t: TFunction) {
+  if (!record.startedAt || !record.endedAt) return null;
+  const elapsed = Date.parse(record.endedAt) - Date.parse(record.startedAt);
+  if (!Number.isFinite(elapsed) || elapsed < 0) return null;
+  const totalSeconds = Math.round(elapsed / 1000);
   const h = Math.floor(totalSeconds / 3600);
   const m = Math.floor((totalSeconds % 3600) / 60);
   const sec = totalSeconds % 60;

@@ -17,10 +17,16 @@ const log = loggers.task;
 export type RunHistoryResult = 'succeeded' | 'failed' | 'stopped';
 export type RunHistoryTaskStatus = TaskCallbackResult | 'running' | 'pending';
 
-export interface RunHistoryTask {
+interface TaskProgress {
+  name?: string;
+  status: RunHistoryTaskStatus;
+  startedAt?: string;
+  endedAt?: string;
+}
+
+export interface RunHistoryTask extends TaskProgress {
   maaTaskId: number;
   name: string;
-  status: RunHistoryTaskStatus;
 }
 
 export interface RunHistoryLog {
@@ -54,8 +60,7 @@ interface ActiveRun {
   id: string;
   startedAt: Date;
   currentTaskId: number | null;
-  taskNames: Map<number, string>;
-  taskStatus: Map<number, 'running' | TaskCallbackResult>;
+  tasks: Map<number, TaskProgress>;
   logs: RunHistoryLog[];
   mapping: Record<number, string>;
   statuses: Record<string, TaskRunStatus>;
@@ -79,8 +84,7 @@ function ensureRun(instanceId: string): ActiveRun | null {
       id: `${startedAt.getTime()}-${Math.random().toString(36).slice(2, 8)}`,
       startedAt,
       currentTaskId: null,
-      taskNames: new Map(),
-      taskStatus: new Map(),
+      tasks: new Map(),
       logs: [],
       mapping: {},
       statuses: {},
@@ -103,26 +107,26 @@ function buildRecord(
 ): RunHistoryRecord {
   const selectedTasks =
     state.instances.find((instance) => instance.id === instanceId)?.selectedTasks ?? [];
-  const maaTaskIds = new Set([...Object.keys(run.mapping).map(Number), ...run.taskStatus.keys()]);
+  const maaTaskIds = new Set([...Object.keys(run.mapping).map(Number), ...run.tasks.keys()]);
 
   const tasks = [...maaTaskIds]
     .sort((a, b) => a - b)
     .map((maaTaskId): RunHistoryTask => {
       const selectedTaskId = run.mapping[maaTaskId];
-      const callbackStatus = run.taskStatus.get(maaTaskId);
-      let status = callbackStatus ?? toTaskStatus(run.statuses[selectedTaskId]);
+      const progress = run.tasks.get(maaTaskId);
+      let status = progress?.status ?? toTaskStatus(run.statuses[selectedTaskId]);
       // 停止时后端会把未完成的任务都标成失败，没收到开始回调的任务实际是未执行
-      if (run.stopRequested && !callbackStatus && status === 'failed') status = 'pending';
+      if (run.stopRequested && !progress && status === 'failed') status = 'pending';
       // 运行已结束但任务没有收到结束回调，视为中途失败
       if (finished && status === 'running') status = 'failed';
       const selectedTask = selectedTasks.find((task) => task.id === selectedTaskId);
       const name =
-        run.taskNames.get(maaTaskId) ||
+        progress?.name ||
         state.taskIdToName[maaTaskId] ||
         selectedTask?.customName ||
         selectedTask?.taskName ||
         `#${maaTaskId}`;
-      return { maaTaskId, name, status };
+      return { ...progress, maaTaskId, name, status };
     });
 
   let result: RunHistoryResult;
@@ -234,8 +238,7 @@ export function markRunTaskStarted(instanceId: string, maaTaskId: number, name?:
   const run = activeRuns.get(instanceId);
   if (!run) return;
   run.currentTaskId = maaTaskId;
-  run.taskStatus.set(maaTaskId, 'running');
-  if (name) run.taskNames.set(maaTaskId, name);
+  run.tasks.set(maaTaskId, { name, status: 'running', startedAt: new Date().toISOString() });
 }
 
 /** 任务结束回调：需在写入"任务完成/失败"日志之后调用 */
@@ -246,7 +249,11 @@ export function markRunTaskFinished(
 ) {
   const run = activeRuns.get(instanceId);
   if (!run) return;
-  run.taskStatus.set(maaTaskId, result);
+  run.tasks.set(maaTaskId, {
+    ...run.tasks.get(maaTaskId),
+    status: result,
+    endedAt: new Date().toISOString(),
+  });
   if (run.currentTaskId === maaTaskId) run.currentTaskId = null;
 }
 
