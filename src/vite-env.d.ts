@@ -23,7 +23,7 @@ declare module 'driver.js' {
   }
 
   export interface DriverStep {
-    element: string;
+    element: string | Element | (() => Element);
     popover: {
       title: string;
       description: string;

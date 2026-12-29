@@ -48,7 +48,7 @@ export function ChildSessionProgramHint({
 // ---------------------------------------------------------------------------
 
 export interface ListItemMenuLabels {
-  duplicate: string;
+  duplicate?: string;
   rename: string;
   enable: string;
   disable: string;
@@ -76,7 +76,9 @@ export interface ListItemMenuConfig {
   /** 项目不可修改（如实例运行中） */
   isLocked: boolean;
 
-  onDuplicate: () => void;
+  /** 自定义「复制」菜单项（如任务菜单的「复制任务到…」子菜单），传入后忽略 labels.duplicate 与 onDuplicate */
+  duplicateItem?: MenuItem;
+  onDuplicate?: () => void;
   onRename: () => void;
   onToggle: () => void;
   onExpand: () => void;
@@ -91,9 +93,9 @@ export function buildListItemMenuItems(cfg: ListItemMenuConfig): MenuItem[] {
   const { labels, isEnabled, isExpanded, canExpand = true, isFirst, isLast, isLocked } = cfg;
 
   return [
-    {
+    cfg.duplicateItem ?? {
       id: 'duplicate',
-      label: labels.duplicate,
+      label: labels.duplicate ?? '',
       icon: Copy,
       disabled: isLocked,
       onClick: cfg.onDuplicate,

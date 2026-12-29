@@ -43,10 +43,16 @@ export async function appendTaskIfRunning(
   taskId: string,
   displayName: string,
 ) {
-  // 新增时用户还没机会修改默认的关机或结束进程选项，只加入列表。
-  if (entry === MXU_POWER_ENTRY || entry === MXU_KILLPROC_ENTRY) return;
   const getInstance = () => useAppStore.getState().instances.find((item) => item.id === instanceId);
-  if (!getInstance()?.isRunning || stopPromises.has(instanceId)) return;
+  const instance = getInstance();
+  if (!instance?.isRunning || stopPromises.has(instanceId)) return;
+
+  // 新增时用户还没机会修改默认的关机或结束进程选项，只加入列表。
+  if (entry === MXU_POWER_ENTRY || entry === MXU_KILLPROC_ENTRY) {
+    return instance.selectedTasks.some((task) => task.id === taskId && task.enabled)
+      ? 'deferred'
+      : undefined;
+  }
 
   // 每个实例按添加顺序提交。停止或收到其他客户端的空闲状态后，旧队列不能跨到下一次运行。
   const queue = appendQueues.get(instanceId) ?? {

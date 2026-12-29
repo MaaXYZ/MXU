@@ -21,6 +21,8 @@ pub mod app_config;
 mod callback_lifecycle;
 pub mod controller_display;
 mod custom_controller;
+#[cfg(target_os = "macos")]
+pub mod dmg;
 pub mod download;
 pub mod file_ops;
 pub mod focus;
@@ -28,6 +30,8 @@ pub mod ios;
 pub mod log_secrets;
 pub mod maa_agent;
 pub mod maa_core;
+#[cfg(target_os = "macos")]
+pub mod macos_instance;
 pub mod notification;
 pub mod pi_controller;
 mod pre_action_stops;

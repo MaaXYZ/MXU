@@ -21,8 +21,6 @@ export { ScreenshotPanel } from './ScreenshotPanel';
 export { LogsPanel } from './LogsPanel';
 export { SettingsPage } from './SettingsPage';
 export { AutoWelcomeDialog, ManualWelcomeDialog } from './WelcomeDialog';
-export { DeviceSelector } from './DeviceSelector';
-export { ResourceSelector } from './ResourceSelector';
 export { ConnectionPanel } from './ConnectionPanel';
 export { DashboardView } from './DashboardView';
 export { SchedulePanel } from './SchedulePanel';

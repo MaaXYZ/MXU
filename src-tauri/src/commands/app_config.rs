@@ -207,21 +207,8 @@ impl AppConfigState {
         *self.data_path.lock().unwrap() = data_dir.to_string_lossy().to_string();
 
         let project_name = self.project_name.lock().unwrap().clone();
-        let sanitized_filename = make_config_filename(project_name.as_deref());
         let config_dir = data_dir.join("config");
-        let config_filename = project_name
-            .as_deref()
-            .and_then(|name| {
-                if name.contains(['/', '\\', '\0', ':']) {
-                    return None;
-                }
-                let filename = format!("mxu-{}.json", name);
-                // 两份都存在时沿用桌面端；仅旧 Web 文件存在时保持兼容；新项目沿用原桌面命名。
-                (config_dir.join(&filename).is_file()
-                    || !config_dir.join(&sanitized_filename).exists())
-                .then_some(filename)
-            })
-            .unwrap_or(sanitized_filename);
+        let config_filename = config_filename(&config_dir, project_name.as_deref());
         *self.config_filename.lock().unwrap() = Some(config_filename.clone());
         let config_path = data_dir.join("config").join(&config_filename);
 
@@ -617,7 +604,7 @@ fn is_corrupt_content(content: &str) -> bool {
 }
 
 /// 判断 JSON 是否是结构上可用的 MXU 配置（与前端 `isValidMxuConfig` 保持一致）
-fn is_valid_mxu_config(value: &serde_json::Value) -> bool {
+pub(super) fn is_valid_mxu_config(value: &serde_json::Value) -> bool {
     value.get("version").and_then(|v| v.as_str()).is_some()
         && value.get("instances").and_then(|v| v.as_array()).is_some()
         && value.get("settings").and_then(|v| v.as_object()).is_some()
@@ -710,6 +697,21 @@ fn prune_backups(data_path: &Path, config_filename: &str) {
             ),
         }
     }
+}
+
+pub(super) fn config_filename(config_dir: &Path, project_name: Option<&str>) -> String {
+    let sanitized_filename = make_config_filename(project_name);
+    project_name
+        .and_then(|name| {
+            if name.contains(['/', '\\', '\0', ':']) {
+                return None;
+            }
+            let filename = format!("mxu-{}.json", name);
+            // 两份都存在时沿用桌面端；仅旧 Web 文件存在时保持兼容；新项目沿用原桌面命名。
+            (config_dir.join(&filename).is_file() || !config_dir.join(&sanitized_filename).exists())
+                .then_some(filename)
+        })
+        .unwrap_or(sanitized_filename)
 }
 
 pub(crate) fn make_config_filename(project_name: Option<&str>) -> String {

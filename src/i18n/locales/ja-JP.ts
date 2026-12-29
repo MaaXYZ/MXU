@@ -662,6 +662,15 @@ export default {
     pretasks: '事前タスク',
     allSpecialTasksAdded: 'すべて追加済み',
     collapse: 'パネルを閉じる',
+    importFromClipboard: 'クリップボードからインポート',
+    taskDeferred:
+      '「{{taskName}}」を追加しました。今回は実行せず、次回の開始時に設定に従って実行します。',
+    importTaskSuccess: '{{count}} 件のタスクをインポートしました',
+    importTaskFailed: 'インポート失敗：無効な形式',
+    importClipboardReadFailed:
+      'インポート失敗：クリップボードを読み取れません。アクセス権限を確認してください',
+    importTaskNotFound: 'インポート失敗：タスク「{{taskName}}」が存在しません',
+    importIsTabConfig: 'インポート失敗：これは設定全体です。「設定をインポート」を使用してください',
     ungroupedTasks: 'その他',
     resizeHandleAriaLabel: 'タスク追加パネルの高さを調整',
   },
@@ -768,6 +777,9 @@ export default {
     tabBarTitle: '複数の設定を管理',
     tabBarMessage:
       '上部のタブから設定を新規作成・切り替えできます。例えば、日常の自動化用とリアルタイムツール用など、それぞれ独立したタスクとデバイス設定を持てます。',
+    taskOptionsTitle: '折りたたまれたオプションを展開',
+    taskOptionsMessage:
+      '子オプションがあるオプションは既定で折りたたまれています。オプション横の矢印をクリックすると子オプションを展開し、詳細設定を確認できます。',
     next: '次へ',
     prev: '前へ',
     gotIt: '了解しました',
@@ -880,7 +892,15 @@ export default {
       'macOS アプリ内の上書き更新はできません。アプリを終了して新しいバージョン全体をインストールしてください。手動でファイルを置き換えた場合は再署名が必要です。ダウンロード済みの更新ファイルは保持されます。',
     installNow: '今すぐインストール',
     installUpdate: 'アップデートをインストール',
+    dmgManual:
+      'アプリのフォルダに書き込めません。Finder でディスクイメージを開き、手動でインストールしてください。',
+    discardDmg: '今回の更新を破棄',
+    dmgBusy: 'タスク完了後に更新してください。',
+    dmgFailed:
+      '更新の検証またはインストールに失敗しました。元のアプリとディスクイメージは保持されています。詳細は dmg-update.log をご確認ください。',
+    dmgRestored: '新しいバージョンを起動できなかったため、前のバージョンに戻しました。',
     installStages: {
+      preparingDmg: 'ディスクイメージを検証し、再起動を準備しています…',
       extracting: '解凍中...',
       checking: 'アップデートタイプを確認中...',
       applying: 'アップデートを適用中...',
@@ -993,7 +1013,16 @@ export default {
 
     // タスクのコンテキストメニュー
     addTask: 'タスクを追加',
-    duplicateTask: 'タスクを複製',
+    copyTaskTo: 'タスクをコピー…',
+    createTaskCopy: 'コピーを作成',
+    copyTaskToClipboard: 'クリップボードにコピー',
+    copyTaskToSuccess: '「{{tabName}}」にコピーしました',
+    copyTaskToFailed: 'コピー失敗',
+    copyTaskToClipboardSuccess: 'タスクをクリップボードにコピーしました',
+    copyTaskToClipboardFailed: 'コピー失敗：クリップボードに書き込めません',
+    copyTaskShareHint: '{{projectName}} の「{{taskName}}」タスクをシェアするよ～',
+    copyTaskShareFooter:
+      '👆 このメッセージをコピーして、{{projectName}} のタスク追加パネルで「クリップボードからインポート」を押すだけでOK',
     deleteTask: 'タスクを削除',
     renameTask: 'タスク名を変更',
     enableTask: 'タスクを有効化',

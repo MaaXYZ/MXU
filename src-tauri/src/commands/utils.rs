@@ -196,6 +196,10 @@ pub(super) fn acquire_task_start(
         let permit = completion.acquire_start();
         let abandoned = {
             let mut instances = maa_state.instances.lock().map_err(|e| e.to_string())?;
+            #[cfg(target_os = "macos")]
+            if super::dmg::committing() {
+                return Err("TASKER_STOPPING".into());
+            }
             let instance = instances.get_mut(instance_id).ok_or("INSTANCE_REPLACED")?;
             if !Arc::ptr_eq(&instance.run_completion, completion) {
                 return Err("INSTANCE_REPLACED".into());
@@ -494,6 +498,9 @@ pub fn get_logs_dir() -> PathBuf {
 /// 获取运行时项目目录（内部使用）：macOS `.app` 内没有 `interface.json` 时为 `.app` 所在目录，否则为可执行文件所在目录。
 pub fn get_exe_directory() -> Result<PathBuf, String> {
     let exe_path = std::env::current_exe().map_err(|e| format!("获取 exe 路径失败: {}", e))?;
+    // Finder、LaunchAgent 和指向二进制文件的符号链接应当解析到同一个项目。
+    #[cfg(target_os = "macos")]
+    let exe_path = exe_path.canonicalize().unwrap_or(exe_path);
     project_dir_for_executable(&exe_path).ok_or_else(|| "无法获取 exe 所在目录".to_string())
 }
 
@@ -514,7 +521,7 @@ fn project_dir_for_executable(exe_path: &std::path::Path) -> Option<PathBuf> {
 }
 
 #[cfg(any(target_os = "macos", test))]
-fn macos_app_bundle(exe_path: &std::path::Path) -> Option<PathBuf> {
+pub(super) fn macos_app_bundle(exe_path: &std::path::Path) -> Option<PathBuf> {
     let macos_dir = exe_path.parent()?;
     if macos_dir.file_name()? != "MacOS" {
         return None;
