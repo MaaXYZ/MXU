@@ -113,6 +113,44 @@ test('appends are posted in click order even when the first state check is slow'
   );
 });
 
+for (const first of [false, null] as const) {
+  test(`the first running check returns ${first} while another append is queued`, async (t) => {
+    markRunning();
+    const checks = t.mock.method(maaService, 'isRunning', async () => true);
+    checks.mock.mockImplementationOnce(async () => first);
+    const posts = t.mock.method(maaService, 'runTask', async () => 1);
+
+    await Promise.all([appendDelay(), appendDelay()]);
+    const tasks = store.getState().instances[0].selectedTasks;
+    assert.equal(tasks.length, 2);
+    assert.equal(posts.mock.callCount(), first === false ? 0 : 1);
+    assert.equal(checks.mock.callCount(), first === false ? 1 : 2);
+    if (first === null) assert.equal(posts.mock.calls[0].arguments[3], tasks[1].id);
+  });
+}
+
+test('a late idle response cannot cancel appends in a replacement queue', async (t) => {
+  markRunning();
+  const old = deferred<boolean>();
+  const fresh = deferred<boolean>();
+  const checks = t.mock.method(maaService, 'isRunning', () => fresh.promise);
+  checks.mock.mockImplementationOnce(() => old.promise);
+  const posts = t.mock.method(maaService, 'runTask', async () => 1);
+  const pending = appendDelay();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  store.getState().updateInstance(instanceId, { isRunning: false });
+  store.getState().updateInstance(instanceId, { isRunning: true });
+  const next = appendDelay();
+  old.resolve(false);
+  await pending;
+  fresh.resolve(true);
+  await next;
+
+  assert.equal(posts.mock.callCount(), 1);
+  assert.equal(posts.mock.calls[0].arguments[3], store.getState().instances[0].selectedTasks[1].id);
+});
+
 test('a timed-out state check does not block the next append or submit late', async (t) => {
   markRunning();
   t.mock.timers.enable({ apis: ['setTimeout'] });

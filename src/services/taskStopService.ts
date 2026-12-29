@@ -72,7 +72,10 @@ export async function appendTaskIfRunning(
   };
   const pending = queue.tail
     .then(async () => {
-      if (!currentTask() || (await checkRunning(instanceId)) !== true) return;
+      if (!currentTask()) return;
+      const running = await checkRunning(instanceId);
+      if (running === false && appendQueues.get(instanceId) === queue) cancelAppends(instanceId);
+      if (running !== true) return;
       const task = currentTask();
       if (!task) return;
 
