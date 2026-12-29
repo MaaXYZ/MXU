@@ -86,6 +86,7 @@ import {
 import { captureRunLog } from '@/services/runHistoryService';
 import { cacheTaskEnabledForController } from '@/utils/taskControllerCache';
 import { TaskViewStateSync } from '@/utils/taskViewStateSync';
+import { detectNewTaskOptions } from '@/utils/taskOptionChanges';
 import { isPresetCompatible } from '@/utils/presetCompatibility';
 import { setLogSecretProvider, redactLogText } from '@/utils/logSecrets';
 // 从独立模块导入类型和辅助函数
@@ -1467,6 +1468,23 @@ export const useAppStore = create<AppState>()(
       })),
     clearNewTaskNames: () => set({ newTaskNames: [] }),
 
+    knownTaskOptions: {},
+    newTaskOptions: {},
+    markTaskOptionsRead: (taskName) =>
+      set((state) => {
+        const added = state.newTaskOptions[taskName];
+        if (!Array.isArray(added) || !added.length) return state;
+        const newTaskOptions = { ...state.newTaskOptions };
+        delete newTaskOptions[taskName];
+        return {
+          newTaskOptions,
+          knownTaskOptions: {
+            ...state.knownTaskOptions,
+            [taskName]: [...state.knownTaskOptions[taskName], ...added],
+          },
+        };
+      }),
+
     // 国际化文本解析
     resolveI18nText: (text, lang) => {
       if (!text) return '';
@@ -1785,6 +1803,7 @@ export const useAppStore = create<AppState>()(
         })),
         // 记录新增任务，并在有新增时自动展开添加任务面板
         newTaskNames: detectedNewTaskNames,
+        ...detectNewTaskOptions(pi, config, instances),
         showAddTaskPanel: detectedNewTaskNames.length > 0,
         // v2.3.0: 恢复预设初始化标记
         presetInitialized: config.presetInitialized ?? false,
@@ -2802,6 +2821,7 @@ function generateConfig(): MxuConfig {
     })),
     interfaceTaskSnapshot: state.projectInterface?.task.map((t) => t.name) || [],
     newTaskNames: state.newTaskNames,
+    knownTaskOptions: state.knownTaskOptions,
     lastActiveInstanceId: state.activeInstanceId || undefined,
     // 保存预设初始化标记
     presetInitialized: state.presetInitialized || undefined,
@@ -2883,6 +2903,11 @@ useAppStore.subscribe(
   },
   { equalityFn: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
 );
+
+// 选项快照可能很大，独立按引用订阅，避免日志等高频更新重复序列化整份快照。
+useAppStore.subscribe((state) => state.knownTaskOptions, debouncedSaveConfig, {
+  equalityFn: (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b),
+});
 
 /**
  * 立即将当前状态序列化为 MxuConfig（不触发防抖保存）。

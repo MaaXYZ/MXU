@@ -338,6 +338,8 @@ export default {
     removeConfirmMessage: 'Are you sure you want to delete this task?',
     rename: 'Rename',
     clickToToggle: 'Click to toggle',
+    newOption: 'New option',
+    newOptionsHint: 'New options include {{names}}. Click the dot to mark as read.',
     runOnceHint: 'Run once: included in the next start only',
     renameTask: 'Rename Task',
     customName: 'Custom Name',

@@ -304,6 +304,17 @@
 .option-row {
   min-height: 2.25rem;
 }
+/* 折叠时沿用已渲染的选中分支，将子项提醒显示在展开箭头上。 */
+.option-fields:has(> [inert] [data-new-option]) > .option-row .option-collapse-arrow::after {
+  content: '';
+  position: absolute;
+  top: 0.125rem;
+  right: 0.125rem;
+  width: 0.375rem;
+  height: 0.375rem;
+  border-radius: 50%;
+  background: var(--color-error);
+}
 .option-choice-grid {
   display: grid;
   grid-template-columns: repeat(

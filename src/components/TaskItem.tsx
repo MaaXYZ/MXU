@@ -23,7 +23,7 @@ import { getCurrentControllerAndResource } from '@/stores/helpers';
 import { maaService } from '@/services/maaService';
 import { useResolvedContent } from '@/services/contentResolver';
 import { generateTaskPipelineOverride } from '@/utils';
-import { OptionEditor, SwitchGrid, switchHasNestedOptions } from './OptionEditor';
+import { NewOptionKeys, OptionEditor, SwitchGrid, switchHasNestedOptions } from './OptionEditor';
 import { ContextMenu, useContextMenu } from './ContextMenu';
 import { Tooltip } from './ui/Tooltip';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -718,6 +718,11 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
       : resolveI18nText(taskDef.label, langKey) || taskDef.name
     : '';
   const displayName = task.customName || originalLabel;
+  const newOptions = useAppStore((state) => {
+    const keys = state.newTaskOptions[task.taskName];
+    return Array.isArray(keys) ? keys : undefined;
+  });
+  const markTaskOptionsRead = useAppStore((state) => state.markTaskOptionsRead);
   const hasOptions = !!taskDef?.option && taskDef.option.length > 0;
   // 判断是否有描述内容（包括正在加载的情况）
   const hasDescription = !!resolvedDescription.html || resolvedDescription.loading;
@@ -1091,6 +1096,25 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
 
   if (!taskDef) return null;
 
+  const newOptionLabels = newOptions && [...new Set(newOptions.map(resolveKeyLabel))];
+  const newOptionsHint =
+    newOptionLabels &&
+    t('taskItem.newOptionsHint', {
+      names: newOptionLabels.slice(0, 5).join(' · ') + (newOptionLabels.length > 5 ? '…' : ''),
+    });
+  const optionReminder = newOptionsHint && (
+    <Tooltip content={newOptionsHint}>
+      <button
+        type="button"
+        aria-label={newOptionsHint}
+        className="flex size-6 shrink-0 items-center justify-center rounded-full hover:bg-error/10 focus-visible:outline-accent"
+        onClick={() => markTaskOptionsRead(task.taskName)}
+      >
+        <span className="size-2 rounded-full bg-error" />
+      </button>
+    </Tooltip>
+  );
+
   // 状态指示器颜色
   const getStatusIndicatorClass = (): string => {
     switch (taskRunStatus) {
@@ -1138,6 +1162,7 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
 
           {/* 任务名称 - 紧凑显示 */}
           <span className="text-xs text-text-muted/70 truncate">{displayName}</span>
+          {optionReminder}
         </div>
 
         {/* 右键菜单 */}
@@ -1270,6 +1295,8 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
                     </span>
                   )}
                 </div>
+
+                {optionReminder}
 
                 {/* 不带选项的任务：直接显示不兼容警告 */}
                 {!canExpand && isIncompatible && (
@@ -1427,15 +1454,17 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
               )}
               {/* 选项列表 - 仅在有选项时显示 */}
               {hasOptions && (
-                <OptionListRenderer
-                  instanceId={instanceId}
-                  taskId={task.id}
-                  optionKeys={taskDef.option || []}
-                  optionValues={task.optionValues}
-                  disabled={!canEditOptions || isIncompatible}
-                  currentControllerName={currentControllerName}
-                  currentResourceName={currentResourceName}
-                />
+                <NewOptionKeys value={newOptions}>
+                  <OptionListRenderer
+                    instanceId={instanceId}
+                    taskId={task.id}
+                    optionKeys={taskDef.option || []}
+                    optionValues={task.optionValues}
+                    disabled={!canEditOptions || isIncompatible}
+                    currentControllerName={currentControllerName}
+                    currentResourceName={currentResourceName}
+                  />
+                </NewOptionKeys>
               )}
             </div>
           </div>

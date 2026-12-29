@@ -321,6 +321,8 @@ export default {
     removeConfirmMessage: '이 작업을 삭제하시겠습니까?',
     rename: '이름 변경',
     clickToToggle: '클릭하여 전환',
+    newOption: '새 옵션',
+    newOptionsHint: '새 옵션 {{names}}이(가) 추가되었습니다. 점을 클릭하면 읽음으로 표시됩니다.',
     runOnceHint: '1회 실행: 다음 시작 시 한 번만 실행',
     renameTask: '작업 이름 변경',
     customName: '사용자 지정 이름',

@@ -1,5 +1,12 @@
 import { PiDescription, PiIcon as AsyncIcon } from './PiContent';
-import { useState, useMemo, type KeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react';
+import {
+  createContext,
+  useContext,
+  useState,
+  useMemo,
+  type KeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { useAppStore } from '@/stores/appStore';
 import { useResolvedContent } from '@/services/contentResolver';
@@ -14,6 +21,24 @@ import { getCheckboxMaxCount, getCheckboxMinCount } from '@/utils/checkboxOption
 import { SwitchButton, TextInput, FileInput, TimeInput, HotkeyInput } from './FormControls';
 import { SelectDropdown } from './ui/SelectDropdown';
 import { Tooltip } from './ui/Tooltip';
+
+/** 仅任务卡片提供，嵌套选项和开关网格共用同一组提醒。 */
+export const NewOptionKeys = createContext<readonly string[] | undefined>(undefined);
+
+function NewOptionDot({ optionKey }: { optionKey: string }) {
+  const keys = useContext(NewOptionKeys);
+  const { t } = useTranslation();
+  if (!keys?.includes(optionKey)) return null;
+  return (
+    <span
+      data-new-option
+      role="img"
+      aria-label={t('taskItem.newOption')}
+      title={t('taskItem.newOption')}
+      className="inline-block size-1.5 shrink-0 rounded-full bg-error ring-1 ring-bg-secondary"
+    />
+  );
+}
 
 /** 判断 switch 类型的选项是否有子选项 */
 export function switchHasNestedOptions(optionDef: OptionDefinition): boolean {
@@ -53,7 +78,7 @@ function OptionCollapseArrow({
       aria-expanded={!collapsed}
       aria-label={collapsed ? t('optionEditor.expandOptions') : t('optionEditor.collapseOptions')}
       title={collapsed ? t('optionEditor.expandOptions') : t('optionEditor.collapseOptions')}
-      className="p-1 rounded hover:bg-bg-hover flex-shrink-0 disabled:cursor-not-allowed disabled:opacity-50"
+      className="option-collapse-arrow relative p-1 rounded hover:bg-bg-hover flex-shrink-0 disabled:cursor-not-allowed disabled:opacity-50"
     >
       <ChevronRight
         className={clsx(
@@ -115,11 +140,13 @@ function OptionLabel({
 
 /** 显示带图标的标签 + 控制器不兼容警告提示 */
 function OptionLabelWithIncompatible({
+  optionKey,
   label,
   icon,
   basePath,
   incompatibleReason,
 }: {
+  optionKey: string;
   label: string;
   icon?: string;
   basePath: string;
@@ -128,6 +155,7 @@ function OptionLabelWithIncompatible({
   return (
     <div className="flex min-w-0 items-center gap-1.5">
       <OptionLabel label={label} icon={icon} basePath={basePath} />
+      <NewOptionDot optionKey={optionKey} />
       {incompatibleReason && (
         <Tooltip content={incompatibleReason}>
           <AlertCircle className="w-3.5 h-3.5 text-warning flex-shrink-0" />
@@ -618,6 +646,7 @@ export function OptionEditor({
         >
           <div className="min-w-0 flex-1">
             <OptionLabelWithIncompatible
+              optionKey={optionKey}
               label={optionLabel}
               icon={optionDef.icon}
               basePath={basePath}
@@ -714,6 +743,7 @@ export function OptionEditor({
         <div className="option-row flex items-center gap-2">
           <div className="min-w-0 flex-1">
             <OptionLabelWithIncompatible
+              optionKey={optionKey}
               label={optionLabel}
               icon={optionDef.icon}
               basePath={basePath}
@@ -885,6 +915,7 @@ export function OptionEditor({
             成行排布），因此这里放开整行，让描述与内联图片按可用宽度显示。 */}
         <div className="max-w-full">
           <OptionLabelWithIncompatible
+            optionKey={optionKey}
             label={optionLabel}
             icon={optionDef.icon}
             basePath={basePath}
@@ -945,6 +976,7 @@ export function OptionEditor({
       <div className="option-row flex items-center gap-2">
         <div className="min-w-0 flex-1">
           <OptionLabelWithIncompatible
+            optionKey={optionKey}
             label={optionLabel}
             icon={optionDef.icon}
             basePath={basePath}
@@ -1073,7 +1105,7 @@ export function SwitchGrid({ instanceId, taskId, items, disabled = false }: Swit
               onClick={() => handleToggle(item.optionKey, item.isChecked, itemDisabled)}
               disabled={itemDisabled}
               className={clsx(
-                'px-2 py-1.5 text-xs rounded border transition-colors truncate',
+                'flex items-center justify-center gap-1.5 px-2 py-1.5 text-xs rounded border transition-colors',
                 item.isChecked
                   ? 'bg-accent text-on-accent border-accent'
                   : 'bg-bg-primary text-text-secondary border-border hover:border-accent hover:text-accent',
@@ -1081,7 +1113,8 @@ export function SwitchGrid({ instanceId, taskId, items, disabled = false }: Swit
               )}
               title={item.description || item.label}
             >
-              {item.label}
+              <span className="truncate">{item.label}</span>
+              <NewOptionDot optionKey={item.optionKey} />
             </button>
           </Tooltip>
         );
