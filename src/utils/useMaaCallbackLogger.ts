@@ -18,6 +18,7 @@ import {
   getRunLogContext,
   markRunTaskFinished,
   markRunTaskStarted,
+  trackRunLog,
 } from '@/services/runHistoryService';
 import { isTauri } from '@/utils/paths';
 import { isDesktopWindowControllerType, getLinuxDeviceName } from '@/utils/controller';
@@ -319,7 +320,7 @@ function handleCallback(
     const { content: focusTemplate, displayChannels } = focusEntry;
     const source = getRunLogContext(instanceId, details.task_id);
 
-    resolveFocusContent(focusTemplate, details)
+    const pending = resolveFocusContent(focusTemplate, details)
       .then((resolved) => {
         // 同一消息只展示一个对话框，modal 由后端确认门控制流水线。
         let dialogDispatched = false;
@@ -365,6 +366,7 @@ function handleCallback(
           addLog(instanceId, { ...source, type: 'focus', message: focusTemplate });
         }
       });
+    if (displayChannels.includes('log')) trackRunLog(instanceId, pending);
 
     return;
   }
@@ -640,7 +642,10 @@ export function useMaaAgentLogger() {
 
   const emitAgentLog = (instanceId: string, mergedLine: string) => {
     const source = getRunLogContext(instanceId);
-    resolveFocusContent(mergedLine, {} as MaaCallbackDetails & Record<string, unknown>)
+    const pending = resolveFocusContent(
+      mergedLine,
+      {} as MaaCallbackDetails & Record<string, unknown>,
+    )
       .then((resolved) => {
         addLog(instanceId, { ...source, type: 'agent', ...resolved });
       })
@@ -648,6 +653,7 @@ export function useMaaAgentLogger() {
         log.warn('Failed to resolve agent content:', err);
         addLog(instanceId, { ...source, type: 'agent', message: mergedLine });
       });
+    trackRunLog(instanceId, pending);
   };
 
   useEffect(() => {

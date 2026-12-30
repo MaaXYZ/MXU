@@ -55,6 +55,7 @@ interface ActiveRun {
   id: string;
   startedAt: Date;
   currentTaskId: number | null;
+  pendingLogs: Set<Promise<void>>;
   pushTaskIds: Set<number>;
   taskNames: Map<number, string>;
   taskStatus: Map<number, 'running' | TaskCallbackResult>;
@@ -81,6 +82,7 @@ function ensureRun(instanceId: string): ActiveRun | null {
       id: `${startedAt.getTime()}-${Math.random().toString(36).slice(2, 8)}`,
       startedAt,
       currentTaskId: null,
+      pendingLogs: new Set(),
       pushTaskIds: new Set(),
       taskNames: new Map(),
       taskStatus: new Map(),
@@ -227,6 +229,33 @@ export function initRunHistoryRecorder(store: RecorderStore) {
 export function getRunLogContext(instanceId: string, taskId?: number) {
   const run = activeRuns.get(instanceId);
   return { runId: run?.id ?? null, taskId: taskId ?? run?.currentTaskId ?? undefined };
+}
+
+/** 跟踪已经收到、仍在解析的日志，直到 addLog 写入完成。 */
+export function trackRunLog(instanceId: string, pending: Promise<void>) {
+  const logs = activeRuns.get(instanceId)?.pendingLogs;
+  if (!logs) return;
+  logs.add(pending);
+  const remove = () => logs.delete(pending);
+  void pending.then(remove, remove);
+}
+
+/** 只等到达推送卡前已收到的日志。外部资源无响应时仍按时发送本轮可用内容。 */
+export async function waitForRunLogs(instanceId: string) {
+  const run = activeRuns.get(instanceId);
+  if (!run?.pendingLogs.size) return true;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      Promise.allSettled(run.pendingLogs),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, 1000);
+      }),
+    ]);
+    return activeRuns.get(instanceId) === run && !run.stopRequested;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** 由 addLog 调用：运行中的实例把日志记进本次运行 */

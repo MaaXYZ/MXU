@@ -43,6 +43,15 @@ function discordContent(text: string) {
   return text.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/, '') + '…';
 }
 
+function weComContent(text: string) {
+  const encoder = new TextEncoder();
+  const buffer = new Uint8Array(2048);
+  if (encoder.encodeInto(text, buffer).read === text.length) return text;
+  // 企业微信按 UTF-8 字节计数。为省略号留出 3 字节，encodeInto 只写入完整字符。
+  const { read } = encoder.encodeInto(text, buffer.subarray(3));
+  return text.slice(0, read) + '…';
+}
+
 function validUrl(value: string) {
   try {
     const url = new URL(value);
@@ -139,8 +148,10 @@ export function buildNotificationRequest(
     case 'discord':
       return { url, body: { content: discordContent(text), allowed_mentions: { parse: [] } } };
     case 'dingTalk':
-    case 'weCom':
-      return { url, body: { msgtype: 'text', text: { content: text } } };
+    case 'weCom': {
+      const content = provider === 'weCom' ? weComContent(text) : text;
+      return { url, body: { msgtype: 'text', text: { content } } };
+    }
     case 'feishu':
       return { url, body: { msg_type: 'text', content: { text } } };
   }

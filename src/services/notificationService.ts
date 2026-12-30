@@ -12,7 +12,7 @@ import {
   notificationAccepted,
   type NotificationMessage,
 } from '@/utils/notificationRequest';
-import { getRunProgress } from './runHistoryService';
+import { getRunProgress, waitForRunLogs } from './runHistoryService';
 
 const TIMEOUT_MS = 10000;
 
@@ -75,6 +75,7 @@ async function runPushTask(state: AppState, request: PushRequest) {
     });
     return true;
   }
+  if (!(await waitForRunLogs(instanceId))) return false;
   const message = buildPushMessage(
     { instanceId, event: 'push' },
     state.instances,

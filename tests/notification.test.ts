@@ -370,6 +370,26 @@ test('Discord 对标题和正文合并后的消息限长，保留摘要且不截
   assert.deepEqual(buildNotificationRequest(webhook, long)?.body, long);
 });
 
+test('企业微信按 UTF-8 字节限制最终文本，保留完整字符且不影响其他渠道', () => {
+  const weCom = channel('weCom', { url: endpoint });
+  const title = 'MXU 通知推送';
+  const summary = '日常 · 成功 0/20\n失败任务：' + '任务名称、'.repeat(20) + '\n';
+  const prefix = summary + 'x'.repeat(2044 - Buffer.byteLength(title + '\n' + summary));
+  const exact = { ...message, title, content: prefix + '🐾' };
+  const text = title + '\n' + exact.content;
+  assert.equal(Buffer.byteLength(text), 2048);
+  const body = (content: string) => ({ msgtype: 'text', text: { content } });
+  assert.deepEqual(buildNotificationRequest(weCom, exact)?.body, body(text));
+
+  const long = { ...exact, content: exact.content + '后续日志'.repeat(100) };
+  assert.deepEqual(buildNotificationRequest(weCom, long)?.body, body(title + '\n' + prefix + '…'));
+  const dingTalk = channel('dingTalk', { url: endpoint });
+  assert.deepEqual(
+    buildNotificationRequest(dingTalk, long)?.body,
+    body(title + '\n' + long.content),
+  );
+});
+
 test('各渠道构造对应协议，HTTP 成功但业务失败仍判失败', async () => {
   const expectedText = message.title + '\n' + message.content;
   const requests: Record<NotificationProvider, [NotificationChannel['fields'], unknown, unknown]> =

@@ -1772,13 +1772,16 @@ async function probePushTasks() {
     });
     markRunTaskFinished(instanceId, 5, 'succeeded');
     markRunTaskStarted(instanceId, 6, 'quick-push', MXU_PUSH_ENTRY);
+    const pendingPush = push(6, 5);
+    await settle();
+    check('a push waits for pending log files from the preceding task', requests.length === 2);
     delayed.resolve();
     await waitFor(() =>
       useAppStore.getState().instanceLogs[instanceId]?.some((log) => log.message === 'agent.txt'),
     );
     render(null);
     maaService.onCallback = onCallback;
-    const quick = await push(6, 5);
+    const quick = await pendingPush;
     check(
       'WebUI pushes keep resolved Focus and Agent logs from the preceding task',
       quick.content.includes('focus.txt') && quick.content.includes('agent.txt'),
