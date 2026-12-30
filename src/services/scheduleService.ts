@@ -262,12 +262,18 @@ class ScheduleService {
 
       const { instances } = useAppStore.getState();
 
-      for (const inst of instances) {
+      for (const original of instances) {
         // 上一个实例可能在等待前置操作时跨过分钟边界。
         if (formatSlotKey(new Date()) !== slotStr) {
           this.checkPending = true;
           break;
         }
+        const state = useAppStore.getState();
+        const inst =
+          state.instances === instances
+            ? original
+            : state.instances.find((i) => i.id === original.id);
+        if (!inst) continue;
         const policies = inst.schedulePolicies || [];
 
         for (const policy of policies) {
@@ -278,10 +284,7 @@ class ScheduleService {
           const slotKey = buildTriggeredSlotKey(inst.id, slotStr);
           if (triggeredSlots.has(slotKey)) break;
 
-          const freshInst = useAppStore.getState().instances.find((i) => i.id === inst.id);
-          if (!freshInst) continue;
-
-          if (freshInst.isRunning || useAppStore.getState().instanceStarting[inst.id]) {
+          if (inst.isRunning || state.instanceStarting[inst.id]) {
             log.info(
               `[调度器] 实例 "${inst.name}" 正在运行，跳过时间槽 ${slotStr} 策略 "${policy.name}"`,
             );
@@ -298,7 +301,7 @@ class ScheduleService {
           slotsModified = true;
 
           try {
-            await this.triggerFn(freshInst, policy.name, timeStr);
+            await this.triggerFn(inst, policy.name, timeStr);
           } catch (err) {
             log.error(`[调度器] 触发失败:`, err);
           }

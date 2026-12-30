@@ -142,6 +142,26 @@ test('the existing 30-second poll remains available without a native clock or on
   }
 });
 
+test('a policy disabled while an earlier instance starts is skipped in the same minute', async () => {
+  const f = fixture();
+  const b = { ...f.state.instances[0], id: 'b' };
+  f.state.instances.push(b);
+  f.scheduler.setTriggerCallback(async (instance) => {
+    f.calls.push(instance.id);
+    if (instance.id === 'a') await f.wait();
+    return true;
+  });
+  f.at(0);
+  const check = f.scheduler.check();
+  f.state.instances = [
+    f.state.instances[0],
+    { ...b, schedulePolicies: [{ ...f.policy, enabled: false }] },
+  ];
+  f.waits.shift()!();
+  await check;
+  assert.deepEqual(f.calls, ['a']);
+});
+
 test('a launch spanning a minute does not swallow the next instance or replay an expired slot', async () => {
   for (const finishMinute of [1, 2]) {
     const f = fixture();
