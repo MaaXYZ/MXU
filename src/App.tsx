@@ -60,6 +60,7 @@ import { initTelemetry, isTelemetryBlockedByBuild } from '@/services/telemetrySe
 import { scheduleService } from '@/services/scheduleService';
 import { runAutoUpdateCheck } from '@/services/autoUpdateCheck';
 import type { ProjectInterface } from '@/types/interface';
+import type { CompletedTaskRun } from '@/stores/types';
 import { useTranslation } from 'react-i18next';
 import { invoke } from '@tauri-apps/api/core';
 import { useShallow } from 'zustand/react/shallow';
@@ -1423,10 +1424,10 @@ function AppContent() {
       kind === 'task-progress' ||
       kind === 'tasks-completed';
 
-    const handleStateChanged = (instanceId: string, kind: string) => {
+    const handleStateChanged = (instanceId: string, kind: string, completed?: CompletedTaskRun) => {
       if (isTaskKind(kind)) pendingTaskKind = true;
       if (kind === 'task-stopped') markRunStopRequested(instanceId);
-      if (kind === 'tasks-completed') useAppStore.getState().completeTaskRun(instanceId);
+      if (kind === 'tasks-completed') useAppStore.getState().completeTaskRun(instanceId, completed);
       if (debounceTimer) clearTimeout(debounceTimer);
       const shouldSyncRunning = pendingTaskKind;
       debounceTimer = setTimeout(async () => {
@@ -1454,9 +1455,12 @@ function AppContent() {
       void (async () => {
         try {
           const { listen } = await import('@tauri-apps/api/event');
-          const dispose = await listen<{ instance_id: string; kind: string }>(
-            'state-changed',
-            (event) => handleStateChanged(event.payload.instance_id, event.payload.kind),
+          const dispose = await listen<{
+            instance_id: string;
+            kind: string;
+            task_run_state?: CompletedTaskRun;
+          }>('state-changed', ({ payload }) =>
+            handleStateChanged(payload.instance_id, payload.kind, payload.task_run_state),
           );
           if (cancelled) {
             dispose();

@@ -1011,11 +1011,11 @@ export const useAppStore = create<AppState>()(
         ),
       })),
 
-    completeTaskRun: (instanceId) => {
+    completeTaskRun: (instanceId, completed) => {
       const state = get();
       // 桌面端不能用迟到的运行态为已归档的 WebUI 队列再建一条历史。
       if (isTauri()) maaService.invalidatePendingStateReads();
-      finishRun(instanceId, state);
+      finishRun(instanceId, state, completed);
       state.clearScheduleExecution(instanceId);
       set((state) => ({
         instances: state.instances.map((i) =>

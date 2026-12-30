@@ -1888,6 +1888,22 @@ async function probePushTasks() {
         history[4].logs.some((log) => log.taskId === 11 && log.message === 'new log') &&
         !history[4].logs.some((log) => log.taskId === 10),
     );
+
+    // 桌面队列在第一次防抖刷新之前停止，未开始的任务没有回调。
+    onState({ ...state, instances: [{ ...state.instances[0], isRunning: true }] }, state);
+    markRunTaskStarted(instanceId, 12, 'work');
+    state.completeTaskRun(instanceId, {
+      mappings: { 12: 'work', 13: firstCard.id },
+      statuses: { work: 'cancelled', [firstCard.id]: 'cancelled' },
+    });
+    await waitFor(() => history.length === 6);
+    check(
+      'history saves cancelled tasks without callbacks before the first desktop refresh',
+      history[5].result === 'stopped' &&
+        history[5].tasks.map((item) => item.maaTaskId).join() === '12,13' &&
+        history[5].tasks.every((item) => item.status === 'cancelled') &&
+        history[5].tasks[1].name === firstCard.taskName,
+    );
     render(null);
     maaService.onCallback = onCallback;
     stop();

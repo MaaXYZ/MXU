@@ -11,7 +11,7 @@ import { apiDelete, apiGet } from '@/utils/backendApi';
 import { loggers } from '@/utils/logger';
 import { MXU_PUSH_ENTRY, MXU_PUSH_TASK_NAME } from '@/types/specialTasks';
 import type { TaskCallbackResult } from '@/utils/maaCallbackRouting';
-import type { AppState, LogEntry, LogType, TaskRunStatus } from '@/stores/types';
+import type { AppState, CompletedTaskRun, LogEntry, LogType, TaskRunStatus } from '@/stores/types';
 
 const log = loggers.task;
 
@@ -116,11 +116,15 @@ function buildRecord(
     .map((maaTaskId): RunHistoryTask => {
       const selectedTaskId = run.mapping[maaTaskId];
       const callbackStatus = run.taskStatus.get(maaTaskId);
-      let status = callbackStatus ?? toTaskStatus(run.statuses[selectedTaskId]);
+      const backendStatus = run.statuses[selectedTaskId];
+      let status = callbackStatus ?? toTaskStatus(backendStatus);
       // 停止时后端会把未完成的任务都标成失败，没收到开始回调的任务实际是未执行
       if (run.stopRequested && !callbackStatus && status === 'failed') status = 'pending';
-      // 运行已结束但任务没有收到结束回调，视为中途失败
-      if (finished && status === 'running') status = 'failed';
+      // 停止时可能只收到开始回调，优先采用后端的最终结果。
+      if (finished && status === 'running') {
+        status =
+          backendStatus === 'cancelled' || backendStatus === 'succeeded' ? backendStatus : 'failed';
+      }
       const selectedTask = selectedTasks.find((task) => task.id === selectedTaskId);
       const name =
         run.taskNames.get(maaTaskId) ||
@@ -170,10 +174,15 @@ export function getPendingRunSave(instanceId: string) {
 }
 
 /** 短队列可能在桌面端首次同步 isRunning 前就已结束，后端完成事件也要收尾。 */
-export function finishRun(instanceId: string, state: AppState) {
+export function finishRun(instanceId: string, state: AppState, completed?: CompletedTaskRun) {
   const run = activeRuns.get(instanceId);
   if (!run) return;
   activeRuns.delete(instanceId);
+  // 首次刷新前就停止的队列也要保留没有收到回调的任务。
+  if (completed) {
+    run.mapping = completed.mappings;
+    run.statuses = completed.statuses;
+  }
   // 固定结束时间和任务结果。下一轮可以立即开始，旧日志只按原运行 ID 补入。
   const record = buildRecord(instanceId, run, state, true);
   const queue = pendingSaves.get(instanceId) ?? [];

@@ -3,7 +3,7 @@
 //! 提供路径处理和其他通用工具函数
 
 use super::run_completion::TaskOutcome;
-use super::types::{MaaCallbackEvent, MaaState, StateChangedEvent};
+use super::types::{MaaCallbackEvent, MaaState, StateChangedEvent, TaskRunState};
 use crate::ws_broadcast::{WsBroadcast, WsEvent};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -43,6 +43,15 @@ pub fn emit_callback_event<S: Into<String>>(
 ///
 /// Tauri 端和 WebUI 端都会收到此事件，用于刷新 `isRunning`、连接状态等运行时信息。
 pub fn emit_state_changed(app: &AppHandle, instance_id: &str, kind: &str) {
+    emit_state_event(app, instance_id, kind, None);
+}
+
+fn emit_state_event(
+    app: &AppHandle,
+    instance_id: &str,
+    kind: &str,
+    task_run_state: Option<TaskRunState>,
+) {
     // 广播到所有 WebSocket 客户端
     if let Some(ws) = app.try_state::<Arc<WsBroadcast>>() {
         ws.send(WsEvent::StateChanged {
@@ -55,6 +64,7 @@ pub fn emit_state_changed(app: &AppHandle, instance_id: &str, kind: &str) {
     let event = StateChangedEvent {
         instance_id: instance_id.to_string(),
         kind: kind.to_string(),
+        task_run_state,
     };
     if let Err(e) = app.emit("state-changed", event) {
         log::error!("Failed to emit state-changed: {}", e);
@@ -288,6 +298,7 @@ pub(super) fn schedule_run_completion(
     // The framework can become idle only after its callback returns. Never
     // disconnect synchronously on the callback dispatch thread.
     std::thread::spawn(move || {
+        let completed_run = std::cell::Cell::default();
         completion.finish_when_idle(
             || {
                 tasker.as_ref().is_some_and(|tasker| tasker.running())
@@ -313,6 +324,8 @@ pub(super) fn schedule_run_completion(
                             if instance.has_unfinished_queue() {
                                 instance.begin_stop();
                             }
+                            // 未执行的任务可能没有回调。通知时已持有完成锁，不能再取实例锁。
+                            completed_run.set(Some(instance.task_run_state.clone()));
                             (
                                 std::mem::take(&mut instance.agent_clients),
                                 std::mem::take(&mut instance.agent_children),
@@ -338,7 +351,7 @@ pub(super) fn schedule_run_completion(
                     super::maa_agent::stop_agent_resources(clients, children);
                 }
             },
-            || emit_state_changed(&app, &instance_id, "tasks-completed"),
+            || emit_state_event(&app, &instance_id, "tasks-completed", completed_run.take()),
         );
     });
 }

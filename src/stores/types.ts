@@ -31,6 +31,12 @@ import type { BuiltinSkinId } from '@/skins/types';
 /** 单个任务的运行状态 */
 export type TaskRunStatus = 'idle' | 'pending' | 'running' | 'succeeded' | 'failed' | 'cancelled';
 
+/** 桌面端完成事件携带的本轮任务映射和最终状态。 */
+export interface CompletedTaskRun {
+  mappings: Record<number, string>;
+  statuses: Record<string, TaskRunStatus>;
+}
+
 /** 日志条目类型 */
 export type LogType = 'info' | 'success' | 'warning' | 'error' | 'agent' | 'focus';
 
@@ -221,7 +227,7 @@ export interface AppState {
   toggleTaskEnabled: (instanceId: string, taskId: string) => void;
   setTaskRunOnce: (instanceId: string, taskId: string, runOnce: boolean) => void;
   /** 收到后端队列完成事件时归档本轮日志，清理单次运行和定时执行状态。 */
-  completeTaskRun: (instanceId: string) => void;
+  completeTaskRun: (instanceId: string, completed?: CompletedTaskRun) => void;
   toggleTaskExpanded: (instanceId: string, taskId: string) => void;
   toggleOptionCollapsed: (instanceId: string, taskId: string, optionKey: string) => void;
   setOptionCollapsed: (
