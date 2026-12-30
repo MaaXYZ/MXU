@@ -1439,10 +1439,12 @@ async function probePushTasks() {
   const requests = [];
   const replies = [];
   const history = [];
+  let runtime = deferred();
   let delayed = deferred();
   window.__TAURI__ = {};
   mockIPC(
     (cmd, args) => {
+      if (cmd === 'maa_get_all_states') return runtime.promise;
       if (cmd === 'save_run_history' && args.instanceId === instanceId) {
         history.push(structuredClone(args.record));
       }
@@ -1825,9 +1827,33 @@ async function probePushTasks() {
       fresh.runId && fresh.runId !== quick.runId && fresh.content.includes(i18n.t('logs.noLogs')),
     );
     markRunTaskFinished(instanceId, 9, 'succeeded');
+    const refresh = async () => {
+      const snapshot = await maaService.getAllStates();
+      if (snapshot) state.restoreBackendStates(snapshot);
+    };
+    const unsubscribe = useAppStore.subscribe(onState);
+    const pending = refresh();
     state.completeTaskRun(instanceId);
+    // 完成前取到的运行态晚于完成事件返回，不能让同一轮再次开始。
+    runtime.resolve({
+      instances: {
+        [instanceId]: { is_running: true, task_run_state: { mappings: { 9: firstCard.id } } },
+      },
+    });
+    await pending;
+    const reopenedRun = useAppStore.getState().instances[0].isRunning;
+    runtime = deferred();
+    runtime.resolve({
+      instances: { [instanceId]: { is_running: false }, [second]: { is_running: true } },
+    });
+    await refresh();
+    unsubscribe();
     delayed.resolve();
     await waitFor(() => history.at(-1)?.id === fresh.runId);
+    check(
+      'a late running snapshot cannot reopen a completed WebUI run or block a fresh refresh',
+      !reopenedRun && useAppStore.getState().instances[1].isRunning && history.length === 3,
+    );
     check(
       'history saves final Focus and Agent logs in the original run, in queue order',
       history.length === 3 &&

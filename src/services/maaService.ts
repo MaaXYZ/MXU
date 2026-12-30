@@ -29,6 +29,7 @@ import { ControllerConnectionSupersededError } from '@/utils/controllerErrors';
 import { getLogSecrets } from '@/utils/logSecrets';
 
 const log = loggers.maa;
+let runtimeStateRevision = 0;
 
 async function taskOperation<T>(call: () => Promise<T>): Promise<T> {
   try {
@@ -967,6 +968,11 @@ export const maaService = {
     }
   },
 
+  /** 任务完成后会重新拉取全量状态，丢弃完成前发出、仍在等待的快照。 */
+  invalidatePendingStateReads() {
+    runtimeStateRevision++;
+  },
+
   /**
    * 获取所有实例的状态快照（通过 Maa API 实时查询，用于启动时恢复状态）
    */
@@ -1016,9 +1022,11 @@ export const maaService = {
       };
 
       // Tauri 环境：直接 invoke；浏览器环境：通过后端 HTTP API
+      const revision = runtimeStateRevision;
       const states = isTauri()
         ? await invoke<RawAllStates>('maa_get_all_states')
         : await apiGet<RawAllStates>('/maa/state');
+      if (revision !== runtimeStateRevision) return null;
 
       // 转换字段名（snake_case -> camelCase）
       const instances: Record<
