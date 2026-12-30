@@ -76,7 +76,7 @@
     "core:path:default",
     {
       "identifier": "http:default",
-      "allow": [{ "url": "https://**" }, { "url": "http://**" }]
+      "allow": [{ "url": "https://**:*" }, { "url": "http://**:*" }]
     },
     "process:allow-restart",
     "process:allow-exit",

@@ -7,7 +7,7 @@ use log::{info, warn};
 use maa_framework::custom::FnAction;
 use maa_framework::resource::Resource;
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Listener};
 
 // ============================================================================
 // MXU_SLEEP Custom Action
@@ -407,6 +407,70 @@ fn mxu_notify_action_fn(
         .to_string();
 
     crate::commands::notification::send_notification(app_handle, &title, &body).is_ok()
+}
+
+// ============================================================================
+// MXU_PUSH Custom Action
+// ============================================================================
+
+const MXU_PUSH_ACTION: &str = "MXU_PUSH_ACTION";
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PushRequest<'a> {
+    instance_id: &'a str,
+    task_id: i64,
+    request_id: u64,
+}
+
+/// 实例身份来自注册动作的资源，不能由任务参数指定。渠道、凭据和本轮历史均留在桌面端。
+fn mxu_push_action(
+    ctx: &maa_framework::context::Context,
+    args: &maa_framework::custom::ActionArgs,
+    app: &AppHandle,
+    instance_id: &str,
+) -> bool {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+    if is_tasker_stopping(ctx) {
+        return false;
+    }
+    let request_id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    let request = PushRequest {
+        instance_id,
+        task_id: args.task_id,
+        request_id,
+    };
+    // 先订阅本次请求，再通知桌面端。等投递结束后才允许下一个动作（如关机）执行。
+    let (sender, receiver) = mpsc::channel();
+    let listener = app.once(format!("mxu-push-result-{request_id}"), move |event| {
+        let _ = sender.send(event.payload() == "true");
+    });
+    let result = if app.emit("mxu-push-requested", request).is_err() {
+        warn!("[MXU_PUSH] Failed to send request to desktop");
+        false
+    } else {
+        let start = Instant::now();
+        loop {
+            match receiver.recv_timeout(Duration::from_millis(200)) {
+                Ok(success) => break success,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break false,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+            if is_tasker_stopping(ctx) {
+                break false;
+            }
+            if start.elapsed() >= Duration::from_secs(15) {
+                warn!("[MXU_PUSH] Desktop response timed out");
+                break false;
+            }
+        }
+    };
+    app.unlisten(listener);
+    result
 }
 
 // ============================================================================
@@ -1084,6 +1148,13 @@ pub fn register_all_mxu_actions(
         mxu_notify_action_fn(ctx, args, &notify_app_handle)
     };
     reg_action!(MXU_NOTIFY_ACTION, notify_action);
+    let push_app = app_handle.clone();
+    let push_instance_id = instance_id.to_string();
+    let push_action = move |ctx: &maa_framework::context::Context,
+                            args: &maa_framework::custom::ActionArgs| {
+        mxu_push_action(ctx, args, &push_app, &push_instance_id)
+    };
+    reg_action!(MXU_PUSH_ACTION, push_action);
     reg_action!(MXU_POWER_ACTION, mxu_power_action_fn);
 
     let killproc_app_handle = app_handle.clone();

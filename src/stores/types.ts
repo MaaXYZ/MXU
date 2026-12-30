@@ -25,6 +25,7 @@ import type {
   GamescopeInstance,
 } from '@/types/maa';
 import type { AccentColor, CustomAccent } from '@/themes';
+import type { NotificationSettings } from '@/types/notification';
 import type { BuiltinSkinId } from '@/skins/types';
 
 /** 单个任务的运行状态 */
@@ -217,7 +218,8 @@ export interface AppState {
   reorderTasks: (instanceId: string, oldIndex: number, newIndex: number) => void;
   toggleTaskEnabled: (instanceId: string, taskId: string) => void;
   setTaskRunOnce: (instanceId: string, taskId: string, runOnce: boolean) => void;
-  clearAllTaskRunOnce: (instanceId: string) => void;
+  /** 收到后端队列完成事件时归档本轮日志，清理单次运行和定时执行状态。 */
+  completeTaskRun: (instanceId: string) => void;
   toggleTaskExpanded: (instanceId: string, taskId: string) => void;
   toggleOptionCollapsed: (instanceId: string, taskId: string, optionKey: string) => void;
   setOptionCollapsed: (
@@ -410,6 +412,10 @@ export interface AppState {
   // 代理设置
   proxySettings: ProxySettings | undefined;
   setProxySettings: (settings: ProxySettings | undefined) => void;
+
+  // 通知推送
+  notificationSettings: NotificationSettings;
+  setNotificationSettings: (settings: NotificationSettings) => void;
 
   // 快捷键设置
   hotkeys: HotkeySettings;

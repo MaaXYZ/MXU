@@ -3,6 +3,19 @@ import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import { Provider as TooltipProvider } from '@radix-ui/react-tooltip';
 import { Toaster } from 'sonner';
+import { emit, listen } from '@tauri-apps/api/event';
+import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
+import { NotificationSection } from '@/components/settings/NotificationSection';
+import { listenForPushTasks } from '@/services/notificationService';
+import {
+  captureRunLog,
+  initRunHistoryRecorder,
+  markRunTaskFinished,
+  markRunTaskStarted,
+} from '@/services/runHistoryService';
+import { buildPushMessage } from '@/utils/notificationMessage';
+import { saveNotificationSettings } from '@/utils/notificationSettings';
+import { generateTaskPipelineOverride } from '@/utils/pipelineOverride';
 import { AddTaskPanel } from '@/components/AddTaskPanel';
 import { DashboardView } from '@/components/DashboardView';
 import { TabBar } from '@/components/TabBar';
@@ -19,6 +32,8 @@ import { maaService } from '@/services/maaService';
 import { taskStartService } from '@/services/taskStartService';
 import {
   MXU_LAUNCH_TASK_NAME,
+  MXU_PUSH_ENTRY,
+  MXU_PUSH_TASK_NAME,
   MXU_SLEEP_TASK_NAME,
   MXU_WEBHOOK_TASK_NAME,
 } from '@/types/specialTasks';
@@ -1013,12 +1028,15 @@ async function probeClipboardTaskImport() {
       Object.values(selected()[5]?.enabledByController ?? {}).every((enabled) => !enabled),
   );
 
-  clipboard = await buildTaskSharingText([makeTask('Normal')], project.name);
+  clipboard = await buildTaskSharingText([makeTask(MXU_PUSH_TASK_NAME)], project.name);
   importButton().click();
   await waitFor(() => selected().length === 7);
   check(
-    'clipboard import does not enqueue into an already running instance',
-    queued === 0 && selected().length === 7,
+    'clipboard import leaves push disabled and does not enqueue it into an already running instance',
+    queued === 0 &&
+      selected().length === 7 &&
+      selected()[6]?.taskName === MXU_PUSH_TASK_NAME &&
+      !selected()[6].enabled,
   );
 
   const before = selected();
@@ -1364,6 +1382,435 @@ async function probeSelectDropdown() {
   );
 }
 
+async function probePushTasks() {
+  const instanceId = 'push-a';
+  const profile = (id) => ({ id, name: id, isRunning: false, selectedTasks: [] });
+  useAppStore.setState({
+    activeInstanceId: instanceId,
+    instances: [profile(instanceId), profile('push-b')],
+    projectInterface: { name: 'Test', controller: [], resource: [], task: [] },
+    showAddTaskPanel: true,
+  });
+  render(
+    <TooltipProvider>
+      <AddTaskPanel />
+    </TooltipProvider>,
+  );
+  const action = menuAction('specialTask.push.label');
+  check(
+    'push is a built-in task alongside local notification and power',
+    action &&
+      action.parentElement === menuAction('specialTask.notify.label')?.parentElement &&
+      action.parentElement === menuAction('specialTask.power.label')?.parentElement,
+  );
+  click(action);
+  const store = useAppStore.getState();
+  const task = store.instances[0].selectedTasks[0];
+  const [{ MXU_PUSH: node }] = JSON.parse(
+    generateTaskPipelineOverride(task, store.projectInterface),
+  );
+  check(
+    'push has no task options, text or credentials in its nonvisual action',
+    task.taskName === MXU_PUSH_TASK_NAME &&
+      node.custom_action === 'MXU_PUSH_ACTION' &&
+      !node.custom_action_param &&
+      !Object.keys(task.optionValues).length &&
+      node.target.join() === '0,0,1,1',
+  );
+  const card = (id = instanceId, index = 0) =>
+    render(
+      <TooltipProvider>
+        <TaskItem
+          instanceId={id}
+          task={
+            useAppStore.getState().instances.find((item) => item.id === id).selectedTasks[index]
+          }
+        />
+      </TooltipProvider>,
+    );
+  card();
+  check(
+    'web task editor keeps credentials on the desktop',
+    document.body.textContent.includes(i18n.t('notifications.desktop')) &&
+      !menuAction('notifications.manage'),
+  );
+
+  const requests = [];
+  const replies = [];
+  window.__TAURI__ = {};
+  mockIPC(
+    (cmd, args) => {
+      if (cmd === 'plugin:http|fetch') return requests.push(args.clientConfig);
+      if (cmd === 'plugin:http|fetch_send') {
+        if (requests[args.rid - 1].url.includes('fail.invalid')) throw new Error('private');
+        return { status: 204, headers: [], url: requests[args.rid - 1].url };
+      }
+    },
+    { shouldMockEvents: true },
+  );
+  try {
+    card();
+    click(menuAction('notifications.manage'));
+    check(
+      'push task opens its channel settings',
+      useAppStore.getState().settingsTargetSection === 'notifications' &&
+        useAppStore.getState().currentPage === 'settings',
+    );
+    render(<NotificationSection />);
+    const delivery = () => useAppStore.getState().notificationSettings.delivery;
+    const toggleSetting = (key) =>
+      click(
+        [...document.querySelectorAll('#section-notifications [role=switch]')].find(
+          (el) => el.getAttribute('aria-label') === i18n.t('notifications.' + key),
+        ),
+      );
+    const fieldFor = (key) =>
+      [
+        ...document.querySelectorAll(
+          '#section-notifications input, #section-notifications textarea',
+        ),
+      ].find((field) => field.placeholder === i18n.t('notifications.' + key + 'Placeholder'));
+    check(
+      'templates and log filtering start disabled with their editors hidden',
+      !fieldFor('title') &&
+        !fieldFor('content') &&
+        !delivery().customContent &&
+        !delivery().customTitle &&
+        !delivery().filterLogs &&
+        !fieldFor('excludeKeywords'),
+    );
+    const showsTitle = (project) =>
+      document
+        .querySelector('#section-notifications')
+        .textContent.includes(i18n.t('notifications.defaultTitle', { project }));
+    flushSync(() => useAppStore.setState({ projectInterface: null }));
+    check('title preview falls back to MXU before a project loads', showsTitle('MXU'));
+    flushSync(() => useAppStore.setState({ projectInterface: store.projectInterface }));
+    check('title preview follows the loaded project name', showsTitle('Test'));
+    toggleSetting('customTitle');
+    check(
+      'custom title opens its own field with project and instance parameters',
+      fieldFor('title')?.placeholder.includes('{project}') &&
+        fieldFor('title')?.placeholder.includes('{instance}') &&
+        !fieldFor('content'),
+    );
+    toggleSetting('customContent');
+    check(
+      'custom content shows a multiline template with its parameters',
+      fieldFor('content')?.tagName === 'TEXTAREA' &&
+        fieldFor('content').placeholder.includes('{logs}') &&
+        fieldFor('content').placeholder.includes('{summary}'),
+    );
+    toggleSetting('customTitle');
+    check(
+      'title and content switches are independent',
+      !fieldFor('title') && !!fieldFor('content'),
+    );
+    toggleSetting('customContent');
+    toggleSetting('filterLogs');
+    const types = document.querySelectorAll(
+      '#section-notifications .option-choice-grid button[aria-pressed]',
+    );
+    check(
+      'log filters include types and excluded keywords',
+      types.length === 6 && !!fieldFor('excludeKeywords'),
+    );
+    click(types[0]);
+    check('log types are independently selectable', delivery().logTypes.length === 5);
+    toggleSetting('filterLogs');
+    check('turning off filtering hides its editor', !fieldFor('excludeKeywords'));
+    const editInput = (type, value) => {
+      const field = document.querySelector(`#section-notifications input[type="${type}"]`);
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, value);
+      flushSync(() => field.dispatchEvent(new Event('input', { bubbles: true })));
+    };
+    click(menuAction('notifications.add'));
+    editInput('text', 'Personal');
+    editInput('password', 'https://example.invalid/private');
+    check(
+      'channel editor has a private draft and no instance selection',
+      useAppStore.getState().notificationSettings.channels.length === 0 &&
+        !document.querySelector('#section-notifications').textContent.includes('push-b'),
+    );
+    click(menuAction('common.save'));
+    click(menuAction('notifications.add'));
+    editInput('text', 'Shared');
+    editInput('password', 'https://fail.invalid/private');
+    click(menuAction('common.save'));
+    const initial = useAppStore.getState().notificationSettings;
+    check(
+      'adding a channel never subscribes an instance',
+      initial.channels.length === 2 && !Object.keys(initial.channelIdsByInstance).length,
+    );
+    click(menuAction('notifications.test'));
+    await waitFor(() => requests.length > 0);
+    const testMessage = JSON.parse(new TextDecoder().decode(new Uint8Array(requests[0].data)));
+    check(
+      'saved channel test is isolated and never includes real run logs',
+      testMessage.event === 'test' &&
+        testMessage.title === i18n.t('notifications.testTitle', { project: 'Test' }) &&
+        !testMessage.runId &&
+        testMessage.content.includes(i18n.t('notifications.testBody')) &&
+        !testMessage.content.includes('push-a'),
+    );
+    await settle();
+    requests.length = 0;
+    const choices = () => [
+      ...document.querySelectorAll('.option-choice-grid button[aria-pressed]'),
+    ];
+    const selected = () =>
+      choices()
+        .filter((item) => item.ariaPressed === 'true')
+        .map((item) => item.textContent)
+        .join();
+    card();
+    check(
+      'task card has only channel choices, no message fields or implicit selections',
+      !document.querySelector('input[type=text],textarea,[role=combobox]') &&
+        !document.body.textContent.includes(i18n.t('specialTask.notify.titleLabel')) &&
+        document.body.textContent.includes(i18n.t('notifications.noMatch')) &&
+        choices().length === 2 &&
+        !selected(),
+    );
+    click(choices()[0]);
+    click(choices()[1]);
+    check(
+      'one profile selects several channels without putting credentials or their IDs in the task',
+      selected() === 'Personal,Shared' &&
+        document.body.textContent.includes(i18n.t('notifications.matched', { count: 2 })) &&
+        !JSON.stringify(useAppStore.getState().instances).includes('private') &&
+        !JSON.stringify(task).includes(initial.channels[0].id),
+    );
+    const second = 'push-b';
+    flushSync(() => {
+      useAppStore.getState().addMxuSpecialTask(second, MXU_PUSH_TASK_NAME);
+      useAppStore.getState().addMxuSpecialTask(instanceId, MXU_PUSH_TASK_NAME);
+    });
+    card(second, 0);
+    check('another profile starts with no channels', !selected());
+    click(choices()[0]);
+    card(instanceId, 1);
+    check('push tasks share only their own profile selection', selected() === 'Personal,Shared');
+    card(second, 0);
+    check('switching profiles restores independent choices', selected() === 'Personal');
+    click(choices()[0]);
+    card();
+    const settings = useAppStore.getState().notificationSettings;
+    check('clearing one profile does not clear another', selected() === 'Personal,Shared');
+    const rich = buildPushMessage(
+      { event: 'push', instanceId },
+      useAppStore.getState().instances,
+      'Test',
+      {
+        id: 'test',
+        startedAt: new Date().toISOString(),
+        endedAt: new Date().toISOString(),
+        tasks: [],
+        logs: [
+          {
+            type: 'focus',
+            timestamp: new Date().toISOString(),
+            message: 'unrendered',
+            html: '<p>one<br>two</p><p><b>three</b> https://example.invalid/private</p>',
+          },
+        ],
+      },
+      i18n.t,
+    );
+    check(
+      'push flattens formatted logs and redacts channel URLs',
+      rich.content.includes('one\n    two\n    three ******') &&
+        !rich.content.includes('<br>') &&
+        !rich.content.includes('private'),
+    );
+    render(null);
+    const logs = [];
+    const getState = () => ({
+      ...useAppStore.getState(),
+      activeInstanceId: second,
+      notificationSettings: settings,
+      addLog: (id, log) => logs.push({ id, ...log }),
+    });
+    const cleanup = listenForPushTasks(getState);
+    await listen('mxu-push-result-1', ({ payload }) => replies.push([1, payload]));
+    await listen('mxu-push-result-2', ({ payload }) => replies.push([2, payload]));
+    await Promise.all(
+      [instanceId, 'push-b'].map((id, i) =>
+        emit('mxu-push-requested', {
+          instanceId: id,
+          taskId: 100 + i,
+          requestId: 1 + i,
+        }),
+      ),
+    );
+    await waitFor(() => replies.length === 2);
+    cleanup();
+    await settle();
+    const delivered = requests.map((r) =>
+      JSON.parse(new TextDecoder().decode(new Uint8Array(r.data))),
+    );
+    check(
+      'parallel push receipts isolate filtered profiles and failed channels',
+      requests.length === 2 &&
+        delivered.every(
+          (msg) =>
+            msg.instanceId === instanceId &&
+            msg.title === i18n.t('notifications.defaultTitle', { project: 'Test' }),
+        ) &&
+        replies.some(([id, ok]) => id === 1 && !ok) &&
+        replies.some(([id, ok]) => id === 2 && ok) &&
+        logs.some((log) => log.id === instanceId && log.taskId === 100 && log.type === 'error') &&
+        !JSON.stringify(logs).includes('private'),
+    );
+
+    // 同一轮的每张推送卡只发送执行到该位置时的日志。首张卡可早于任务映射到达。
+    requests.length = 0;
+    let onState;
+    const old = getState();
+    const state = {
+      ...old,
+      projectInterface: { ...old.projectInterface, name: '   ' },
+      notificationSettings: {
+        ...settings,
+        channelIdsByInstance: { [instanceId]: [settings.channels[0].id] },
+      },
+      instances: old.instances.map((i) => ({ ...i, isRunning: true })),
+      maaTaskIdMapping: {},
+      addLog: (id, log) => captureRunLog(id, { id: 'receipt', timestamp: new Date(), ...log }),
+    };
+    initRunHistoryRecorder({
+      getState: () => state,
+      subscribe: (fn) => {
+        onState = fn;
+      },
+    });
+    const stop = listenForPushTasks(() => state);
+    onState(state, old);
+    const push = async (taskId, requestId) => {
+      let done = false;
+      const off = await listen('mxu-push-result-' + requestId, ({ payload }) => {
+        done = payload;
+      });
+      await emit('mxu-push-requested', { instanceId, taskId, requestId });
+      await waitFor(() => done);
+      off();
+      return JSON.parse(new TextDecoder().decode(new Uint8Array(requests.at(-1).data)));
+    };
+    markRunTaskStarted(instanceId, 1, 'first-push');
+    const first = await push(1, 3);
+    markRunTaskFinished(instanceId, 1, 'succeeded');
+    check(
+      'first card sends immediately with no previous logs',
+      requests.length === 1 && first.content.includes(i18n.t('logs.noLogs')),
+    );
+    check(
+      'a blank project name falls back to MXU in the title and webhook',
+      first.project === 'MXU' &&
+        first.title === i18n.t('notifications.defaultTitle', { project: 'MXU' }),
+    );
+    const [firstCard, secondCard] = state.instances[0].selectedTasks;
+    const before = { ...state };
+    state.maaTaskIdMapping = {
+      [instanceId]: { 1: firstCard.id, 2: 'work', 3: secondCard.id, 4: 'later' },
+    };
+    onState(state, before);
+    const append = (id, message, type = 'info') =>
+      captureRunLog(id, { id: message, message, timestamp: new Date(), type });
+    markRunTaskStarted(instanceId, 2, 'work');
+    append(second, 'other profile');
+    append(instanceId, 'work failed', 'error');
+    markRunTaskFinished(instanceId, 2, 'failed');
+    await settle();
+    check('logs and task failures do not send notifications', requests.length === 1);
+    markRunTaskStarted(instanceId, 3, 'second-push');
+    const next = await push(3, 4);
+    markRunTaskFinished(instanceId, 3, 'succeeded');
+    check(
+      'next card sends its own progress without earlier receipts or other profiles',
+      requests.length === 2 &&
+        next.runId === first.runId &&
+        next.content.includes('0/1') &&
+        next.content.includes('work failed') &&
+        !next.content.includes('other profile') &&
+        !next.content.includes('first-push') &&
+        !next.content.includes(i18n.t('notifications.delivered', { count: 1 })),
+    );
+    markRunTaskStarted(instanceId, 4, 'later');
+    append(instanceId, 'after last card');
+    markRunTaskFinished(instanceId, 4, 'succeeded');
+    onState({ ...state, instances: old.instances }, state);
+    await settle();
+    check('queue completion does not resend earlier cards', requests.length === 2);
+
+    // WebUI 短队列可能在桌面端第一次同步 isRunning 和任务映射前就执行完。
+    state.instances = old.instances;
+    state.maaTaskIdMapping = {};
+    markRunTaskStarted(instanceId, 5, 'quick');
+    append(instanceId, 'quick work');
+    markRunTaskFinished(instanceId, 5, 'succeeded');
+    markRunTaskStarted(instanceId, 6, 'quick-push', MXU_PUSH_ENTRY);
+    const quick = await push(6, 5);
+    markRunTaskFinished(instanceId, 6, 'succeeded');
+    onState({ ...state, instances: [...state.instances] }, state);
+    markRunTaskStarted(instanceId, 7, 'repeat-push', MXU_PUSH_ENTRY);
+    const repeat = await push(7, 6);
+    markRunTaskFinished(instanceId, 7, 'succeeded');
+    check(
+      'fast WebUI pushes capture work before desktop sync without reusing the prior run',
+      quick.runId &&
+        quick.runId !== first.runId &&
+        repeat.runId === quick.runId &&
+        [quick, repeat].every(
+          (msg) =>
+            msg.content.includes('1/1') &&
+            msg.content.includes('quick work') &&
+            !msg.content.includes('work failed') &&
+            !msg.content.includes(i18n.t('notifications.delivered', { count: 1 })),
+        ),
+    );
+    state.completeTaskRun(instanceId);
+    markRunTaskStarted(instanceId, 8, 'fresh-push', MXU_PUSH_ENTRY);
+    const fresh = await push(8, 7);
+    check(
+      'a new WebUI queue starting with a push has no logs from the previous queue',
+      fresh.runId && fresh.runId !== quick.runId && fresh.content.includes(i18n.t('logs.noLogs')),
+    );
+    markRunTaskFinished(instanceId, 8, 'succeeded');
+    state.completeTaskRun(instanceId);
+    stop();
+
+    // WebUI 拿不到渠道映射。重开后由桌面端用原有的私有设置恢复选中项。
+    const { captureConfigForDraft } = await import('@/stores/appStore');
+    const notifications = saveNotificationSettings(settings, 'Test');
+    const snapshot = captureConfigForDraft();
+    const [closed, other] = snapshot.instances;
+    delete window.__TAURI__;
+    store.importConfig({
+      ...snapshot,
+      instances: [other],
+      recentlyClosed: [{ ...closed, closedAt: Date.now() }],
+    });
+    const restoredId = store.reopenRecentlyClosed(closed.id);
+    const reopened = captureConfigForDraft();
+    check(
+      'reopening a WebUI tab keeps channel settings private',
+      restoredId &&
+        !reopened.settings.notifications &&
+        !useAppStore.getState().notificationSettings.channels.length &&
+        !JSON.stringify(reopened).includes(settings.channels[0].id),
+    );
+    window.__TAURI__ = {};
+    store.importConfig({ ...reopened, settings: { ...reopened.settings, notifications } });
+    card(restoredId);
+    check('a tab reopened in WebUI retains its desktop channels', selected() === 'Personal,Shared');
+    card(other.id);
+    check('reopening in WebUI does not select channels for a different profile', !selected());
+  } finally {
+    delete window.__TAURI__;
+    clearMocks();
+  }
+}
+
 function probeSettingsModals() {
   const dialog = () => document.querySelector('body > div > [role="dialog"][aria-modal="true"]');
   let closed = 0;
@@ -1393,6 +1840,7 @@ probe()
   .then(probeSelectDropdown)
   .then(probeSettingsModals)
   .then(probeClipboardTaskImport)
+  .then(probePushTasks)
   .catch((error) => results.push({ name: String(error.stack || error), passed: false }))
   .finally(() => {
     root.unmount();

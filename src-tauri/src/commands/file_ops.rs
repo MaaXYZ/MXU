@@ -132,9 +132,30 @@ where
         }
     };
 
+    // 推送凭据保存在配置中，单靠日志明文替换无法清除。临时文件和损坏的副本不导出。
+    let config = if super::app_config::is_mxu_config_file(Path::new(archive_name)) {
+        if !has_extension(path, &["json"]) {
+            return false;
+        }
+        let Some(value) = io::read_to_string(&mut file)
+            .ok()
+            .and_then(|text| super::app_config::parse_jsonc(&text).ok())
+            .filter(super::app_config::is_valid_mxu_config)
+        else {
+            return false;
+        };
+        Some(super::app_config::without_notifications(value).to_string())
+    } else {
+        None
+    };
+
     if let Err(e) = zip.start_file(archive_name, options) {
         log::warn!("创建 zip 条目失败 {}: {}", archive_name, e);
         return false;
+    }
+
+    if let Some(config) = config {
+        return write_redacted_text(config.as_bytes(), zip).is_ok();
     }
 
     let text_file = path
@@ -1392,6 +1413,40 @@ mod tests {
                 ("screencap/old.png".into(), vec![0, 255, 1]),
             ]
         );
+    }
+
+    #[test]
+    fn exported_configs_keep_diagnostics_without_notification_settings() {
+        let root = TestDir::new();
+        root.write("debug/mxu-tauri.log", b"diagnostic");
+        let config = br#"{"version":"1.0","instances":[],"settings":{"theme":"dark","notifications":{"channels":[{"credentials":"test-only-encoded-value"}]}}}"#;
+        let source = root.write("config/mxu-Test.json", config);
+        root.write("config/mxu.json", config);
+        root.write("config/mxu-Test.json.tmp", config);
+        root.write("config/mxu-Test.json.corrupt-20260901-100000", config);
+        root.write("config/mxu-Broken.json", &config[..config.len() - 1]);
+        root.write("cache/config_backup/mxu-Test-20260901-100000.json", config);
+        root.write("config/other.json", br#"{"example":true}"#);
+
+        let entries = read_export(&root.export());
+        let names: Vec<_> = entries.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "mxu-tauri.log",
+                "config/mxu-Test.json",
+                "config/mxu.json",
+                "config/other.json"
+            ]
+        );
+        for (_, bytes) in &entries[1..3] {
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(bytes).unwrap(),
+                serde_json::json!({"version":"1.0","instances":[],"settings":{"theme":"dark"}})
+            );
+        }
+        assert_eq!(entries[3].1, br#"{"example":true}"#);
+        assert_eq!(std::fs::read(source).unwrap(), config);
     }
 
     #[test]

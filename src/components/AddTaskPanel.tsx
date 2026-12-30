@@ -39,6 +39,7 @@ import {
   MXU_LAUNCH_TASK_NAME,
   MXU_KILLPROC_TASK_NAME,
   MXU_POWER_TASK_NAME,
+  MXU_PUSH_TASK_NAME,
   MXU_WEBHOOK_TASK_NAME,
 } from '@/types/specialTasks';
 import { getPretaskItems, pretaskName, pretaskItemId, buildPretaskDef } from '@/types/pretasks';
@@ -478,6 +479,7 @@ export function AddTaskPanel() {
         MXU_LAUNCH_TASK_NAME,
         MXU_KILLPROC_TASK_NAME,
         MXU_POWER_TASK_NAME,
+        MXU_PUSH_TASK_NAME,
       ].includes(saved.taskName);
       preparedTasks.push({
         taskName: saved.taskName,

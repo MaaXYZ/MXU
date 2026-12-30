@@ -80,6 +80,7 @@ import { applyTheme, resolveThemeMode, registerCustomAccent, clearCustomAccents 
 import { Toaster, toast } from 'sonner';
 import { loadWebUIAppearance, loadWebUILayout } from '@/services/appearanceStorage';
 import { mergeRuntimeLogs, removeLegacyPersistedRuntimeLogs } from '@/utils/runtimeLogMerge';
+import { listenForPushTasks } from '@/services/notificationService';
 import { initRunHistoryRecorder, markRunStopRequested } from '@/services/runHistoryService';
 import { getCurrentLogFileName } from '@/utils/logger';
 import {
@@ -242,6 +243,7 @@ function AppContent() {
   useEffect(() => {
     initRunHistoryRecorder(useAppStore);
     removeLegacyPersistedRuntimeLogs();
+    return listenForPushTasks(useAppStore.getState);
   }, []);
 
   const {
@@ -1423,10 +1425,7 @@ function AppContent() {
     const handleStateChanged = (instanceId: string, kind: string) => {
       if (isTaskKind(kind)) pendingTaskKind = true;
       if (kind === 'task-stopped') markRunStopRequested(instanceId);
-      if (kind === 'tasks-completed') {
-        useAppStore.getState().clearAllTaskRunOnce(instanceId);
-        useAppStore.getState().clearScheduleExecution(instanceId);
-      }
+      if (kind === 'tasks-completed') useAppStore.getState().completeTaskRun(instanceId);
       if (debounceTimer) clearTimeout(debounceTimer);
       const shouldSyncRunning = pendingTaskKind;
       debounceTimer = setTimeout(async () => {

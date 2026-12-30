@@ -11,7 +11,14 @@ import { getInterfaceLangKey } from '@/i18n';
 import { getSelectedCasesWithOptions, findSwitchCase } from '@/utils/optionHelpers';
 import { isPasswordInput } from '@/utils/passwordOptionValues';
 import { getCheckboxMaxCount, getCheckboxMinCount } from '@/utils/checkboxOptionValidation';
-import { SwitchButton, TextInput, FileInput, TimeInput, HotkeyInput } from './FormControls';
+import {
+  ChoiceButton,
+  SwitchButton,
+  TextInput,
+  FileInput,
+  TimeInput,
+  HotkeyInput,
+} from './FormControls';
 import { SelectDropdown } from './ui/SelectDropdown';
 import { Tooltip } from './ui/Tooltip';
 
@@ -745,9 +752,10 @@ export function OptionEditor({
             const isChecked = selectedCases.includes(caseItem.name);
             const isCaseDisabled = effectiveDisabled || (!isChecked && isAtMaximum);
             return (
-              <button
+              <ChoiceButton
                 key={caseItem.name}
-                type="button"
+                label={caseLabel}
+                checked={isChecked}
                 onClick={() => {
                   if (isCaseDisabled) return;
                   const newCases = isChecked
@@ -759,31 +767,21 @@ export function OptionEditor({
                   });
                 }}
                 disabled={isCaseDisabled}
-                className={clsx(
-                  'px-2 py-1.5 text-xs rounded border transition-colors min-w-0',
-                  isChecked
-                    ? 'bg-accent text-on-accent border-accent'
-                    : 'bg-bg-primary text-text-secondary border-border hover:border-accent hover:text-accent',
-                  isCaseDisabled && 'opacity-60 cursor-not-allowed',
-                )}
                 title={
                   !isChecked && isAtMaximum
                     ? `${caseLabel} — ${t('optionEditor.checkboxMaximumReached', { max: maxCount })}`
                     : caseLabel
                 }
-                aria-pressed={isChecked}
-              >
-                <span className="flex items-center gap-1.5 min-w-0">
-                  {caseItem.icon && (
+                icon={
+                  caseItem.icon && (
                     <AsyncIcon
                       icon={caseItem.icon}
                       basePath={basePath}
                       className="w-4 h-4 object-contain flex-shrink-0"
                     />
-                  )}
-                  <span className="truncate">{caseLabel}</span>
-                </span>
-              </button>
+                  )
+                }
+              />
             );
           })}
         </div>

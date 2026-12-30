@@ -25,6 +25,16 @@ Release 程序默认自提权，因此验证 Release 时请使用管理员 Power
 
 脚本只操作自己启动的测试 PID。失败时保留日志、结果 JSON 和超时转储；转储可能包含内存中的敏感信息，请勿直接公开上传。
 
+## 通知推送回归验证
+
+从仓库根目录运行，传入带前端资源的 Release 可执行文件和完整的 MaaFramework 运行库目录。需要支持原生 WebSocket 的 Node.js 和支持 Win32 延迟绑定的 MaaFramework。已验证的组合为 Node.js 24 与 MaaFramework 6.1.0-rc.1。
+
+```powershell
+node --import tsx tests/windows/notifications.ts src-tauri/target/release/mxu.exe D:/path/to/maafw
+```
+
+脚本在 `src-tauri/target` 下创建独立的便携目录，不绑定实际窗口。Alpha 通过自启动进入任务队列，Beta 通过本机 WebUI 接口并发启动。脚本暂缓 Alpha 的中途回执，检查 Beta 的零延时任务能否在桌面状态同步前发出带运行 ID 和 1/1 日志的通知、Alpha 的两张推送卡是否分别发送 1/1 和 2/2 的日志、渠道和日志是否按实例隔离。两个实例使用同一套标题、内容模板，旧任务参数不能覆盖模板。仅向本机回环地址发送测试消息，成功后清理副本，失败时保留目录供检查。
+
 ## 系统通知回归验证
 
 在 Windows 交互式桌面的项目根目录执行，可分别在普通权限和管理员 PowerShell 中验证：

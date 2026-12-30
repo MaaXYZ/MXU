@@ -6,6 +6,7 @@ import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import {
   CornerLeftUp,
+  Check,
   GripVertical,
   ChevronRight,
   X,
@@ -24,6 +25,7 @@ import { maaService } from '@/services/maaService';
 import { useResolvedContent } from '@/services/contentResolver';
 import { generateTaskPipelineOverride } from '@/utils';
 import { OptionEditor, SwitchGrid, switchHasNestedOptions } from './OptionEditor';
+import { ChoiceButton } from './FormControls';
 import { ContextMenu, useContextMenu } from './ContextMenu';
 import { Tooltip } from './ui/Tooltip';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -43,6 +45,7 @@ import {
   getAllMxuSpecialTasksOptions,
   MXU_LAUNCH_TASK_NAME,
   MXU_KILLPROC_TASK_NAME,
+  MXU_PUSH_TASK_NAME,
   MXU_WEBHOOK_TASK_NAME,
 } from '@/types/specialTasks';
 import { isPretaskName, getPretaskItem, buildPretaskDef } from '@/types/pretasks';
@@ -52,6 +55,13 @@ import { loggers } from '@/utils/logger';
 import { isPasswordInput } from '@/utils/passwordOptionValues';
 import { exportTasksToClipboard } from '@/utils/taskSharing';
 import { toast } from 'sonner';
+import {
+  channelLabel,
+  matchingChannels,
+  selectedChannelIds,
+  toggleChannel,
+} from '@/utils/notificationSettings';
+import { isTauri } from '@/utils/paths';
 
 /** 选项预览标签组件 */
 function OptionPreviewTag({
@@ -457,6 +467,67 @@ function useGroupNav(
   return { label: active.label, subKey: active.subKey, jumpTo };
 }
 
+function PushChannelPicker({ instanceId, disabled }: { instanceId: string; disabled: boolean }) {
+  const { t } = useTranslation();
+  const settings = useAppStore((state) => state.notificationSettings);
+  const update = useAppStore((state) => state.setNotificationSettings);
+
+  if (!isTauri())
+    return <p className="mb-3 text-xs text-text-muted">{t('notifications.desktop')}</p>;
+  const { channels, enabled } = settings;
+  const selected = selectedChannelIds(settings, instanceId);
+  const count = matchingChannels(settings, instanceId).length;
+  return (
+    <fieldset className="min-w-0 space-y-2 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-text-secondary">{t('notifications.selectChannels')}</span>
+        <button
+          type="button"
+          className="text-accent hover:underline"
+          onClick={() => {
+            const state = useAppStore.getState();
+            state.setSettingsTargetSection('notifications');
+            state.setCurrentPage('settings');
+          }}
+        >
+          {t('notifications.manage')}
+        </button>
+      </div>
+      {channels.length > 0 && (
+        <div
+          className="option-choice-grid"
+          role="group"
+          aria-label={t('notifications.selectChannels')}
+        >
+          {channels.map((channel) => {
+            const checked = selected.includes(channel.id);
+            const name = channelLabel(channel, channels, t);
+            return (
+              <ChoiceButton
+                key={channel.id}
+                label={channel.enabled ? name : t('notifications.inactive', { name })}
+                checked={checked}
+                disabled={disabled || (!channel.enabled && !checked)}
+                icon={checked && <Check className="w-3.5 h-3.5 shrink-0" />}
+                onClick={() => update(toggleChannel(settings, instanceId, channel.id))}
+              />
+            );
+          })}
+        </div>
+      )}
+      <p className={count ? 'text-text-muted' : 'text-warning'}>
+        {!enabled
+          ? t('notifications.disabled')
+          : !channels.length
+            ? t('notifications.empty')
+            : count
+              ? t('notifications.matched', { count })
+              : t('notifications.noMatch')}
+      </p>
+    </fieldset>
+  );
+}
+
 export function TaskItem({ instanceId, task }: TaskItemProps) {
   const detailId = useId();
   const { t } = useTranslation();
@@ -721,7 +792,7 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
   // 判断是否有描述内容（包括正在加载的情况）
   const hasDescription = !!resolvedDescription.html || resolvedDescription.loading;
   // 有选项或有描述时都可以展开
-  const canExpand = hasOptions || hasDescription;
+  const canExpand = hasOptions || hasDescription || task.taskName === MXU_PUSH_TASK_NAME;
 
   // 分组导航：把 option key 解析成显示名，供面包屑第三级使用
   const resolveKeyLabel = useCallback(
@@ -1423,6 +1494,12 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
                     <span>{incompatibleReason}</span>
                   </div>
                 </Tooltip>
+              )}
+              {task.taskName === MXU_PUSH_TASK_NAME && (
+                <PushChannelPicker
+                  instanceId={instanceId}
+                  disabled={!canEditOptions || isIncompatible}
+                />
               )}
               {/* 选项列表 - 仅在有选项时显示 */}
               {hasOptions && (

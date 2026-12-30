@@ -41,7 +41,12 @@ import type {
   TaskItem,
 } from '@/types/interface';
 import type { ConnectionStatus, TaskStatus } from '@/types/maa';
-import { getMxuSpecialTask, isMxuSpecialTask, MXU_SPECIAL_TASKS } from '@/types/specialTasks';
+import {
+  getMxuSpecialTask,
+  isMxuSpecialTask,
+  MXU_PUSH_TASK_NAME,
+  MXU_SPECIAL_TASKS,
+} from '@/types/specialTasks';
 import {
   getPretaskItems,
   pretaskName,
@@ -52,6 +57,8 @@ import {
   isQueueTaskVisible,
 } from '@/types/pretasks';
 import { decryptCdk, encryptCdk } from '@/utils/cdkCrypto';
+import { defaultNotificationSettings } from '@/types/notification';
+import { loadNotificationSettings, saveNotificationSettings } from '@/utils/notificationSettings';
 import {
   decryptPasswordOptionValues,
   encryptPasswordOptionValues,
@@ -84,7 +91,7 @@ import {
   isTaskCompatible,
   sanitizeOptionValues,
 } from './helpers';
-import { captureRunLog } from '@/services/runHistoryService';
+import { captureRunLog, finishRun } from '@/services/runHistoryService';
 import { cacheTaskEnabledForController } from '@/utils/taskControllerCache';
 import { TaskViewStateSync } from '@/utils/taskViewStateSync';
 import { isPresetCompatible } from '@/utils/presetCompatibility';
@@ -1004,7 +1011,10 @@ export const useAppStore = create<AppState>()(
         ),
       })),
 
-    clearAllTaskRunOnce: (instanceId) =>
+    completeTaskRun: (instanceId) => {
+      const state = get();
+      finishRun(instanceId, state);
+      state.clearScheduleExecution(instanceId);
       set((state) => ({
         instances: state.instances.map((i) =>
           i.id === instanceId
@@ -1016,7 +1026,8 @@ export const useAppStore = create<AppState>()(
               }
             : i,
         ),
-      })),
+      }));
+    },
 
     toggleTaskExpanded: (instanceId, taskId) => {
       taskViewSync.markChanged(taskId);
@@ -1591,8 +1602,7 @@ export const useAppStore = create<AppState>()(
         const savedTasks: SelectedTask[] = inst.tasks
           .filter((t) => validTaskNames.has(t.taskName))
           .map((t) => {
-            // MXU 特殊任务使用独立的选项系统，直接保留其
-            // optionValues
+            // 特殊任务有独立选项。旧版推送卡的内容不带入项目级模板或分享数据。
             if (isMxuSpecialTask(t.taskName)) {
               return {
                 id: t.id,
@@ -1600,7 +1610,7 @@ export const useAppStore = create<AppState>()(
                 customName: t.customName,
                 enabled: t.enabled,
                 enabledByController: t.enabledByController,
-                optionValues: t.optionValues,
+                optionValues: t.taskName === MXU_PUSH_TASK_NAME ? {} : t.optionValues,
                 expanded: prevExpandedByTask.get(t.id) ?? t.expanded ?? false,
                 collapsedOptions: prevCollapsedByTask.get(t.id) ?? t.collapsedOptions,
               };
@@ -1799,6 +1809,11 @@ export const useAppStore = create<AppState>()(
           return saved;
         })(),
         proxySettings: config.settings.proxy,
+        notificationSettings: loadNotificationSettings(
+          isWebUI ? undefined : config.settings.notifications,
+          get().projectInterface?.name,
+          instances,
+        ),
         showOptionPreview:
           localLayout?.showOptionPreview ?? config.settings.showOptionPreview ?? true,
         sidePanelExpanded:
@@ -2333,6 +2348,10 @@ export const useAppStore = create<AppState>()(
     proxySettings: undefined,
     setProxySettings: (settings) => set({ proxySettings: settings }),
 
+    // 运行通知仅由桌面端配置和发送
+    notificationSettings: defaultNotificationSettings,
+    setNotificationSettings: (notificationSettings) => set({ notificationSettings }),
+
     // 任务选项预览显示设置
     showOptionPreview: true,
     setShowOptionPreview: (show) => {
@@ -2491,9 +2510,10 @@ export const useAppStore = create<AppState>()(
 
       const pi = state.projectInterface;
 
-      const newId = generateId();
+      // 重开的是原实例。WebUI 不持有桌面端的渠道设置，需保留实例 ID 才能匹配原选择。
+      const restoredId = !id || state.instances.some((i) => i.id === id) ? generateId() : id;
       const newInstance: Instance = {
-        id: newId,
+        id: restoredId,
         name: closedInstance.name,
         controllerId: closedInstance.controllerId,
         resourceId: closedInstance.resourceId,
@@ -2519,21 +2539,21 @@ export const useAppStore = create<AppState>()(
       const newSelectedController = { ...state.selectedController };
       const newSelectedResource = { ...state.selectedResource };
       if (closedInstance.controllerName) {
-        newSelectedController[newId] = closedInstance.controllerName;
+        newSelectedController[restoredId] = closedInstance.controllerName;
       }
       if (closedInstance.resourceName) {
-        newSelectedResource[newId] = closedInstance.resourceName;
+        newSelectedResource[restoredId] = closedInstance.resourceName;
       }
 
       set({
         instances: [...state.instances, newInstance],
-        activeInstanceId: newId,
+        activeInstanceId: restoredId,
         recentlyClosed: state.recentlyClosed.filter((i) => i.id !== id),
         selectedController: newSelectedController,
         selectedResource: newSelectedResource,
       });
 
-      return newId;
+      return restoredId;
     },
 
     removeFromRecentlyClosed: (id) =>
@@ -2759,6 +2779,11 @@ setLogSecretProvider(() => {
   const options = state.projectInterface?.option ?? {};
   return [
     ...collectPasswordPlaintexts(state.globalOptionValues, options),
+    ...state.notificationSettings.channels.flatMap(({ fields }) =>
+      [fields.url, fields.deviceKey, fields.token, fields.sendKey, fields.qmsgKey, fields.botToken]
+        .map((value) => value?.trim())
+        .filter((value): value is string => !!value),
+    ),
     ...state.instances.flatMap((instance) =>
       instance.selectedTasks.flatMap((task) =>
         collectPasswordPlaintexts(task.optionValues, options),
@@ -2845,6 +2870,13 @@ function generateConfig(): MxuConfig {
             cdkEncrypted: encryptCdk(state.mirrorChyanSettings.cdk, state.projectInterface?.name),
           },
           proxy: state.proxySettings,
+          ...(!_isWebUI &&
+            state.notificationSettings !== defaultNotificationSettings && {
+              notifications: saveNotificationSettings(state.notificationSettings, projectName, [
+                ...state.instances,
+                ...state.recentlyClosed,
+              ]),
+            }),
           welcomeShownHash: state.welcomeShownHash,
           devMode: state.devMode,
           tcpCompatMode: state.tcpCompatMode,
@@ -2929,6 +2961,7 @@ useAppStore.subscribe(
     scheduledUpdateCheckEnabled: state.scheduledUpdateCheckEnabled,
     scheduledUpdateCheckTime: state.scheduledUpdateCheckTime,
     proxySettings: state.proxySettings,
+    notificationSettings: state.notificationSettings,
     welcomeShownHash: state.welcomeShownHash,
     devMode: state.devMode,
     tcpCompatMode: state.tcpCompatMode,

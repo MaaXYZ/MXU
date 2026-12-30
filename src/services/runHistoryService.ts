@@ -9,6 +9,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { isTauri } from '@/utils/paths';
 import { apiDelete, apiGet } from '@/utils/backendApi';
 import { loggers } from '@/utils/logger';
+import { MXU_PUSH_ENTRY, MXU_PUSH_TASK_NAME } from '@/types/specialTasks';
 import type { TaskCallbackResult } from '@/utils/maaCallbackRouting';
 import type { AppState, LogEntry, LogType, TaskRunStatus } from '@/stores/types';
 
@@ -54,6 +55,7 @@ interface ActiveRun {
   id: string;
   startedAt: Date;
   currentTaskId: number | null;
+  pushTaskIds: Set<number>;
   taskNames: Map<number, string>;
   taskStatus: Map<number, 'running' | TaskCallbackResult>;
   logs: RunHistoryLog[];
@@ -79,6 +81,7 @@ function ensureRun(instanceId: string): ActiveRun | null {
       id: `${startedAt.getTime()}-${Math.random().toString(36).slice(2, 8)}`,
       startedAt,
       currentTaskId: null,
+      pushTaskIds: new Set(),
       taskNames: new Map(),
       taskStatus: new Map(),
       logs: [],
@@ -157,7 +160,8 @@ async function saveRecord(instanceId: string, record: RunHistoryRecord): Promise
   }
 }
 
-function finishRun(instanceId: string, state: AppState) {
+/** 短队列可能在桌面端首次同步 isRunning 前就已结束，后端完成事件也要收尾。 */
+export function finishRun(instanceId: string, state: AppState) {
   const run = activeRuns.get(instanceId);
   if (!run) return;
   activeRuns.delete(instanceId);
@@ -202,12 +206,18 @@ export function initRunHistoryRecorder(store: RecorderStore) {
       }
     }
 
-    if (instancesChanged) {
+    if (wasRunning) {
       const runningNow = new Map(
         state.instances.map((instance) => [instance.id, instance.isRunning]),
       );
       for (const instanceId of [...activeRuns.keys()]) {
-        if (!runningNow.get(instanceId)) finishRun(instanceId, state);
+        // 其他实例的变化不能结束刚收到回调、尚未同步到运行态的 WebUI 队列。
+        if (
+          !runningNow.has(instanceId) ||
+          (wasRunning.get(instanceId) && !runningNow.get(instanceId))
+        ) {
+          finishRun(instanceId, state);
+        }
       }
     }
   });
@@ -230,10 +240,17 @@ export function captureRunLog(instanceId: string, entry: LogEntry) {
 }
 
 /** 任务开始回调：需在写入"开始任务"日志之前调用 */
-export function markRunTaskStarted(instanceId: string, maaTaskId: number, name?: string) {
-  const run = activeRuns.get(instanceId);
+export function markRunTaskStarted(
+  instanceId: string,
+  maaTaskId: number,
+  name?: string,
+  entry?: string,
+) {
+  // WebUI 启动的任务回调可以早于桌面端的状态同步，复用同一轮记录。
+  const run = ensureRun(instanceId);
   if (!run) return;
   run.currentTaskId = maaTaskId;
+  if (entry === MXU_PUSH_ENTRY) run.pushTaskIds.add(maaTaskId);
   run.taskStatus.set(maaTaskId, 'running');
   if (name) run.taskNames.set(maaTaskId, name);
 }
@@ -253,6 +270,38 @@ export function markRunTaskFinished(
 export function markRunStopRequested(instanceId: string) {
   const run = activeRuns.get(instanceId);
   if (run) run.stopRequested = true;
+}
+
+export type RunProgress = Pick<RunHistoryRecord, 'id' | 'startedAt' | 'endedAt' | 'tasks' | 'logs'>;
+
+/** 仅在推送动作执行时读取，排除未结束的任务及推送卡自身的日志和回执。 */
+export function getRunProgress(instanceId: string, taskId: number): RunProgress | null {
+  const run = activeRuns.get(instanceId);
+  if (!run || !recorderStore) return null;
+  const state = recorderStore.getState();
+  const { id, startedAt, endedAt, tasks, logs } = buildRecord(instanceId, run, state, false);
+  const instance = state.instances.find((item) => item.id === instanceId);
+  const pushIds = new Set(
+    instance?.selectedTasks
+      .filter((task) => task.taskName === MXU_PUSH_TASK_NAME)
+      .map((task) => task.id),
+  );
+  const completed = tasks.filter(
+    (task) =>
+      task.maaTaskId !== taskId &&
+      !run.pushTaskIds.has(task.maaTaskId) &&
+      !pushIds.has(run.mapping[task.maaTaskId]) &&
+      task.status !== 'running' &&
+      task.status !== 'pending',
+  );
+  const ids = new Set(completed.map((task) => task.maaTaskId));
+  return {
+    id,
+    startedAt,
+    endedAt,
+    tasks: completed,
+    logs: logs.filter((entry) => entry.taskId === undefined || ids.has(entry.taskId)),
+  };
 }
 
 /** 电源操作等进程可能马上结束的场景：先把当前进度写入，运行结束时会用同一 id 覆盖 */
