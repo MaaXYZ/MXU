@@ -183,7 +183,7 @@ const calls: { path: string; message: NotificationMessage }[] = [];
 let held: ServerResponse | undefined;
 const server = createServer(async (request, response) => {
   let body = '';
-  for await (const chunk of request) body += chunk;
+  for await (const chunk of request.setEncoding('utf8')) body += chunk;
   const message = JSON.parse(body);
   calls.push({ path: request.url!, message });
   // 保留 Alpha 的第一次回执，验证 Beta 能继续而 Alpha 不会提前执行下一项。

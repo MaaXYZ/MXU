@@ -223,11 +223,17 @@ export function initRunHistoryRecorder(store: RecorderStore) {
   });
 }
 
+/** Focus 和 Agent 内容可能异步读取文件。在开始解析时确定归属。 */
+export function getRunLogContext(instanceId: string, taskId?: number) {
+  const run = activeRuns.get(instanceId);
+  return { runId: run?.id ?? null, taskId: taskId ?? run?.currentTaskId ?? undefined };
+}
+
 /** 由 addLog 调用：运行中的实例把日志记进本次运行 */
 export function captureRunLog(instanceId: string, entry: LogEntry) {
   const run = activeRuns.get(instanceId);
-  if (!run) return;
-  const taskId = entry.taskId ?? run.currentTaskId;
+  if (!run || (entry.runId !== undefined && entry.runId !== run.id)) return;
+  const taskId = entry.taskId ?? (entry.runId === undefined ? run.currentTaskId : null);
   run.logs.push({
     id: entry.id,
     timestamp: entry.timestamp.toISOString(),

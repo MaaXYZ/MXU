@@ -15,6 +15,7 @@ import i18n, { getInterfaceLangKey } from '@/i18n';
 import { getMxuSpecialTask, MXU_POWER_ENTRY } from '@/types/specialTasks';
 import {
   flushRunHistory,
+  getRunLogContext,
   markRunTaskFinished,
   markRunTaskStarted,
 } from '@/services/runHistoryService';
@@ -316,6 +317,7 @@ function handleCallback(
   const focusEntry = focusTemplateEntry ? parseFocusEntry(focusTemplateEntry) : undefined;
   if (focusEntry) {
     const { content: focusTemplate, displayChannels } = focusEntry;
+    const source = getRunLogContext(instanceId, details.task_id);
 
     resolveFocusContent(focusTemplate, details)
       .then((resolved) => {
@@ -324,11 +326,7 @@ function handleCallback(
         for (const channel of new Set(displayChannels)) {
           switch (channel) {
             case 'log':
-              addLog(instanceId, {
-                type: 'focus',
-                message: resolved.message,
-                html: resolved.html,
-              });
+              addLog(instanceId, { ...source, type: 'focus', ...resolved });
               break;
             case 'toast':
               toast(
@@ -364,7 +362,7 @@ function handleCallback(
       .catch((err) => {
         log.warn('Failed to resolve focus content:', err);
         if (displayChannels.includes('log')) {
-          addLog(instanceId, { type: 'focus', message: focusTemplate });
+          addLog(instanceId, { ...source, type: 'focus', message: focusTemplate });
         }
       });
 
@@ -641,17 +639,14 @@ export function useMaaAgentLogger() {
   };
 
   const emitAgentLog = (instanceId: string, mergedLine: string) => {
+    const source = getRunLogContext(instanceId);
     resolveFocusContent(mergedLine, {} as MaaCallbackDetails & Record<string, unknown>)
       .then((resolved) => {
-        addLog(instanceId, {
-          type: 'agent',
-          message: resolved.message,
-          html: resolved.html,
-        });
+        addLog(instanceId, { ...source, type: 'agent', ...resolved });
       })
       .catch((err) => {
         log.warn('Failed to resolve agent content:', err);
-        addLog(instanceId, { type: 'agent', message: mergedLine });
+        addLog(instanceId, { ...source, type: 'agent', message: mergedLine });
       });
   };
 

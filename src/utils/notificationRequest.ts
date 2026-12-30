@@ -36,6 +36,13 @@ function webhookBody(template: string, message: NotificationMessage): unknown {
   );
 }
 
+function discordContent(text: string) {
+  const limit = 2000;
+  if (text.length <= limit) return text;
+  // 标题、换行和正文共用额度。为省略号留一位，不保留被截断的 UTF-16 高代理项。
+  return text.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/, '') + '…';
+}
+
 function validUrl(value: string) {
   try {
     const url = new URL(value);
@@ -130,7 +137,7 @@ export function buildNotificationRequest(
         body: { chat_id: fields.chatId?.trim(), text },
       };
     case 'discord':
-      return { url, body: { content: text, allowed_mentions: { parse: [] } } };
+      return { url, body: { content: discordContent(text), allowed_mentions: { parse: [] } } };
     case 'dingTalk':
     case 'weCom':
       return { url, body: { msgtype: 'text', text: { content: text } } };

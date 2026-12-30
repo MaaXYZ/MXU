@@ -12,7 +12,7 @@ import {
 } from '@/types/notification';
 import { decryptSecret, encryptSecret } from './secretCrypto';
 
-/** 旧配置补默认值，忽略未知字段及无效类型。 */
+/** 缺失项补默认值，忽略未知字段及无效类型。 */
 function loadDelivery(saved?: Partial<DeliverySettings>): DeliverySettings {
   if (!saved || typeof saved !== 'object') return defaultDelivery;
   const result = { ...defaultDelivery };
@@ -105,90 +105,91 @@ export function saveNotificationSettings(
   projectName?: string,
   profiles?: { id: string }[],
 ): SavedNotificationSettings {
+  const key = channelKey(projectName);
+  const profileIds = profiles && new Set(profiles.map(({ id }) => id));
   return {
     enabled: settings.enabled,
     delivery: settings.delivery,
     channelIdsByInstance: Object.fromEntries(
       Object.entries(settings.channelIdsByInstance).filter(
-        ([id, ids]) => ids.length && (!profiles || profiles.some((profile) => profile.id === id)),
+        ([id, ids]) => ids.length && (!profileIds || profileIds.has(id)),
       ),
     ),
     channels: settings.channels.map(({ fields, ...channel }) => ({
       ...channel,
-      credentials: encryptSecret(JSON.stringify(fields), `MXU-NOTIFY-${projectName ?? ''}`),
+      credentials: encryptSecret(JSON.stringify(fields), key),
     })),
+  };
+}
+
+function channelKey(projectName?: string) {
+  return `MXU-NOTIFY-${projectName ?? ''}`;
+}
+
+// 损坏的渠道不影响其他有效渠道。
+function loadChannel(
+  { id, name, provider, enabled, credentials }: SavedNotificationSettings['channels'][number],
+  key: string,
+): NotificationChannel | null {
+  if (
+    typeof id !== 'string' ||
+    !id ||
+    typeof provider !== 'string' ||
+    !Object.prototype.hasOwnProperty.call(notificationFields, provider)
+  )
+    return null;
+
+  let fields: unknown;
+  try {
+    fields = JSON.parse(decryptSecret(credentials, key));
+  } catch {
+    return null;
+  }
+  if (!fields || typeof fields !== 'object' || Array.isArray(fields)) return null;
+  const allowed: readonly string[] = notificationFields[provider];
+  for (const [field, value] of Object.entries(fields)) {
+    if (
+      !allowed.includes(field) ||
+      typeof value !== 'string' ||
+      value.length > MAX_NOTIFICATION_FIELD_LENGTH
+    )
+      return null;
+  }
+  return {
+    id,
+    name: typeof name === 'string' ? name : '',
+    provider,
+    enabled: enabled === true,
+    fields: fields as NotificationChannel['fields'],
   };
 }
 
 export function loadNotificationSettings(
   saved?: SavedNotificationSettings,
   projectName?: string,
-  profiles: { id: string }[] = [],
 ): NotificationSettings {
   if (!Array.isArray(saved?.channels)) return defaultNotificationSettings;
-  const channels: NotificationChannel[] = [];
+  const key = channelKey(projectName);
+  const channels = new Map<string, NotificationChannel>();
+  for (const item of saved.channels) {
+    if (!item || channels.has(item.id)) continue;
+    const channel = loadChannel(item, key);
+    if (channel) channels.set(channel.id, channel);
+  }
+
   const selections = new Map<string, string[]>();
   const byInstance = saved.channelIdsByInstance;
-  for (const item of saved.channels) {
-    // 损坏的渠道不影响其他有效渠道。
-    if (
-      !item ||
-      typeof item.id !== 'string' ||
-      !item.id ||
-      channels.some((c) => c.id === item.id) ||
-      typeof item.provider !== 'string' ||
-      !Object.prototype.hasOwnProperty.call(notificationFields, item.provider)
-    )
-      continue;
-
-    let values: unknown;
-    try {
-      values = JSON.parse(decryptSecret(item.credentials, `MXU-NOTIFY-${projectName ?? ''}`));
-    } catch {
-      continue;
-    }
-    if (!values || typeof values !== 'object' || Array.isArray(values)) continue;
-    const entries = Object.entries(values);
-    if (
-      entries.some(
-        ([key, value]) =>
-          !notificationFields[item.provider].some((field) => field === key) ||
-          typeof value !== 'string' ||
-          value.length > MAX_NOTIFICATION_FIELD_LENGTH,
-      )
-    )
-      continue;
-    channels.push({
-      id: item.id,
-      name: typeof item.name === 'string' ? item.name : '',
-      provider: item.provider,
-      enabled: item.enabled === true,
-      fields: values as NotificationChannel['fields'],
-    });
-    if (byInstance === undefined) {
-      // 旧配置的“所有实例”只迁移现有实例，不让新建或导入的实例自动推送日志。
-      for (const { id } of profiles) {
-        if (
-          item.instanceIds === null ||
-          (Array.isArray(item.instanceIds) && item.instanceIds.includes(id))
-        ) {
-          selections.set(id, [...(selections.get(id) ?? []), item.id]);
-        }
-      }
-    }
-  }
   if (byInstance && typeof byInstance === 'object' && !Array.isArray(byInstance)) {
-    const available = new Set(channels.map((channel) => channel.id));
     for (const [id, ids] of Object.entries(byInstance)) {
       if (!Array.isArray(ids)) continue;
-      const selected = [...new Set(ids.filter((value) => available.has(value)))];
+      const selected = [...new Set(ids.filter((value) => channels.has(value)))];
       if (selected.length) selections.set(id, selected);
     }
   }
   return {
     enabled: saved.enabled === true,
     delivery: loadDelivery(saved.delivery),
-    channels,
+    channels: [...channels.values()],
     channelIdsByInstance: Object.fromEntries(selections),
   };
 }

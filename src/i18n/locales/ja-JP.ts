@@ -774,6 +774,7 @@ export default {
     invalidUrl: '有効な HTTP または HTTPS の URL を入力してください。',
     invalidBody: 'テンプレートには JSON オブジェクトまたは配列を指定してください。',
     tooLong: '各項目は 4096 文字以内で入力してください。',
+    webhookPlaceholder: '{"text": "{title}\\n{content}"}',
     templateHint:
       '空欄では標準の JSON を送信します。文字列で使用できる変数： {title} {content} {instance} {instanceId} {project} {runId} {event}',
     invalidKey: 'SendKey の形式を確認してください。',

@@ -141,10 +141,12 @@ where
             .ok()
             .and_then(|text| super::app_config::parse_jsonc(&text).ok())
             .filter(super::app_config::is_valid_mxu_config)
+            .map(super::app_config::without_notifications)
+            .and_then(super::log_secrets::redact_serializable)
         else {
             return false;
         };
-        Some(super::app_config::without_notifications(value).to_string())
+        Some(value)
     } else {
         None
     };
@@ -155,7 +157,7 @@ where
     }
 
     if let Some(config) = config {
-        return write_redacted_text(config.as_bytes(), zip).is_ok();
+        return serde_json::to_writer(zip, &config).is_ok();
     }
 
     let text_file = path
@@ -1419,7 +1421,8 @@ mod tests {
     fn exported_configs_keep_diagnostics_without_notification_settings() {
         let root = TestDir::new();
         root.write("debug/mxu-tauri.log", b"diagnostic");
-        let config = br#"{"version":"1.0","instances":[],"settings":{"theme":"dark","notifications":{"channels":[{"credentials":"test-only-encoded-value"}]}}}"#;
+        super::super::log_secrets::register(&["729351486".to_string()]);
+        let config = br#"{"version":"1.0","instances":[],"settings":{"theme":"dark","id":729351486,"note":"token=729351486","notifications":{"channels":[{"credentials":"test-only-encoded-value"}]}}}"#;
         let source = root.write("config/mxu-Test.json", config);
         root.write("config/mxu.json", config);
         root.write("config/mxu-Test.json.tmp", config);
@@ -1442,7 +1445,7 @@ mod tests {
         for (_, bytes) in &entries[1..3] {
             assert_eq!(
                 serde_json::from_slice::<serde_json::Value>(bytes).unwrap(),
-                serde_json::json!({"version":"1.0","instances":[],"settings":{"theme":"dark"}})
+                serde_json::json!({"version":"1.0","instances":[],"settings":{"theme":"dark","id":729351486,"note":"token=******"}})
             );
         }
         assert_eq!(entries[3].1, br#"{"example":true}"#);

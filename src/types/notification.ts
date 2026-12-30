@@ -66,11 +66,7 @@ export interface NotificationSettings {
 export interface SavedNotificationSettings {
   enabled: boolean;
   delivery?: Partial<DeliverySettings>;
-  channels: (Omit<NotificationChannel, 'fields'> & {
-    credentials: string;
-    /** 兼容旧版按渠道勾选实例的配置，仅在读取时使用。 */
-    instanceIds?: string[] | null;
-  })[];
+  channels: (Omit<NotificationChannel, 'fields'> & { credentials: string })[];
   channelIdsByInstance?: Record<string, string[]>;
 }
 

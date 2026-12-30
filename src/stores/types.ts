@@ -38,6 +38,8 @@ export type LogType = 'info' | 'success' | 'warning' | 'error' | 'agent' | 'focu
 export interface LogEntry {
   id: string;
   timestamp: Date;
+  /** 异步日志接收时的运行 ID。null 表示当时没有任务在运行。 */
+  runId?: string | null;
   taskId?: number;
   type: LogType;
   message: string;

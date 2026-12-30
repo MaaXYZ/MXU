@@ -759,6 +759,7 @@ export default {
     invalidUrl: '올바른 HTTP 또는 HTTPS 주소를 입력하세요.',
     invalidBody: '템플릿은 JSON 객체 또는 배열이어야 합니다.',
     tooLong: '각 항목은 4096자 이하여야 합니다.',
+    webhookPlaceholder: '{"text": "{title}\\n{content}"}',
     templateHint:
       '비워 두면 기본 JSON을 보냅니다. 문자열에 사용할 수 있는 변수: {title} {content} {instance} {instanceId} {project} {runId} {event}',
     invalidKey: 'SendKey 형식을 확인하세요.',

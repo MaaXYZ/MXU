@@ -484,15 +484,10 @@ impl AppConfigState {
         if from_web {
             preserve_browser_paths(&current, &mut config);
             // 即使 WebUI 构造了该字段，也不能改变桌面端的推送目标。
-            if let Some(settings) = config["settings"].as_object_mut() {
-                match current["settings"].get("notifications") {
-                    Some(value) => {
-                        settings.insert("notifications".into(), value.clone());
-                    }
-                    None => {
-                        settings.remove("notifications");
-                    }
-                }
+            if let Some(value) = current["settings"].get("notifications") {
+                config["settings"]["notifications"] = value.clone();
+            } else {
+                config = without_notifications(config);
             }
         }
         let data_path = self.data_path.lock().unwrap().clone();

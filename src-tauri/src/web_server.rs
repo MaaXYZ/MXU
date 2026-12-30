@@ -1347,7 +1347,9 @@ async fn handle_get_background_image(State(state): State<WebState>) -> impl Into
         .map(|s| s.to_string());
 
     match image_path {
-        Some(path) => serve_web_resource(std::path::Path::new(&path)),
+        Some(path) => serve_web_resource(path.as_ref()).unwrap_or_else(|e| {
+            (StatusCode::NOT_FOUND, format!("背景图读取失败: {}", e)).into_response()
+        }),
         None => (StatusCode::NOT_FOUND, "未设置背景图片").into_response(),
     }
 }
@@ -1371,23 +1373,17 @@ async fn handle_serve_local_file(
     };
 
     serve_web_resource(&resolved)
+        .unwrap_or_else(|_| (StatusCode::NOT_FOUND, "文件不存在").into_response())
 }
 
-fn serve_web_resource(path: &std::path::Path) -> axum::response::Response {
-    let Ok(resolved) = path.canonicalize() else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
+fn serve_web_resource(path: &std::path::Path) -> std::io::Result<axum::response::Response> {
+    let resolved = path.canonicalize()?;
     if crate::commands::app_config::is_mxu_config_file(&resolved) {
-        return StatusCode::FORBIDDEN.into_response();
+        return Ok(StatusCode::FORBIDDEN.into_response());
     }
-    match std::fs::read(&resolved) {
-        Ok(data) => {
-            let ext = resolved.extension().and_then(|e| e.to_str()).unwrap_or("");
-            let content_type = mime_from_extension(ext);
-            (StatusCode::OK, [(header::CONTENT_TYPE, content_type)], data).into_response()
-        }
-        Err(_) => (StatusCode::NOT_FOUND, "文件不存在").into_response(),
-    }
+    let data = std::fs::read(resolved)?;
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    Ok(([(header::CONTENT_TYPE, mime_from_extension(ext))], data).into_response())
 }
 
 /// GET /api/logs — 获取所有实例的运行日志

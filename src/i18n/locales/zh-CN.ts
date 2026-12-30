@@ -734,6 +734,7 @@ export default {
     invalidUrl: '请输入有效的 HTTP 或 HTTPS 地址',
     invalidBody: '请求模板必须是 JSON 对象或数组',
     tooLong: '单个字段不能超过 4096 个字符',
+    webhookPlaceholder: '{"text": "{title}\\n{content}"}',
     templateHint:
       '留空发送标准 JSON。可在字符串值中使用 {title} {content} {instance} {instanceId} {project} {runId} {event}',
     invalidKey: '请检查 SendKey 格式',

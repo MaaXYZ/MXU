@@ -1602,7 +1602,7 @@ export const useAppStore = create<AppState>()(
         const savedTasks: SelectedTask[] = inst.tasks
           .filter((t) => validTaskNames.has(t.taskName))
           .map((t) => {
-            // 特殊任务有独立选项。旧版推送卡的内容不带入项目级模板或分享数据。
+            // 推送卡没有任务级参数，分享实例时不携带私有文案。
             if (isMxuSpecialTask(t.taskName)) {
               return {
                 id: t.id,
@@ -1811,8 +1811,7 @@ export const useAppStore = create<AppState>()(
         proxySettings: config.settings.proxy,
         notificationSettings: loadNotificationSettings(
           isWebUI ? undefined : config.settings.notifications,
-          get().projectInterface?.name,
-          instances,
+          pi?.name,
         ),
         showOptionPreview:
           localLayout?.showOptionPreview ?? config.settings.showOptionPreview ?? true,

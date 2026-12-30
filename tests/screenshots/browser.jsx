@@ -15,6 +15,7 @@ import {
 } from '@/services/runHistoryService';
 import { buildPushMessage } from '@/utils/notificationMessage';
 import { saveNotificationSettings } from '@/utils/notificationSettings';
+import { useMaaAgentLogger, useMaaCallbackLogger } from '@/utils/useMaaCallbackLogger';
 import { generateTaskPipelineOverride } from '@/utils/pipelineOverride';
 import { AddTaskPanel } from '@/components/AddTaskPanel';
 import { DashboardView } from '@/components/DashboardView';
@@ -1437,9 +1438,11 @@ async function probePushTasks() {
 
   const requests = [];
   const replies = [];
+  const delayed = deferred();
   window.__TAURI__ = {};
   mockIPC(
     (cmd, args) => {
+      if (cmd === 'read_local_file') return delayed.promise.then(() => args.filename);
       if (cmd === 'plugin:http|fetch') return requests.push(args.clientConfig);
       if (cmd === 'plugin:http|fetch_send') {
         if (requests[args.rid - 1].url.includes('fail.invalid')) throw new Error('private');
@@ -1745,11 +1748,41 @@ async function probePushTasks() {
     // WebUI 短队列可能在桌面端第一次同步 isRunning 和任务映射前就执行完。
     state.instances = old.instances;
     state.maaTaskIdMapping = {};
+    let callback;
+    const onCallback = maaService.onCallback;
+    maaService.onCallback = async (fn) => {
+      callback = fn;
+      return () => {};
+    };
+    function LogListeners() {
+      useMaaCallbackLogger();
+      useMaaAgentLogger();
+      return null;
+    }
+    render(<LogListeners />);
+    await settle();
     markRunTaskStarted(instanceId, 5, 'quick');
     append(instanceId, 'quick work');
+    const message = 'Node.Action.Succeeded';
+    callback(message, { task_id: 5, focus: { [message]: './focus.txt' } }, instanceId);
+    await emit('maa-agent-output', {
+      instance_id: instanceId,
+      stream: 'stdout',
+      line: './agent.txt',
+    });
     markRunTaskFinished(instanceId, 5, 'succeeded');
     markRunTaskStarted(instanceId, 6, 'quick-push', MXU_PUSH_ENTRY);
+    delayed.resolve();
+    await waitFor(() =>
+      useAppStore.getState().instanceLogs[instanceId]?.some((log) => log.message === 'agent.txt'),
+    );
+    render(null);
+    maaService.onCallback = onCallback;
     const quick = await push(6, 5);
+    check(
+      'WebUI pushes keep resolved Focus and Agent logs from the preceding task',
+      quick.content.includes('focus.txt') && quick.content.includes('agent.txt'),
+    );
     markRunTaskFinished(instanceId, 6, 'succeeded');
     onState({ ...state, instances: [...state.instances] }, state);
     markRunTaskStarted(instanceId, 7, 'repeat-push', MXU_PUSH_ENTRY);
@@ -1784,12 +1817,26 @@ async function probePushTasks() {
     const notifications = saveNotificationSettings(settings, 'Test');
     const snapshot = captureConfigForDraft();
     const [closed, other] = snapshot.instances;
-    delete window.__TAURI__;
-    store.importConfig({
+    const withClosed = {
       ...snapshot,
       instances: [other],
       recentlyClosed: [{ ...closed, closedAt: Date.now() }],
+    };
+    const channels = notifications.channels.map((channel, i) => ({
+      ...channel,
+      instanceIds: i === 0 ? [closed.id] : null,
+    }));
+    store.importConfig({
+      ...withClosed,
+      settings: { ...snapshot.settings, notifications: { enabled: true, channels } },
     });
+    card(store.reopenRecentlyClosed(closed.id));
+    check(
+      'channels without profile selections remain available and unselected',
+      choices().length === 2 && !selected(),
+    );
+    delete window.__TAURI__;
+    store.importConfig(withClosed);
     const restoredId = store.reopenRecentlyClosed(closed.id);
     const reopened = captureConfigForDraft();
     check(

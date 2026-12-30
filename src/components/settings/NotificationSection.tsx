@@ -110,7 +110,7 @@ function ChannelEditor({
                   value={value}
                   spellCheck={false}
                   rows={3}
-                  placeholder={'{"text": "{title}\\n{content}"}'}
+                  placeholder={t('notifications.webhookPlaceholder')}
                   onChange={(e) => update(e.target.value)}
                   className="w-full bg-bg-secondary border border-border rounded-md px-3 py-2 font-mono text-text-primary focus:outline-none focus:border-accent"
                 />
@@ -193,14 +193,16 @@ export function NotificationSection() {
           ) : (
             <>
               {channels.map((channel) => {
-                const provider = t(`notifications.providers.${channel.provider}`);
+                const label = channelLabel(channel, channels, t);
                 return (
                   <div key={channel.id} className="flex flex-wrap items-center gap-3 text-xs">
                     <div className="flex-1 min-w-24">
-                      <p className="font-medium text-text-primary truncate">
-                        {channelLabel(channel, channels, t)}
-                      </p>
-                      {channel.name && <p className="text-text-muted">{provider}</p>}
+                      <p className="font-medium text-text-primary truncate">{label}</p>
+                      {channel.name && (
+                        <p className="text-text-muted">
+                          {t(`notifications.providers.${channel.provider}`)}
+                        </p>
+                      )}
                     </div>
                     <TestChannelButton channel={channel} />
                     <button
@@ -216,7 +218,7 @@ export function NotificationSection() {
                       {t('common.delete')}
                     </button>
                     <SwitchButton
-                      label={channelLabel(channel, channels, t)}
+                      label={label}
                       value={channel.enabled}
                       onChange={(enabled) => save({ ...channel, enabled })}
                     />

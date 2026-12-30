@@ -125,36 +125,6 @@ test('渠道配置往返不显示明文，损坏或删除的渠道不会被投�
   assert.deepEqual(matchingChannels(restored, 'b'), []);
 });
 
-test('迁移旧渠道的实例范围时不让未来实例自动订阅，显式空选优先', () => {
-  const {
-    channels: [saved],
-  } = saveNotificationSettings({
-    enabled: true,
-    delivery: defaultDelivery,
-    channels: [webhook],
-    channelIdsByInstance: {},
-  });
-  const legacy = {
-    enabled: true,
-    delivery: defaultDelivery,
-    channels: [
-      { ...saved, instanceIds: ['a'] },
-      { ...saved, id: 'all', instanceIds: null },
-      { ...saved, id: 'empty', instanceIds: [] },
-      { ...saved, id: 'missing' },
-    ],
-  };
-  const migrated = loadNotificationSettings(legacy, undefined, profiles);
-  assert.deepEqual(migrated.channelIdsByInstance, { a: ['webhook', 'all'], b: ['all'] });
-  assert.deepEqual(matchingChannels(migrated, 'new'), []);
-  assert.ok(!JSON.stringify(saveNotificationSettings(migrated)).includes('instanceIds'));
-  assert.deepEqual(
-    loadNotificationSettings({ ...legacy, channelIdsByInstance: {} }, undefined, profiles)
-      .channelIdsByInstance,
-    {},
-  );
-});
-
 test('通知标题自动读取项目名，缺失或为空时使用 MXU', () => {
   for (const [name, expected] of [
     [undefined, 'MXU'],
@@ -380,6 +350,24 @@ test('Webhook 模板仅替换 JSON 字符串值一次，保留引号、换行和
   for (const body of ['{', '[]]', 'true', 'null', '"text"', 'x'.repeat(4097)]) {
     assert.equal(channelError(channel('webhook', { url: endpoint, body })) !== null, true);
   }
+});
+
+test('Discord 对标题和正文合并后的消息限长，保留摘要且不截断表情字符', () => {
+  const discord = channel('discord', { url: endpoint });
+  const title = 'MXU 通知推送';
+  const summary = '日常 · 成功 0/20\n失败任务：' + '任务名称、'.repeat(20) + '\n';
+  const content = summary.padEnd(1998 - title.length - 1, '错') + '🐾';
+  const exact = { ...message, title, content };
+  const expected = { content: title + '\n' + content, allowed_mentions: { parse: [] } };
+  assert.equal(expected.content.length, 2000);
+  assert.deepEqual(buildNotificationRequest(discord, exact)?.body, expected);
+
+  const long = { ...exact, content: content + '后续日志'.repeat(100) };
+  const body = buildNotificationRequest(discord, long)?.body as typeof expected;
+  assert.ok(body.content.length <= 2000);
+  assert.ok(body.content.isWellFormed());
+  assert.deepEqual(body, { ...expected, content: expected.content.slice(0, -2) + '…' });
+  assert.deepEqual(buildNotificationRequest(webhook, long)?.body, long);
 });
 
 test('各渠道构造对应协议，HTTP 成功但业务失败仍判失败', async () => {

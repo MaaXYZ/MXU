@@ -777,6 +777,7 @@ export default {
     invalidUrl: 'Enter a valid HTTP or HTTPS URL.',
     invalidBody: 'The template must be a JSON object or array.',
     tooLong: 'Each field is limited to 4096 characters.',
+    webhookPlaceholder: '{"text": "{title}\\n{content}"}',
     templateHint:
       'Leave blank for standard JSON. Available in string values: {title} {content} {instance} {instanceId} {project} {runId} {event}',
     invalidKey: 'Check the SendKey format.',

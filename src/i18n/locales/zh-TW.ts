@@ -732,6 +732,7 @@ export default {
     invalidUrl: '請輸入有效的 HTTP 或 HTTPS 網址',
     invalidBody: '請求範本必須是 JSON 物件或陣列',
     tooLong: '單一欄位不能超過 4096 個字元',
+    webhookPlaceholder: '{"text": "{title}\\n{content}"}',
     templateHint:
       '留空傳送標準 JSON。可在字串值中使用 {title} {content} {instance} {instanceId} {project} {runId} {event}',
     invalidKey: '請檢查 SendKey 格式',
