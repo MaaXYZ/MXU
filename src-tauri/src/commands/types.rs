@@ -1019,7 +1019,8 @@ pub struct MaaState {
     pub lib_dir: Mutex<Option<PathBuf>>,
     pub resource_dir: Mutex<Option<PathBuf>>,
     pub instances: Mutex<HashMap<String, InstanceRuntime>>,
-    pub startup_tasks_started: std::sync::atomic::AtomicBool,
+    /// 本次启动任务已提交或由用户明确取消，提权重启后均不再派发。
+    pub startup_tasks_consumed: std::sync::atomic::AtomicBool,
     restarting_as_admin: tokio::sync::RwLock<bool>,
     /// 前置程序停止请求（用于中断等待退出）
     pub pre_action_stop_requests: super::pre_action_stops::PreActionStops,

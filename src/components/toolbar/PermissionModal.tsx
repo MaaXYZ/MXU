@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import { useTranslation } from 'react-i18next';
 import { ShieldAlert, Loader2 } from 'lucide-react';
 import clsx from 'clsx';
@@ -10,9 +11,19 @@ import { loggers } from '@/utils/logger';
 import { isTauri, showWindow } from '@/utils/windowUtils';
 import { ModalPortal, useModalFocusTrap } from '@/components/ui/Modal';
 
-function cancelPermission(id: string) {
+async function cancelPermission(id: string) {
   const state = useAppStore.getState();
-  if (state.restartingAsAdmin) return;
+  const request = state.permissionRequests[0];
+  if (state.restartingAsAdmin || request?.id !== id) return;
+  if (request.startupRun && isTauri()) {
+    // 先告知宿主，避免下一实例从桌面或 WebUI 提权时重放已取消的启动任务。
+    try {
+      await invoke('cancel_startup_tasks');
+    } catch (err) {
+      loggers.task.error('取消启动任务失败:', err);
+      return;
+    }
+  }
   state.dismissPermission(id);
   scheduleService.cancelPendingSlot(id);
 }
@@ -20,7 +31,7 @@ function cancelPermission(id: string) {
 async function restartForPermission(id: string) {
   const state = useAppStore.getState();
   if (
-    state.permissionInstanceIds[0] !== id ||
+    state.permissionRequests[0]?.id !== id ||
     state.restartingAsAdmin ||
     isAnyInstanceBusy(state)
   ) {
@@ -39,7 +50,7 @@ async function restartForPermission(id: string) {
 export function PermissionModal() {
   const { t } = useTranslation();
   const instance = useAppStore((state) => {
-    const id = state.permissionInstanceIds[0];
+    const id = state.permissionRequests[0]?.id;
     // 等发起请求的启动流程退出 finally，再显示可操作的提示。
     if (!id || state.instanceStarting[id]) return;
     return state.instances.find((item) => item.id === id);
@@ -48,7 +59,7 @@ export function PermissionModal() {
   const isRestarting = useAppStore((state) => state.restartingAsAdmin);
   const containerRef = useRef<HTMLDivElement>(null);
   const onCancel = () => {
-    if (instance) cancelPermission(instance.id);
+    if (instance) void cancelPermission(instance.id);
   };
   useModalFocusTrap({ active: !!instance, containerRef, onEscape: onCancel });
 
@@ -58,8 +69,9 @@ export function PermissionModal() {
   useEffect(() => {
     if (!id || !isTauri()) return;
     let active = true;
+    let stopWaiting: (() => void) | undefined;
     const reveal = async () => {
-      if ((await showWindow(true)) || !active || busy) return;
+      if ((await showWindow(true)) || !active) return;
       const { confirm } = await import('@tauri-apps/plugin-dialog');
       if (!active) return;
       const restart = await confirm(t('permission.message'), {
@@ -69,14 +81,22 @@ export function PermissionModal() {
         cancelLabel: t('common.cancel'),
       });
       if (!active) return;
-      if (restart) await restartForPermission(id);
-      else cancelPermission(id);
+      if (!restart) return cancelPermission(id);
+      if (!isAnyInstanceBusy(useAppStore.getState())) return restartForPermission(id);
+
+      // 系统确认框打开后，其他实例的忙闲变化不能取消答复或再次弹窗。
+      stopWaiting = useAppStore.subscribe(isAnyInstanceBusy, (busy) => {
+        if (busy) return;
+        stopWaiting?.();
+        void restartForPermission(id);
+      });
     };
     void reveal().catch((err) => loggers.task.error('显示权限提示失败:', err));
     return () => {
       active = false;
+      stopWaiting?.();
     };
-  }, [id, name, busy, t]);
+  }, [id, name, t]);
 
   if (!instance) return null;
 

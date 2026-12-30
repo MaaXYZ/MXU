@@ -148,8 +148,8 @@ export interface AppState {
   settingsTargetSection: string | null;
   setSettingsTargetSection: (section: string | null) => void;
   /** 等待确认提权的实例，按请求顺序展示，不写入配置。 */
-  permissionInstanceIds: string[];
-  requestPermission: (id: string) => void;
+  permissionRequests: { id: string; startupRun: boolean }[];
+  requestPermission: (id: string, startupRun: boolean) => void;
   dismissPermission: (id: string) => void;
   restartingAsAdmin: boolean;
   setRestartingAsAdmin: (restarting: boolean) => void;

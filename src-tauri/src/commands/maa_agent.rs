@@ -1036,7 +1036,7 @@ pub async fn start_tasks_impl(
     // 权限检查拦截的启动任务尚未提交，提权重启后仍需执行。
     if startup_run && !task_ids_ret.is_empty() {
         maa_state
-            .startup_tasks_started
+            .startup_tasks_consumed
             .store(true, std::sync::atomic::Ordering::Release);
     }
 

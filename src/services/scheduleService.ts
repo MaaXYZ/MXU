@@ -307,7 +307,10 @@ class ScheduleService {
 
           try {
             const started = await this.triggerFn(freshInst, policy.name, timeStr);
-            if (!started && useAppStore.getState().permissionInstanceIds.includes(inst.id)) {
+            if (
+              !started &&
+              useAppStore.getState().permissionRequests.some((item) => item.id === inst.id)
+            ) {
               this.permissionSlots.set(inst.id, slotKey);
               break;
             }

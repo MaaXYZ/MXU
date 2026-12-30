@@ -195,6 +195,12 @@ pub fn is_workstation_locked() -> bool {
     }
 }
 
+/// 启动任务在权限提示中被取消，没有进入提交队列。
+#[tauri::command]
+pub fn cancel_startup_tasks(state: State<'_, Arc<MaaState>>) {
+    state.startup_tasks_consumed.store(true, Ordering::Release);
+}
+
 /// 以管理员权限重启应用
 #[tauri::command]
 pub fn restart_as_admin(app_handle: tauri::AppHandle) -> Result<(), String> {
@@ -205,8 +211,8 @@ pub fn restart_as_admin(app_handle: tauri::AppHandle) -> Result<(), String> {
         let maa_state = app_handle.state::<Arc<MaaState>>();
         let mut restarting = maa_state.begin_admin_restart()?;
         let exe_path = std::env::current_exe().map_err(|e| format!("获取程序路径失败: {}", e))?;
-        let skip_startup_tasks =
-            maa_state.startup_tasks_started.load(Ordering::Acquire) && !should_skip_startup_tasks();
+        let skip_startup_tasks = maa_state.startup_tasks_consumed.load(Ordering::Acquire)
+            && !should_skip_startup_tasks();
 
         info!("restart_as_admin: restarting with admin privileges");
 

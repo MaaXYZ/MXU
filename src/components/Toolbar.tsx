@@ -467,7 +467,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       if (!controller) {
         return failStart(t('errors.controllerNotFound'));
       }
-      if (!(await checkTaskPermission(targetId, controller))) {
+      if (!(await checkTaskPermission(targetId, controller, startupRun))) {
         lastStartCancelledRef.current = true;
         return false;
       }

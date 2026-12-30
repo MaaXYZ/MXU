@@ -964,19 +964,71 @@ async function probeDashboardQueue() {
   await settle();
   check('duplicate requests only prompt once per instance', !restart());
 
-  let nativePrompt;
+  const nativePrompts = [];
+  let cancelledStartup = false;
+  let reply = deferred();
   window.__TAURI__ = {};
   window.__TAURI_INTERNALS__ = {
     metadata: { currentWindow: { label: 'main' } },
     async invoke(cmd, args) {
+      if (cmd === 'cancel_startup_tasks') cancelledStartup = true;
       if (cmd === 'plugin:window|show') throw new Error('hidden');
-      if (cmd === 'plugin:dialog|confirm') nativePrompt = args.title;
+      if (cmd === 'plugin:dialog|confirm') {
+        nativePrompts.push(args.title);
+        return reply.promise;
+      }
       return false;
     },
   };
   await scheduled(target);
-  await waitFor(() => nativePrompt);
-  check('a hidden window offers native confirmation', nativePrompt?.includes('Mixed queue'));
+  await waitFor(() => nativePrompts.length);
+  check('a hidden window offers native confirmation', nativePrompts[0]?.includes('Mixed queue'));
+  flushSync(() => useAppStore.getState().beginInstanceStarting(other.id));
+  reply.resolve(false);
+  await settle();
+  const cancelled = !restart();
+  flushSync(() => useAppStore.getState().endInstanceStarting(other.id));
+  await settle();
+  check(
+    'native cancel survives another instance starting',
+    cancelled && nativePrompts.length === 1,
+  );
+
+  reply = deferred();
+  let restarts = 0;
+  maaService.restartAsAdmin = async () => {
+    restarts++;
+    throw new Error('cancelled');
+  };
+  await scheduled(target);
+  await waitFor(() => nativePrompts.length === 2);
+  flushSync(() => useAppStore.getState().updateInstance(other.id, { isRunning: true }));
+  reply.resolve(true);
+  await settle();
+  check('native restart waits for the running instance', restarts === 0);
+  flushSync(() => useAppStore.getState().updateInstance(other.id, { isRunning: false }));
+  await waitFor(() => restarts);
+  check('one native restart runs once when idle', restarts === 1 && nativePrompts.length === 2);
+  escape();
+  await settle();
+  check('declining a scheduled start leaves auto-run intact', !cancelledStartup);
+
+  reply = deferred();
+  await taskStartService.start(target, { startupRun: true });
+  await scheduled(target);
+  await scheduled(other);
+  await waitFor(() => nativePrompts.length === 3);
+  const startup = reply;
+  reply = deferred();
+  startup.resolve(false);
+  await waitFor(() => nativePrompts.length === 4);
+  check(
+    'cancelled auto-run is consumed before the next instance can restart',
+    cancelledStartup && nativePrompts[3]?.includes('Other queue'),
+  );
+  reply.resolve(true);
+  await waitFor(() => restarts === 2);
+  check('a second instance can still request elevation after cancellation', restarts === 2);
   delete window.__TAURI_INTERNALS__;
   delete window.__TAURI__;
   maaService.restartAsAdmin = originalRestart;

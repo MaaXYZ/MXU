@@ -12,12 +12,16 @@ export function isTaskStartBlocked(state: ReturnType<typeof useAppStore.getState
 }
 
 /** 按实际目标实例检查，必须早于预任务和前置程序。仅用户确认后才提权。 */
-export async function checkTaskPermission(instanceId: string, controller?: ControllerItem) {
+export async function checkTaskPermission(
+  instanceId: string,
+  controller?: ControllerItem,
+  startupRun = false,
+) {
   if (controller?.permission_required !== true || (await maaService.isElevated())) return true;
 
   const state = useAppStore.getState();
   state.addLog(instanceId, { type: 'warning', message: i18n.t('permission.message') });
-  state.requestPermission(instanceId);
+  state.requestPermission(instanceId, startupRun);
   return false;
 }
 

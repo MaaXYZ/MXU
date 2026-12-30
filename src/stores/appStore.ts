@@ -455,16 +455,24 @@ export const useAppStore = create<AppState>()(
 
     settingsTargetSection: null,
     setSettingsTargetSection: (section) => set({ settingsTargetSection: section }),
-    permissionInstanceIds: [],
-    requestPermission: (id) =>
-      set((state) =>
-        state.permissionInstanceIds.includes(id) || !state.instances.some((i) => i.id === id)
-          ? state
-          : { permissionInstanceIds: [...state.permissionInstanceIds, id] },
-      ),
+    permissionRequests: [],
+    requestPermission: (id, startupRun) =>
+      set((state) => {
+        if (!state.instances.some((i) => i.id === id)) return state;
+        const requests = state.permissionRequests;
+        const pending = requests.find((item) => item.id === id);
+        if (!pending) return { permissionRequests: [...requests, { id, startupRun }] };
+        // 同一实例的定时和启动请求共用一次确认，保留启动来源。
+        if (!startupRun || pending.startupRun) return state;
+        return {
+          permissionRequests: requests.map((item) =>
+            item === pending ? { id, startupRun } : item,
+          ),
+        };
+      }),
     dismissPermission: (id) =>
       set((state) => ({
-        permissionInstanceIds: state.permissionInstanceIds.filter((item) => item !== id),
+        permissionRequests: state.permissionRequests.filter((item) => item.id !== id),
       })),
     restartingAsAdmin: false,
     setRestartingAsAdmin: (restartingAsAdmin) => set({ restartingAsAdmin }),
@@ -660,7 +668,7 @@ export const useAppStore = create<AppState>()(
           instances: newInstances,
           activeInstanceId: newActiveId,
           recentlyClosed: newRecentlyClosed,
-          permissionInstanceIds: state.permissionInstanceIds.filter((item) => item !== id),
+          permissionRequests: state.permissionRequests.filter((item) => item.id !== id),
           ...autoStartUpdate,
         };
       });
@@ -1777,7 +1785,7 @@ export const useAppStore = create<AppState>()(
       set({
         instances,
         activeInstanceId,
-        permissionInstanceIds: get().permissionInstanceIds.filter((id) =>
+        permissionRequests: get().permissionRequests.filter(({ id }) =>
           instances.some((i) => i.id === id),
         ),
         theme: effectiveTheme,

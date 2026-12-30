@@ -15,7 +15,7 @@ function fixture(storage = new Map<string, string>()) {
   const state = {
     instances: [{ id: 'a', name: 'test', isRunning: false, schedulePolicies: [policy] }],
     instanceStarting: {} as Record<string, number>,
-    permissionInstanceIds: [] as string[],
+    permissionRequests: [] as { id: string }[],
     restartingAsAdmin: false,
   };
   const waits: Array<() => void> = [];
@@ -107,7 +107,7 @@ test('only a permission-blocked slot can retry after a restart in the same minut
   before.state.instances.push({ ...before.state.instances[0], id: 'b' });
   before.scheduler.setTriggerCallback(async ({ id }) => {
     before.calls.push(id);
-    if (id === 'a') before.state.permissionInstanceIds.push(id);
+    if (id === 'a') before.state.permissionRequests.push({ id });
     return false;
   });
   await before.scheduler.check();
@@ -143,11 +143,11 @@ test('declined slots are skipped when another instance requests a restart', asyn
   before.at(0);
   before.state.instances.push({ ...before.state.instances[0], id: 'b' });
   before.scheduler.setTriggerCallback(async ({ id }) => {
-    before.state.permissionInstanceIds.push(id);
+    before.state.permissionRequests.push({ id });
     return false;
   });
   await before.scheduler.check();
-  before.state.permissionInstanceIds.shift();
+  before.state.permissionRequests.shift();
   before.scheduler.cancelPendingSlot('a');
   const after = fixture(storage);
   after.state.instances = before.state.instances;
