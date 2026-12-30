@@ -4,8 +4,6 @@
 
 use super::maa_agent::{spawn_child_output_reader, AgentOutputBatcher, ChildOutputLog};
 use super::types::MaaState;
-#[cfg(windows)]
-use super::types::StartupTasks;
 use super::types::SystemInfo;
 use super::types::WebView2DirInfo;
 use super::utils::get_maafw_dir;
@@ -205,21 +203,12 @@ pub fn restart_as_admin(app_handle: tauri::AppHandle) -> Result<(), String> {
         use tauri::Manager;
 
         let maa_state = app_handle.state::<Arc<MaaState>>();
-        let mut startup_tasks = maa_state
-            .startup_tasks
-            .try_lock()
-            .map_err(|_| "TASK_QUEUE_ALREADY_RUNNING".to_string())?;
-        if *startup_tasks == StartupTasks::Restarting {
-            return Err("TASKER_STOPPING".into());
-        }
+        let mut restarting = maa_state.begin_admin_restart()?;
         let exe_path = std::env::current_exe().map_err(|e| format!("获取程序路径失败: {}", e))?;
         let skip_startup_tasks =
-            *startup_tasks == StartupTasks::Started && !should_skip_startup_tasks();
+            maa_state.startup_tasks_started.load(Ordering::Acquire) && !should_skip_startup_tasks();
 
         info!("restart_as_admin: restarting with admin privileges");
-
-        // 先释放单实例锁：当前进程异步退出，若锁仍被占用，新进程会被当成重复启动
-        crate::single_instance::release();
 
         let result = crate::elevation::relaunch_as_admin(&exe_path, skip_startup_tasks);
 
@@ -231,8 +220,8 @@ pub fn restart_as_admin(app_handle: tauri::AppHandle) -> Result<(), String> {
             }
             Err(format!("以管理员身份启动失败: 错误码 {}", e.raw()))
         } else {
-            *startup_tasks = StartupTasks::Restarting;
-            drop(startup_tasks);
+            *restarting = true;
+            drop(restarting);
             info!("restart_as_admin: new process started, exiting current");
             // 退出当前进程
             app_handle.exit(0);
@@ -631,6 +620,7 @@ pub async fn run_action(
     wait_for_exit: bool,
     use_cmd: Option<bool>,
 ) -> Result<i32, String> {
+    let _start = state.prevent_admin_restart()?;
     let use_cmd = use_cmd.unwrap_or(false);
 
     info!(
@@ -725,6 +715,7 @@ pub async fn run_pretask_impl(
     args: Vec<String>,
     cwd: Option<String>,
 ) -> Result<i32, String> {
+    let _start = state.prevent_admin_restart()?;
     info!(
         "run_pretask: instance_id={}, program={}, arg_count={}, cwd={:?}",
         instance_id,
@@ -946,7 +937,7 @@ pub fn migrate_legacy_autostart(project_name: Option<&str>) {
     let task_name = autostart_task_name();
 
     // 旧版注册表自启动迁移到任务计划程序
-    if has_legacy_registry_autostart() && create_schtask_autostart().is_ok() {
+    if has_legacy_registry_autostart() && create_schtask_autostart(true).is_ok() {
         remove_legacy_registry_autostart();
     }
     // 旧版计划任务 "MXU" 迁移到 "MXU-{项目名}"，避免两个任务同时存在
@@ -959,7 +950,7 @@ pub fn migrate_legacy_autostart(project_name: Option<&str>) {
                 .unwrap_or(false);
             let need_create = schtask_xml_is_enabled(&legacy_xml) && !target_enabled;
             if need_create {
-                if let Err(err) = create_schtask_autostart() {
+                if let Err(err) = create_schtask_autostart(true) {
                     // 新任务创建失败时保留旧任务，避免丢失自启动
                     warn!("迁移旧版自启动计划任务失败: {}", err);
                     return;
@@ -969,8 +960,10 @@ pub fn migrate_legacy_autostart(project_name: Option<&str>) {
         }
     }
     // 旧版计划任务可能使用最高权限或缺少交互式运行、启动延迟。
-    if query_schtask_xml(task_name).is_some_and(|xml| schtask_autostart_needs_refresh(&xml)) {
-        if let Err(err) = create_schtask_autostart() {
+    if let Some(xml) =
+        query_schtask_xml(task_name).filter(|xml| schtask_autostart_needs_refresh(xml))
+    {
+        if let Err(err) = create_schtask_autostart(schtask_xml_is_enabled(&xml)) {
             warn!("重建自启动计划任务失败: {}", err);
         }
     }
@@ -984,7 +977,7 @@ const AUTOSTART_TASK_PRIORITY: &str = "4";
 /// 生成自启动计划任务的 XML。命令行参数无法设置优先级，因此用 XML 创建；
 /// 未写出的设置均取任务计划程序的默认值，与 `schtasks /create` 创建时一致
 #[cfg(windows)]
-fn autostart_task_xml(exe: &str, user_sid: &str) -> String {
+fn autostart_task_xml(exe: &str, user_sid: &str, enabled: bool) -> String {
     let exe = exe
         .replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -1006,6 +999,7 @@ fn autostart_task_xml(exe: &str, user_sid: &str) -> String {
     </Principal>
   </Principals>
   <Settings>
+    <Enabled>{enabled}</Enabled>
     <Priority>{AUTOSTART_TASK_PRIORITY}</Priority>
   </Settings>
   <Actions Context="Author">
@@ -1020,7 +1014,7 @@ fn autostart_task_xml(exe: &str, user_sid: &str) -> String {
 }
 
 #[cfg(windows)]
-fn create_schtask_autostart() -> Result<(), String> {
+fn create_schtask_autostart(enabled: bool) -> Result<(), String> {
     use std::io::Write;
     use std::os::windows::process::CommandExt;
     use winsafe::co::{TOKEN, TOKEN_INFORMATION_CLASS};
@@ -1039,7 +1033,7 @@ fn create_schtask_autostart() -> Result<(), String> {
     let sid = ConvertSidToStringSid(user.User.Sid().ok_or("获取当前用户 SID 失败")?)
         .map_err(|e| e.to_string())?;
     let exe_path = std::env::current_exe().map_err(|e| format!("获取程序路径失败: {}", e))?;
-    let xml = autostart_task_xml(&exe_path.to_string_lossy(), &sid);
+    let xml = autostart_task_xml(&exe_path.to_string_lossy(), &sid, enabled);
 
     // schtasks 要求 XML 文件为带 BOM 的 UTF-16 LE
     let mut xml_file = tempfile::Builder::new()
@@ -1141,7 +1135,10 @@ fn schtask_xml_is_enabled(xml: &str) -> bool {
 fn schtask_autostart_needs_refresh(xml: &str) -> bool {
     let tag_equals = |tag: &str, expected: &str| xml_tag_equals(xml, tag, expected);
 
-    // 尊重用户手动禁用：禁用状态下不自动重建
+    // 最高权限的旧任务即使禁用也要降权，重建时保留原启用状态。
+    if tag_equals("RunLevel", "HighestAvailable") {
+        return true;
+    }
     if !schtask_xml_is_enabled(xml) {
         return false;
     }
@@ -1150,16 +1147,30 @@ fn schtask_autostart_needs_refresh(xml: &str) -> bool {
     let has_delay_30s = tag_equals("Delay", "PT30S");
     // 旧任务没有 Priority 标签（即默认的 7），需要重建
     let has_priority = tag_equals("Priority", AUTOSTART_TASK_PRIORITY);
-    // 缺省 RunLevel 即为 LeastPrivilege，避免系统省略默认值时反复迁移。
-    tag_equals("RunLevel", "HighestAvailable")
-        || !(has_interactive && has_delay_30s && has_priority)
+    !(has_interactive && has_delay_30s && has_priority)
 }
 
 #[cfg(all(windows, test))]
 #[test]
 fn autostart_uses_user_privileges_and_respects_disabled_tasks() {
-    let xml = autostart_task_xml(r"C:\A&B\mxu.exe", "S-1-5-21-123");
-    assert_eq!(xml.matches("<UserId>S-1-5-21-123</UserId>").count(), 2);
+    use windows::{core::HSTRING, Data::Xml::Dom::XmlDocument, Foundation::PropertyValue};
+
+    let xml = autostart_task_xml(r"C:\A&B\mxu.exe", "S-1-5-21-123", true);
+    let doc = XmlDocument::new().unwrap();
+    doc.LoadXml(&HSTRING::from(&xml)).unwrap();
+    let ns = PropertyValue::CreateString(&HSTRING::from(
+        "xmlns:t='http://schemas.microsoft.com/windows/2004/02/mit/task'",
+    ))
+    .unwrap();
+    for xpath in [
+        "/t:Task/t:Triggers/t:LogonTrigger/t:UserId",
+        "/t:Task/t:Principals/t:Principal/t:UserId",
+    ] {
+        let ids = doc.SelectNodesNS(&HSTRING::from(xpath), &ns).unwrap();
+        assert_eq!(ids.Length().unwrap(), 1, "{xpath}");
+        let id = ids.Item(0).unwrap().InnerText().unwrap();
+        assert_eq!(id.to_string(), "S-1-5-21-123", "{xpath}");
+    }
     assert!(xml.contains(r#"<Command>"C:\A&amp;B\mxu.exe"</Command>"#));
     assert!(xml_tag_equals(&xml, "RunLevel", "LeastPrivilege"));
     assert!(!schtask_autostart_needs_refresh(&xml));
@@ -1168,9 +1179,13 @@ fn autostart_uses_user_privileges_and_respects_disabled_tasks() {
     ));
     let legacy = xml.replace("LeastPrivilege", "HighestAvailable");
     assert!(schtask_autostart_needs_refresh(&legacy));
-    assert!(!schtask_autostart_needs_refresh(
-        &legacy.replace("<Settings>", "<Settings><Enabled>false</Enabled>")
-    ));
+    let disabled = legacy.replace("<Enabled>true", "<Enabled>false");
+    assert!(schtask_autostart_needs_refresh(&disabled));
+    let refreshed =
+        autostart_task_xml("mxu.exe", "S-1-5-21-123", schtask_xml_is_enabled(&disabled));
+    assert!(!schtask_xml_is_enabled(&refreshed));
+    assert!(xml_tag_equals(&refreshed, "RunLevel", "LeastPrivilege"));
+    assert!(!schtask_autostart_needs_refresh(&refreshed));
 }
 
 /// 清理旧版注册表自启动条目（tauri-plugin-autostart 遗留）
@@ -1217,7 +1232,7 @@ fn has_legacy_registry_autostart() -> bool {
 pub fn autostart_enable() -> Result<(), String> {
     #[cfg(windows)]
     {
-        create_schtask_autostart()?;
+        create_schtask_autostart(true)?;
         remove_legacy_registry_autostart();
         Ok(())
     }

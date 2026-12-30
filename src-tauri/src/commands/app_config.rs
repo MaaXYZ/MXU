@@ -733,6 +733,75 @@ pub(crate) fn make_config_filename(project_name: Option<&str>) -> String {
     }
 }
 
+/// Windows 在 Tauri 初始化前只读一次启动选项，不缓存配置内容，也不在此阶段恢复备份。
+#[cfg(windows)]
+#[derive(Default)]
+pub(crate) struct StartupSettings {
+    pub single_instance: Option<bool>,
+    pub permission_required: bool,
+}
+
+#[cfg(windows)]
+impl StartupSettings {
+    pub fn get() -> &'static Self {
+        static SETTINGS: std::sync::OnceLock<StartupSettings> = std::sync::OnceLock::new();
+        SETTINGS.get_or_init(|| {
+            super::utils::get_exe_directory()
+                .map(|dir| Self::read(&dir))
+                .unwrap_or_default()
+        })
+    }
+
+    fn read(dir: &Path) -> Self {
+        let read = |path| {
+            std::fs::read_to_string(path)
+                .ok()
+                .and_then(|text| parse_jsonc(&text).ok())
+                .unwrap_or_default()
+        };
+        let interface = read(dir.join("interface.json"));
+        let config_dir = dir.join("config");
+        let filename = config_filename(&config_dir, interface["name"].as_str());
+        let config = read(config_dir.join(filename));
+        Self {
+            single_instance: config["settings"]["singleInstance"].as_bool(),
+            permission_required: is_valid_mxu_config(&config)
+                && Self::needs_admin(&interface, &config),
+        }
+    }
+
+    fn needs_admin(interface: &Value, config: &Value) -> bool {
+        let (Some(controllers), Some(instances)) = (
+            interface["controller"].as_array(),
+            config["instances"].as_array(),
+        ) else {
+            return false;
+        };
+        // 与 interfaceLoader 的 Windows 平台过滤一致。只检查保存的选择，不推断默认控制器。
+        let supported = |controller: &Value| match controller["type"].as_str() {
+            Some(
+                "Adb" | "IOS" | "HarmonyOS" | "Win32" | "Win32ChildSession" | "Browser" | "Gamepad",
+            ) => true,
+            Some("Custom") => controller.get("platforms").is_none_or(|platforms| {
+                platforms
+                    .as_array()
+                    .is_some_and(|list| list.iter().any(|p| p == "windows"))
+            }),
+            _ => false,
+        };
+        instances
+            .iter()
+            .filter_map(|i| i["controllerName"].as_str())
+            .any(|name| {
+                !name.is_empty()
+                    && controllers
+                        .iter()
+                        .find(|c| c["name"] == name && supported(c))
+                        .is_some_and(|c| c["permission_required"] == true)
+            })
+    }
+}
+
 /// 加载 interface.json 中声明的翻译文件
 fn load_translations(
     interface: &serde_json::Value,
@@ -1039,6 +1108,55 @@ mod tests {
             "settings": { "theme": "dark" }
         }))
         .unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn startup_uses_only_saved_instances_and_their_declared_controllers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        std::fs::write(
+            path.join("interface.json"),
+            r#"{
+                "name": "MaaEnd",
+                "controller": [
+                    {"name": "phone", "type": "Adb"},
+                    {"name": "game", "type": "Win32", "permission_required": true},
+                    {"name": "other", "type": "Custom", "platforms": ["linux"], "permission_required": true},
+                    {"name": "invalid", "type": "Win32", "permission_required": "true"},
+                ]
+            }"#,
+        ).unwrap();
+        assert!(!StartupSettings::read(path).permission_required);
+        for (controller, required) in [
+            ("phone", false),
+            ("missing", false),
+            ("other", false),
+            ("invalid", false),
+            ("game", true),
+        ] {
+            write_config_file(
+                path,
+                &format!(
+                    r#"{{
+                // 当前标签为普通控制器，另一个标签也应参与判断。
+                "version": "1.0",
+                "settings": {{"singleInstance": false}},
+                "lastActiveInstanceId": "a",
+                "instances": [
+                    {{"id": "a", "controllerName": "phone"}},
+                    {{"id": "b", "controllerName": "{controller}"}}
+                ],
+                "recentlyClosed": [{{"controllerName": "game"}}]
+            }}"#
+                ),
+            );
+            let settings = StartupSettings::read(path);
+            assert_eq!(settings.single_instance, Some(false));
+            assert_eq!(settings.permission_required, required, "{controller}");
+        }
+        write_config_file(path, r#"{"instances":[{"controllerName":"game"}]}"#);
+        assert!(!StartupSettings::read(path).permission_required);
     }
 
     fn initialized_state(tag: &str) -> (AppConfigState, PathBuf) {

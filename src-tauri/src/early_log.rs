@@ -1,7 +1,7 @@
 //! 日志插件初始化前的启动诊断日志
 //!
 //! tauri-plugin-log 在 `tauri::Builder::build` 中才初始化，此前的 `log::*` 调用都会被丢弃。
-//! 单实例检测、WebView2 检测等启动早期阶段，直接按 mxu-tauri.log 的格式追加一行。
+//! 单实例检测、WebView2 检测、自提权等启动早期阶段，直接按 mxu-tauri.log 的格式追加一行。
 
 use std::io::Write;
 

@@ -1,37 +1,82 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ShieldAlert, Loader2 } from 'lucide-react';
 import clsx from 'clsx';
-import { useAppStore } from '@/stores/appStore';
+import { flushSaveConfig, useAppStore } from '@/stores/appStore';
 import { maaService } from '@/services/maaService';
+import { scheduleService } from '@/services/scheduleService';
 import { isAnyInstanceBusy } from '@/services/updateService';
 import { loggers } from '@/utils/logger';
+import { isTauri, showWindow } from '@/utils/windowUtils';
 import { ModalPortal, useModalFocusTrap } from '@/components/ui/Modal';
+
+function cancelPermission(id: string) {
+  const state = useAppStore.getState();
+  if (state.restartingAsAdmin) return;
+  state.dismissPermission(id);
+  scheduleService.cancelPendingSlot(id);
+}
+
+async function restartForPermission(id: string) {
+  const state = useAppStore.getState();
+  if (
+    state.permissionInstanceIds[0] !== id ||
+    state.restartingAsAdmin ||
+    isAnyInstanceBusy(state)
+  ) {
+    return;
+  }
+  state.setRestartingAsAdmin(true);
+  try {
+    if (isTauri()) await flushSaveConfig();
+    await maaService.restartAsAdmin();
+  } catch (err) {
+    loggers.task.error('以管理员身份重启失败:', err);
+    state.setRestartingAsAdmin(false);
+  }
+}
 
 export function PermissionModal() {
   const { t } = useTranslation();
-  const instance = useAppStore((state) =>
-    state.instances.find((item) => item.id === state.permissionInstanceId),
-  );
-  const setPermissionInstanceId = useAppStore((state) => state.setPermissionInstanceId);
+  const instance = useAppStore((state) => {
+    const id = state.permissionInstanceIds[0];
+    // 等发起请求的启动流程退出 finally，再显示可操作的提示。
+    if (!id || state.instanceStarting[id]) return;
+    return state.instances.find((item) => item.id === id);
+  });
   const busy = useAppStore(isAnyInstanceBusy);
-  const [isRestarting, setIsRestarting] = useState(false);
+  const isRestarting = useAppStore((state) => state.restartingAsAdmin);
   const containerRef = useRef<HTMLDivElement>(null);
   const onCancel = () => {
-    if (!isRestarting) setPermissionInstanceId(null);
+    if (instance) cancelPermission(instance.id);
   };
   useModalFocusTrap({ active: !!instance, containerRef, onEscape: onCancel });
 
-  const onRestart = async () => {
-    if (isRestarting || isAnyInstanceBusy(useAppStore.getState())) return;
-    setIsRestarting(true);
-    try {
-      await maaService.restartAsAdmin();
-    } catch (err) {
-      loggers.task.error('以管理员身份重启失败:', err);
-      setIsRestarting(false);
-    }
-  };
+  // 自启动和定时任务可能在托盘中触发。主窗口无法恢复时改用系统确认框。
+  const id = instance?.id;
+  const name = instance?.name;
+  useEffect(() => {
+    if (!id || !isTauri()) return;
+    let active = true;
+    const reveal = async () => {
+      if ((await showWindow(true)) || !active || busy) return;
+      const { confirm } = await import('@tauri-apps/plugin-dialog');
+      if (!active) return;
+      const restart = await confirm(t('permission.message'), {
+        title: `${name} · ${t('permission.title')}`,
+        kind: 'warning',
+        okLabel: t('permission.restart'),
+        cancelLabel: t('common.cancel'),
+      });
+      if (!active) return;
+      if (restart) await restartForPermission(id);
+      else cancelPermission(id);
+    };
+    void reveal().catch((err) => loggers.task.error('显示权限提示失败:', err));
+    return () => {
+      active = false;
+    };
+  }, [id, name, busy, t]);
 
   if (!instance) return null;
 
@@ -71,7 +116,7 @@ export function PermissionModal() {
               {t('common.cancel')}
             </button>
             <button
-              onClick={onRestart}
+              onClick={() => restartForPermission(instance.id)}
               disabled={isRestarting || busy}
               className={clsx(
                 'flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-colors disabled:opacity-50',

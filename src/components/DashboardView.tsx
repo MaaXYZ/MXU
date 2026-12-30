@@ -50,7 +50,7 @@ import {
 } from '@/types/pretasks';
 import { startGlobalCallbackListener } from '@/components/connection/callbackCache';
 import { stopInstanceTasks } from '@/services/taskStopService';
-import { checkTaskPermission } from '@/services/taskStartService';
+import { checkTaskPermission, isTaskStartBlocked } from '@/services/taskStartService';
 import { buildPiEnvVars } from '@/utils/piEnv';
 import {
   formatCheckboxCountViolation,
@@ -250,7 +250,7 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
         // 与快捷键、托盘和定时任务共享启动状态，避免同时提交同一实例。
         const state = useAppStore.getState();
         if (!canRun || state.instanceStarting[instanceId]) return;
-        if (state.backendOS === 'macos' && state.installStatus === 'installing') return;
+        if (isTaskStartBlocked(state)) return;
         state.beginInstanceStarting(instanceId);
 
         try {

@@ -1068,10 +1068,10 @@ export default {
   // Permission prompt
   permission: {
     busy: 'Wait for other instances to finish before restarting.',
-    title: 'Administrator Privileges Required',
+    title: 'This instance needs administrator privileges',
     message:
-      'The current controller requires administrator privileges to interact with the target window. Please restart the application as administrator.',
-    hint: 'Your current configuration will be restored after restart.',
+      'The selected controller needs administrator privileges to run tasks. Restart the app as administrator?',
+    hint: 'If you cancel, you can still use controllers that run with standard privileges.',
     restart: 'Restart as Administrator',
     restarting: 'Restarting...',
   },

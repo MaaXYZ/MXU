@@ -1,7 +1,14 @@
 # Windows 启动回归验证
 
 使用 PowerShell 7，先构建实际 MXU 可执行文件，再运行 `startup.ps1`。
-请在普通权限的 PowerShell 中验证 Release。启动时应沿用父进程权限，不弹出 UAC，也不替换进程。运行声明了 `permission_required: true` 的控制器时才提示用户确认提权。
+请在普通权限的 PowerShell 中验证 Release。脚本中的实例未选择需要管理员权限的控制器，启动时应沿用父进程权限，不弹出 UAC，也不替换进程。
+
+手动验证时，可在项目副本中同时提供普通控制器和声明了 `permission_required: true` 的控制器。
+
+1. 仅保留使用普通控制器的标签，退出再打开，应直接启动。
+2. 为另一个标签选择需要管理员权限的控制器，切回普通标签，退出再打开，应请求一次 UAC。
+3. 取消 UAC 后，普通标签应能运行。启动需要管理员权限的任务时，应先看到重启确认框。
+4. 关闭需要管理员权限的标签并重启。即使它仍在「最近关闭」中，也不应请求 UAC。
 
 ```powershell
 ./tests/windows/startup.ps1 -Executable /absolute/path/to/mxu.exe -Scenario creation-failure -EvidenceDirectory /absolute/path/to/evidence

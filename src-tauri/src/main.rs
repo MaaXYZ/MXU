@@ -28,18 +28,16 @@ fn main() {
         }
 
         use mxu_lib::early_log;
+        let elevated = mxu_lib::commands::system::is_elevated();
+        let executable = std::env::current_exe().ok();
         early_log::info(
             LOG_TARGET,
-            &format!(
-                "[startup] 进程启动 elevated={} exe={:?}",
-                mxu_lib::commands::system::is_elevated(),
-                std::env::current_exe().ok()
-            ),
+            &format!("[startup] 进程启动 elevated={elevated} exe={executable:?}"),
         );
 
         // 设置 WebView2 数据目录为程序所在目录下的 webview_data 文件夹
         // 这样可以避免用户名包含特殊字符（如中文）导致 WebView2 无法创建数据目录的问题
-        if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(exe_path) = &executable {
             if let Some(exe_dir) = exe_path.parent() {
                 let webview_data_dir = exe_dir.join("cache").join("webview_data");
                 // 确保目录存在
@@ -82,6 +80,23 @@ fn main() {
         {
             early_log::warn(LOG_TARGET, "[startup] WebView2 不可用，退出");
             std::process::exit(1);
+        }
+
+        if mxu_lib::elevation::should_elevate_on_startup(elevated) {
+            if let Some(exe_path) = executable {
+                early_log::info(LOG_TARGET, "[startup] 已保存的实例需要管理员权限，请求提权");
+                match mxu_lib::elevation::relaunch_as_admin(&exe_path, false) {
+                    Ok(()) => return,
+                    Err(e) => early_log::warn(
+                        LOG_TARGET,
+                        &format!("[startup] 提权失败，以普通权限继续: {e}"),
+                    ),
+                }
+                // 用户取消时可能已有另一实例启动，重新获取锁或唤起该实例。
+                if !mxu_lib::single_instance::acquire_or_activate() {
+                    return;
+                }
+            }
         }
     }
 

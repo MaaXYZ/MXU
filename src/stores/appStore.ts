@@ -455,8 +455,19 @@ export const useAppStore = create<AppState>()(
 
     settingsTargetSection: null,
     setSettingsTargetSection: (section) => set({ settingsTargetSection: section }),
-    permissionInstanceId: null,
-    setPermissionInstanceId: (id) => set({ permissionInstanceId: id }),
+    permissionInstanceIds: [],
+    requestPermission: (id) =>
+      set((state) =>
+        state.permissionInstanceIds.includes(id) || !state.instances.some((i) => i.id === id)
+          ? state
+          : { permissionInstanceIds: [...state.permissionInstanceIds, id] },
+      ),
+    dismissPermission: (id) =>
+      set((state) => ({
+        permissionInstanceIds: state.permissionInstanceIds.filter((item) => item !== id),
+      })),
+    restartingAsAdmin: false,
+    setRestartingAsAdmin: (restartingAsAdmin) => set({ restartingAsAdmin }),
 
     // 调试选项（不落盘，每次启动默认关闭）
     saveDraw: false,
@@ -649,6 +660,7 @@ export const useAppStore = create<AppState>()(
           instances: newInstances,
           activeInstanceId: newActiveId,
           recentlyClosed: newRecentlyClosed,
+          permissionInstanceIds: state.permissionInstanceIds.filter((item) => item !== id),
           ...autoStartUpdate,
         };
       });
@@ -1765,6 +1777,9 @@ export const useAppStore = create<AppState>()(
       set({
         instances,
         activeInstanceId,
+        permissionInstanceIds: get().permissionInstanceIds.filter((id) =>
+          instances.some((i) => i.id === id),
+        ),
         theme: effectiveTheme,
         accentColor: effectiveAccentColor,
         skinId: effectiveSkinId,

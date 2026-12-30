@@ -848,6 +848,8 @@ async function probeDashboardQueue() {
     },
     instanceConnectionStatus: { [instanceId]: 'Connected' },
     instanceResourceLoaded: { [instanceId]: true },
+    selectedController: {},
+    selectedResource: {},
   });
   let submitted;
   maaService.startTasks = async (_id, tasks) => {
@@ -911,29 +913,79 @@ async function probeDashboardQueue() {
   };
   flushSync(() => useAppStore.setState({ projectInterface: protectedProject }));
   start?.click();
-  await waitFor(() => useAppStore.getState().permissionInstanceId);
+  const prompt = () => document.querySelector('[role="dialog"]')?.textContent;
+  const restart = () => menuAction('permission.restart');
+  await waitFor(() => restart());
   check(
     'dashboard requests confirmation before starting a privileged controller',
-    !submitted &&
-      checks === 1 &&
-      useAppStore.getState().permissionInstanceId === instanceId &&
-      document.querySelector('[role="dialog"]')?.textContent.includes('Mixed queue'),
+    !submitted && checks === 1 && prompt()?.includes('Mixed queue') && !restart()?.disabled,
   );
   escape();
   await settle();
   const target = useAppStore.getState().getActiveInstance();
-  const permitted = await taskStartService.start(target, { schedulePolicyName: 'daily' });
+  const other = { ...target, id: 'queue-other', name: 'Other queue' };
+  flushSync(() => useAppStore.setState({ instances: [target, other] }));
+  const scheduled = (instance) => taskStartService.start(instance, { schedulePolicyName: 'daily' });
+  const permitted = await scheduled(target);
+  await scheduled(other);
+  await scheduled(other);
+  await settle();
   check(
-    'a schedule cannot bypass the controller permission check',
-    !permitted &&
-      !submitted &&
-      checks === 2 &&
-      useAppStore.getState().permissionInstanceId === instanceId,
+    'scheduled permission requests preserve the first prompt',
+    !permitted && !submitted && checks === 4 && prompt()?.includes('Mixed queue'),
   );
-  flushSync(() => useAppStore.setState({ permissionInstanceId: null, projectInterface: project }));
+  flushSync(() => useAppStore.getState().beginInstanceStarting(other.id));
+  check('another starting instance prevents restart', restart()?.disabled);
+  flushSync(() => useAppStore.getState().endInstanceStarting(other.id));
+  flushSync(() => useAppStore.getState().updateInstance(other.id, { isRunning: true }));
+  check('another running instance prevents restart', restart()?.disabled);
+  flushSync(() => useAppStore.getState().updateInstance(other.id, { isRunning: false }));
+  check('restart is enabled again after other starts settle', restart() && !restart().disabled);
+  escape();
+  await settle();
+  check('cancel advances to the next requesting instance', prompt()?.includes('Other queue'));
+
+  const originalRestart = maaService.restartAsAdmin;
+  let cancelUac;
+  maaService.restartAsAdmin = () =>
+    new Promise((_, reject) => {
+      cancelUac = () => reject(new Error('cancelled'));
+    });
+  restart()?.click();
+  await settle();
+  check('restart is locked until UAC returns', menuAction('permission.restarting')?.disabled);
+  const previousChecks = checks;
+  await scheduled(target);
+  check('no new start enters permission checks during UAC', cancelUac && checks === previousChecks);
+  cancelUac?.();
+  await settle();
+  check('cancelling UAC releases the restart guard', restart() && !restart().disabled);
+  escape();
+  await settle();
+  check('duplicate requests only prompt once per instance', !restart());
+
+  let nativePrompt;
+  window.__TAURI__ = {};
+  window.__TAURI_INTERNALS__ = {
+    metadata: { currentWindow: { label: 'main' } },
+    async invoke(cmd, args) {
+      if (cmd === 'plugin:window|show') throw new Error('hidden');
+      if (cmd === 'plugin:dialog|confirm') nativePrompt = args.title;
+      return false;
+    },
+  };
+  await scheduled(target);
+  await waitFor(() => nativePrompt);
+  check('a hidden window offers native confirmation', nativePrompt?.includes('Mixed queue'));
+  delete window.__TAURI_INTERNALS__;
+  delete window.__TAURI__;
+  maaService.restartAsAdmin = originalRestart;
+  escape();
+  const protectedChecks = checks;
+  flushSync(() => useAppStore.setState({ instances: [target], projectInterface: project }));
   start?.click();
   await waitFor(() => submitted);
-  check('ordinary controllers run without a permission query', checks === 2);
+  check('ordinary controllers run without a permission query', checks === protectedChecks);
   maaService.isElevated = originalIsElevated;
   check(
     'dashboard submits only the compatible run-once entry for the saved controller',

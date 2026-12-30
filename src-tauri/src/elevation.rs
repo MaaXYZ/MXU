@@ -5,10 +5,16 @@ use winsafe::{ShellExecuteEx, SysResult, SHELLEXECUTEINFO};
 
 const SKIP_STARTUP_TASKS: &str = "--skip-startup-tasks";
 
+pub fn should_elevate_on_startup(elevated: bool) -> bool {
+    !elevated && crate::commands::app_config::StartupSettings::get().permission_required
+}
+
+/// 新进程启动前释放单实例锁。若用户取消，调用方按当前启动阶段重新获取锁。
 pub fn relaunch_as_admin(executable: &Path, skip_startup_tasks: bool) -> SysResult<()> {
     let executable = executable.to_string_lossy();
     let command_line = winsafe::GetCommandLine();
     let parameters = restart_parameters(&command_line, &executable, skip_startup_tasks);
+    crate::single_instance::release();
     ShellExecuteEx(&SHELLEXECUTEINFO {
         file: &executable,
         verb: Some("runas"),
@@ -65,9 +71,14 @@ fn command_line_parameters<'a>(command_line: &'a str, executable: &str) -> Optio
 
 #[cfg(test)]
 mod tests {
-    use super::{command_line_parameters, restart_parameters};
+    use super::{command_line_parameters, restart_parameters, should_elevate_on_startup};
 
     const EXE: &str = r"C:\Program Files\MXU\mxu.exe";
+
+    #[test]
+    fn startup_never_relaunches_an_elevated_process() {
+        assert!(!should_elevate_on_startup(true));
+    }
 
     #[test]
     fn preserves_parameters_after_quoted_executable() {

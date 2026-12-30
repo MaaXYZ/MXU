@@ -77,6 +77,7 @@ import { stopInstanceTasks } from '@/services/taskStopService';
 import { SHOW_RUN_LOGS_EVENT } from '@/services/runHistoryService';
 import {
   checkTaskPermission,
+  isTaskStartBlocked,
   taskStartService,
   type TaskStartOptions,
 } from '@/services/taskStartService';
@@ -1292,14 +1293,13 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
   // 启动流程中 isRunning 尚未置位，从第一个异步检查起就标记启动中，阻止自动安装更新替换文件
   const startTasksForInstance = useCallback(
     async (targetInstance: Instance, options?: TaskStartOptions): Promise<boolean> => {
-      const { beginInstanceStarting, endInstanceStarting, backendOS, installStatus } =
-        useAppStore.getState();
-      if (backendOS === 'macos' && installStatus === 'installing') return false;
-      beginInstanceStarting(targetInstance.id);
+      const state = useAppStore.getState();
+      if (isTaskStartBlocked(state)) return false;
+      state.beginInstanceStarting(targetInstance.id);
       try {
         return await runStartTasksForInstance(targetInstance, options);
       } finally {
-        endInstanceStarting(targetInstance.id);
+        state.endInstanceStarting(targetInstance.id);
       }
     },
     [runStartTasksForInstance],
