@@ -16,6 +16,8 @@ use super::types::{DownloadProgressEvent, DownloadResult};
 use super::update::archive_to_data_old;
 use super::utils::build_user_agent;
 
+mod body;
+
 /// 进度上报任务的守卫，在函数任意返回路径上都能确保发送停止信号
 struct ProgressEmitterGuard(Option<tokio::sync::oneshot::Sender<()>>);
 
@@ -160,7 +162,6 @@ pub async fn download_file(
     total_size: Option<u64>,
     proxy_url: Option<String>,
 ) -> Result<DownloadResult, String> {
-    use futures_util::StreamExt;
     use std::io::Write;
     use tokio::time::{sleep, Duration};
 
@@ -180,10 +181,10 @@ pub async fn download_file(
         std::fs::create_dir_all(parent).map_err(|e| format!("无法创建目录: {}", e))?;
     }
 
-    // 构建 HTTP 客户端和请求
+    const TOTAL_TIMEOUT: Duration = Duration::from_secs(1800);
     let mut client_builder = reqwest::Client::builder()
         .user_agent(build_user_agent())
-        .timeout(std::time::Duration::from_secs(1800)) // 30 分钟超时，足够下载大文件但防止无限挂起
+        .timeout(TOTAL_TIMEOUT) // 30 分钟超时，足够下载大文件但防止无限挂起
         .connect_timeout(std::time::Duration::from_secs(10));
 
     // 配置代理（如果提供）
@@ -210,8 +211,10 @@ pub async fn download_file(
         .build()
         .map_err(|e| format!("创建 HTTP 客户端失败: {}", e))?;
 
+    let deadline = tokio::time::Instant::now() + TOTAL_TIMEOUT;
     let response = client
         .get(&url)
+        .header(reqwest::header::ACCEPT_ENCODING, "identity")
         .send()
         .await
         .map_err(|e| format!("请求失败: {}", e))?;
@@ -346,36 +349,22 @@ pub async fn download_file(
     // 说明：downloaded_shared 仅用于进度上报的近实时采样，对 UI 来说允许“最终一致”，
     // 因此这里使用 Relaxed 内存序即可，避免在热路径上引入不必要的全序栅栏。
 
-    // 流式下载
-    let mut stream = response.bytes_stream();
-    let mut downloaded: u64 = 0;
-    let mut download_err: Option<String> = None;
-
-    while let Some(chunk) = stream.next().await {
-        if DOWNLOAD_CANCELLED.load(Ordering::SeqCst)
+    let transfer = body::receive(
+        &client,
+        &url,
+        response,
+        &write_tx,
+        &downloaded_shared,
+        Duration::from_secs(30),
+    );
+    // 等待响应体或重连时也能取消。所有续传共用原请求的总时限。
+    let mut download_err = body::run_until_cancelled(transfer, deadline, || {
+        DOWNLOAD_CANCELLED.load(Ordering::SeqCst)
             || CURRENT_DOWNLOAD_SESSION.load(Ordering::SeqCst) != session_id
-        {
-            info!("download_file cancelled (session {})", session_id);
-            download_err = Some("下载已取消".to_string());
-            break;
-        }
-
-        let chunk = match chunk {
-            Ok(c) => c,
-            Err(e) => {
-                download_err = Some(format!("下载数据失败: {}", e));
-                break;
-            }
-        };
-
-        let len = chunk.len() as u64;
-        if write_tx.send(chunk).await.is_err() {
-            download_err = Some("磁盘写入线程异常退出".to_string());
-            break;
-        }
-        downloaded += len;
-        downloaded_shared.store(downloaded, Ordering::Relaxed);
-    }
+    })
+    .await
+    .err();
+    let downloaded = downloaded_shared.load(Ordering::Relaxed);
 
     // 最后再检查一次取消标志
     if download_err.is_none()
