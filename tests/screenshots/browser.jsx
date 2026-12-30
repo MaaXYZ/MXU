@@ -1438,10 +1438,14 @@ async function probePushTasks() {
 
   const requests = [];
   const replies = [];
-  const delayed = deferred();
+  const history = [];
+  let delayed = deferred();
   window.__TAURI__ = {};
   mockIPC(
     (cmd, args) => {
+      if (cmd === 'save_run_history' && args.instanceId === instanceId) {
+        history.push(structuredClone(args.record));
+      }
       if (cmd === 'read_local_file') return delayed.promise.then(() => args.filename);
       if (cmd === 'plugin:http|fetch') return requests.push(args.clientConfig);
       if (cmd === 'plugin:http|fetch_send') {
@@ -1779,8 +1783,6 @@ async function probePushTasks() {
     await waitFor(() =>
       useAppStore.getState().instanceLogs[instanceId]?.some((log) => log.message === 'agent.txt'),
     );
-    render(null);
-    maaService.onCallback = onCallback;
     const quick = await pendingPush;
     check(
       'WebUI pushes keep resolved Focus and Agent logs from the preceding task',
@@ -1804,15 +1806,40 @@ async function probePushTasks() {
             !msg.content.includes(i18n.t('notifications.delivered', { count: 1 })),
         ),
     );
+
+    // 最后一个任务的日志仍在读取时，同一实例可以立即运行下一轮。
+    delayed = deferred();
+    markRunTaskStarted(instanceId, 8, 'last');
+    callback(message, { task_id: 8, focus: { [message]: './last.txt' } }, instanceId);
+    await emit('maa-agent-output', {
+      instance_id: instanceId,
+      stream: 'stdout',
+      line: './end.txt',
+    });
+    markRunTaskFinished(instanceId, 8, 'succeeded');
     state.completeTaskRun(instanceId);
-    markRunTaskStarted(instanceId, 8, 'fresh-push', MXU_PUSH_ENTRY);
-    const fresh = await push(8, 7);
+    markRunTaskStarted(instanceId, 9, 'fresh-push', MXU_PUSH_ENTRY);
+    const fresh = await push(9, 7);
     check(
       'a new WebUI queue starting with a push has no logs from the previous queue',
       fresh.runId && fresh.runId !== quick.runId && fresh.content.includes(i18n.t('logs.noLogs')),
     );
-    markRunTaskFinished(instanceId, 8, 'succeeded');
+    markRunTaskFinished(instanceId, 9, 'succeeded');
     state.completeTaskRun(instanceId);
+    delayed.resolve();
+    await waitFor(() => history.at(-1)?.id === fresh.runId);
+    check(
+      'history saves final Focus and Agent logs in the original run, in queue order',
+      history.length === 3 &&
+        history[1].id === quick.runId &&
+        ['last.txt', 'end.txt'].every((name) =>
+          history[1].logs.some((log) => log.taskId === 8 && log.message === name),
+        ) &&
+        history[2].id === fresh.runId &&
+        !history[2].logs.some((log) => log.taskId === 8),
+    );
+    render(null);
+    maaService.onCallback = onCallback;
     stop();
 
     // WebUI 拿不到渠道映射。重开后由桌面端用原有的私有设置恢复选中项。

@@ -40,6 +40,7 @@ import {
   resolveI18nText,
   checkAndPrepareDownload,
   maaService,
+  exitAfterTaskRun,
   stopInstanceTasksAndExitApp,
 } from '@/services';
 import type { ConfigRecoveryNotice } from '@/services';
@@ -145,10 +146,10 @@ function dispatchAutoStartTasks(onSettled?: (started: boolean) => void, quitAfte
     ? useAppStore.subscribe(
         (state) => state.instances.find((i) => i.id === id)?.isRunning,
         (running, previous) => {
-          if (previous && !running) {
+          if (id && previous && !running) {
             unsubscribe?.();
             log.info('自动执行任务完成，关闭自身');
-            void import('@tauri-apps/plugin-process').then(({ exit }) => exit(0));
+            void exitAfterTaskRun(id);
           }
         },
       )

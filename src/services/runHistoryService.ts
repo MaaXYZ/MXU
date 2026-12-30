@@ -71,6 +71,7 @@ interface RecorderStore {
 }
 
 const activeRuns = new Map<string, ActiveRun>();
+const pendingSaves = new Map<string, { run: ActiveRun; saved: Promise<void> }[]>();
 let recorderStore: RecorderStore | null = null;
 
 function ensureRun(instanceId: string): ActiveRun | null {
@@ -162,12 +163,30 @@ async function saveRecord(instanceId: string, record: RunHistoryRecord): Promise
   }
 }
 
+/** 自动退出或清空历史前，等待这个实例已结束的运行写入。 */
+export function getPendingRunSave(instanceId: string) {
+  const queue = pendingSaves.get(instanceId);
+  return queue?.[queue.length - 1]?.saved;
+}
+
 /** 短队列可能在桌面端首次同步 isRunning 前就已结束，后端完成事件也要收尾。 */
 export function finishRun(instanceId: string, state: AppState) {
   const run = activeRuns.get(instanceId);
   if (!run) return;
   activeRuns.delete(instanceId);
-  void saveRecord(instanceId, buildRecord(instanceId, run, state, true));
+  // 固定结束时间和任务结果。下一轮可以立即开始，旧日志只按原运行 ID 补入。
+  const record = buildRecord(instanceId, run, state, true);
+  const queue = pendingSaves.get(instanceId) ?? [];
+  // 并行解析各轮日志，按结束顺序写入，避免短队列排到上一轮前面。
+  const saved = Promise.all([getPendingRunSave(instanceId), drainRunLogs(run)]).then(() =>
+    saveRecord(instanceId, record),
+  );
+  queue.push({ run, saved });
+  pendingSaves.set(instanceId, queue);
+  void saved.then(() => {
+    queue.shift();
+    if (!queue.length) pendingSaves.delete(instanceId);
+  });
 }
 
 /** 启动记录器（仅桌面端），在实例 isRunning 变化时开始/结束一次运行记录 */
@@ -240,10 +259,9 @@ export function trackRunLog(instanceId: string, pending: Promise<void>) {
   void pending.then(remove, remove);
 }
 
-/** 只等到达推送卡前已收到的日志。外部资源无响应时仍按时发送本轮可用内容。 */
-export async function waitForRunLogs(instanceId: string) {
-  const run = activeRuns.get(instanceId);
-  if (!run?.pendingLogs.size) return true;
+/** 只等已收到的日志，避免外部资源无响应时阻塞推送或历史记录。 */
+async function drainRunLogs(run: ActiveRun) {
+  if (!run.pendingLogs.size) return;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await Promise.race([
@@ -252,16 +270,25 @@ export async function waitForRunLogs(instanceId: string) {
         timer = setTimeout(resolve, 1000);
       }),
     ]);
-    return activeRuns.get(instanceId) === run && !run.stopRequested;
   } finally {
     clearTimeout(timer);
   }
 }
 
+export async function waitForRunLogs(instanceId: string) {
+  const run = activeRuns.get(instanceId);
+  if (!run) return true;
+  await drainRunLogs(run);
+  return activeRuns.get(instanceId) === run && !run.stopRequested;
+}
+
 /** 由 addLog 调用：运行中的实例把日志记进本次运行 */
 export function captureRunLog(instanceId: string, entry: LogEntry) {
-  const run = activeRuns.get(instanceId);
-  if (!run || (entry.runId !== undefined && entry.runId !== run.id)) return;
+  let run = activeRuns.get(instanceId);
+  if (entry.runId !== undefined && entry.runId !== run?.id) {
+    run = pendingSaves.get(instanceId)?.find((item) => item.run.id === entry.runId)?.run;
+  }
+  if (!run) return;
   const taskId = entry.taskId ?? (entry.runId === undefined ? run.currentTaskId : null);
   run.logs.push({
     id: entry.id,
@@ -356,6 +383,7 @@ export async function loadRunHistory(instanceId: string): Promise<RunHistoryReco
 
 export async function clearRunHistory(instanceId: string): Promise<void> {
   if (isTauri()) {
+    await getPendingRunSave(instanceId);
     await invoke('clear_run_history', { instanceId });
   } else {
     await apiDelete(`/history/${encodeURIComponent(instanceId)}`);
