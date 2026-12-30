@@ -47,6 +47,8 @@ your-project/
 
 随后运行 `mxu.exe`（Windows）、`./mxu`（Linux）或双击 `mxu.app`（macOS）即可！~
 
+Windows 版默认沿用启动者的权限。建议将便携包解压到当前用户可写的目录。控制器声明 `permission_required: true` 时，MXU 会在执行任务前提示以管理员身份重启。其他实例正在启动或运行时，请先等它们结束。开机自启动使用当前用户的普通权限，旧版最高权限计划任务会在有权修改时自动迁移。
+
 > [!IMPORTANT]
 > macOS 请将 `mxu.app` 放在项目目录中，与 `interface.json`、`maafw` 和 `resource` 并列，而不要单独移动到“应用程序”目录。`mxu.app` 需要保持这个目录结构才能找到项目资源；如果使用多个项目，请为每个项目目录各放一份。
 

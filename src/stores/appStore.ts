@@ -455,6 +455,8 @@ export const useAppStore = create<AppState>()(
 
     settingsTargetSection: null,
     setSettingsTargetSection: (section) => set({ settingsTargetSection: section }),
+    permissionInstanceId: null,
+    setPermissionInstanceId: (id) => set({ permissionInstanceId: id }),
 
     // 调试选项（不落盘，每次启动默认关闭）
     saveDraw: false,

@@ -202,7 +202,7 @@ pub fn create_message_window(app: &AppHandle) {
             }
         };
 
-        // 允许低权限进程（如取消 UAC 后以普通权限启动）向管理员实例发送唤起消息
+        // 允许普通权限进程向管理员实例发送唤起消息
         if let Err(e) = ChangeWindowMessageFilterEx(hwnd, activate_message(), MSGFLT_ALLOW, None) {
             log::warn!("single_instance: ChangeWindowMessageFilterEx 失败: {}", e);
         }

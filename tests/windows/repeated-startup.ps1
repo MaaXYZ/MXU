@@ -4,10 +4,6 @@ param(
     [ValidateRange(1, 100)][int]$Pairs = 6
 )
 $ErrorActionPreference = 'Stop'
-$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-if (-not ([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    throw 'Run elevated: the release application replaces a non-elevated parent process.'
-}
 $Executable = [IO.Path]::GetFullPath($Executable)
 $EvidenceDirectory = [IO.Path]::GetFullPath($EvidenceDirectory)
 $null = New-Item -ItemType Directory -Path $EvidenceDirectory -Force
@@ -46,7 +42,7 @@ for ($pair = 1; $pair -le $Pairs; $pair++) {
     Copy-Item -LiteralPath $Executable -Destination $binary
     @{ interface_version=2; name='StartupProbe'; version='1.0.0'; controller=@(); resource=@(); task=@() } |
         ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $directory 'interface.json') -Encoding utf8
-    @{ version='1.0'; instances=@(@{ id='startup-probe'; name='Startup probe'; controllerName=''; resourceName=''; tasks=@() }); settings=@{ helpImproveSoftware=$false; minimizeToTray=$false; webServerEnabled=$false } } |
+    @{ version='1.0'; instances=@(@{ id='startup-probe'; name='Startup probe'; controllerName=''; resourceName=''; tasks=@() }); settings=@{ helpImproveSoftware=$false; minimizeToTray=$false; webServerEnabled=$false; singleInstance=$false } } |
         ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $directory 'config\mxu-StartupProbe.json') -Encoding utf8
     $observations = @()
     try {

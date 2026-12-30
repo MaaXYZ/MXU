@@ -1,7 +1,7 @@
 # Windows 启动回归验证
 
 使用 PowerShell 7，先构建实际 MXU 可执行文件，再运行 `startup.ps1`。
-Release 程序默认自提权，因此验证 Release 时请使用管理员 PowerShell，避免把提权前的父进程退出误当成应用退出。
+请在普通权限的 PowerShell 中验证 Release。启动时应沿用父进程权限，不弹出 UAC，也不替换进程。运行声明了 `permission_required: true` 的控制器时才提示用户确认提权。
 
 ```powershell
 ./tests/windows/startup.ps1 -Executable /absolute/path/to/mxu.exe -Scenario creation-failure -EvidenceDirectory /absolute/path/to/evidence
@@ -14,7 +14,7 @@ Release 程序默认自提权，因此验证 Release 时请使用管理员 Power
 `creation-failure` 仅为测试进程指定不存在的 WebView2 运行时路径，让真正的窗口创建失败；Release 框架自带的缺失运行时提示由脚本确认，然后检查操作系统实际退出码为 1，且没有初始化托盘和后台服务。
 该注入方式验证失败处理路径，并不模拟某台机器出现 `0x80070057` 的具体原因。
 
-`repeated-startup.ps1` 覆盖短时间重复启动：每组从同一可执行文件和真实缓存目录启动两个实例，交替使用同时启动和间隔 350 毫秒启动。它不注入无效 API 参数，也不需要修改 Wry；检查两个实例都显示真实窗口、创建托盘，并能正常关闭。窗口创建阶段的 `MoveFocus` 失败在本地 WebView2 154.0.4258.62 上可通过此条件触发，其他环境中的失败频率可能不同。
+`repeated-startup.ps1` 在测试配置中关闭单实例限制，每组从同一可执行文件和真实缓存目录启动两个实例，交替使用同时启动和间隔 350 毫秒启动。它不注入无效 API 参数，也不需要修改 Wry。脚本检查两个实例都显示真实窗口、创建托盘，并能正常关闭。窗口创建阶段的 `MoveFocus` 失败在本地 WebView2 154.0.4258.62 上可通过此条件触发，其他环境中的失败频率可能不同。
 
 ```powershell
 ./tests/windows/repeated-startup.ps1 -Executable /absolute/path/to/MaaEnd.exe -EvidenceDirectory /absolute/path/to/evidence -Pairs 6

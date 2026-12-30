@@ -14,6 +14,7 @@ import { ScreenshotPanel } from '@/components/ScreenshotPanel';
 import { ActionItem } from '@/components/ActionItem';
 import { TaskItem } from '@/components/TaskItem';
 import { Toolbar } from '@/components/Toolbar';
+import { PermissionModal } from '@/components/toolbar/PermissionModal';
 import { useAppStore } from '@/stores/appStore';
 import { maaService } from '@/services/maaService';
 import { taskStartService } from '@/services/taskStartService';
@@ -857,6 +858,7 @@ async function probeDashboardQueue() {
     <>
       <Toolbar showAddPanel={false} onToggleAddPanel={() => {}} />
       <DashboardView />
+      <PermissionModal />
     </>,
   );
   await settle();
@@ -893,8 +895,46 @@ async function probeDashboardQueue() {
     !submitted && !useAppStore.getState().instanceStarting[instanceId],
   );
   useAppStore.getState().setInstallStatus('idle');
+  const originalIsElevated = maaService.isElevated;
+  let checks = 0;
+  maaService.isElevated = async () => {
+    checks++;
+    return false;
+  };
+  const project = useAppStore.getState().projectInterface;
+  const protectedProject = {
+    ...project,
+    controller: project.controller.map((c) => ({
+      ...c,
+      permission_required: c.name === 'android',
+    })),
+  };
+  flushSync(() => useAppStore.setState({ projectInterface: protectedProject }));
+  start?.click();
+  await waitFor(() => useAppStore.getState().permissionInstanceId);
+  check(
+    'dashboard requests confirmation before starting a privileged controller',
+    !submitted &&
+      checks === 1 &&
+      useAppStore.getState().permissionInstanceId === instanceId &&
+      document.querySelector('[role="dialog"]')?.textContent.includes('Mixed queue'),
+  );
+  escape();
+  await settle();
+  const target = useAppStore.getState().getActiveInstance();
+  const permitted = await taskStartService.start(target, { schedulePolicyName: 'daily' });
+  check(
+    'a schedule cannot bypass the controller permission check',
+    !permitted &&
+      !submitted &&
+      checks === 2 &&
+      useAppStore.getState().permissionInstanceId === instanceId,
+  );
+  flushSync(() => useAppStore.setState({ permissionInstanceId: null, projectInterface: project }));
   start?.click();
   await waitFor(() => submitted);
+  check('ordinary controllers run without a permission query', checks === 2);
+  maaService.isElevated = originalIsElevated;
   check(
     'dashboard submits only the compatible run-once entry for the saved controller',
     submitted?.length === 1 && submitted[0].selected_task_id === 'once',

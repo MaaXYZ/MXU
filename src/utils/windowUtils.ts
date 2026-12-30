@@ -125,8 +125,8 @@ export async function getWindowSize(): Promise<{ width: number; height: number }
  * WebView2 在隐藏窗口创建阶段请求焦点可能使整个 WebView 创建失败。
  */
 let windowShown = false;
-export async function showWindow(): Promise<void> {
-  if (windowShown) return;
+export async function showWindow(force = false): Promise<void> {
+  if (windowShown && !force) return;
 
   if (isTauri()) {
     try {

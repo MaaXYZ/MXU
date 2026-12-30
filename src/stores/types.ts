@@ -147,6 +147,8 @@ export interface AppState {
   /** 进入设置页后需要自动滚动到的分区 id（如 'update'），由 SettingsPage 消费后清空 */
   settingsTargetSection: string | null;
   setSettingsTargetSection: (section: string | null) => void;
+  permissionInstanceId: string | null;
+  setPermissionInstanceId: (id: string | null) => void;
 
   // 调试选项（不落盘，每次启动默认关闭）
   saveDraw: boolean;

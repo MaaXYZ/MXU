@@ -1067,6 +1067,7 @@ export default {
 
   // Permission prompt
   permission: {
+    busy: 'Wait for other instances to finish before restarting.',
     title: 'Administrator Privileges Required',
     message:
       'The current controller requires administrator privileges to interact with the target window. Please restart the application as administrator.',

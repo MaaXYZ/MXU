@@ -968,8 +968,8 @@ pub fn migrate_legacy_autostart(project_name: Option<&str>) {
             delete_schtask(LEGACY_AUTOSTART_TASK_NAME);
         }
     }
-    // 兼容迁移：老版本已创建的计划任务可能缺少交互式运行或启动延迟，自动重建为新配置
-    if schtask_autostart_needs_refresh() {
+    // 旧版计划任务可能使用最高权限或缺少交互式运行、启动延迟。
+    if query_schtask_xml(task_name).is_some_and(|xml| schtask_autostart_needs_refresh(&xml)) {
         if let Err(err) = create_schtask_autostart() {
             warn!("重建自启动计划任务失败: {}", err);
         }
@@ -984,7 +984,7 @@ const AUTOSTART_TASK_PRIORITY: &str = "4";
 /// 生成自启动计划任务的 XML。命令行参数无法设置优先级，因此用 XML 创建；
 /// 未写出的设置均取任务计划程序的默认值，与 `schtasks /create` 创建时一致
 #[cfg(windows)]
-fn autostart_task_xml(exe: &str) -> String {
+fn autostart_task_xml(exe: &str, user_sid: &str) -> String {
     let exe = exe
         .replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -995,12 +995,14 @@ fn autostart_task_xml(exe: &str) -> String {
   <Triggers>
     <LogonTrigger>
       <Delay>PT30S</Delay>
+      <UserId>{user_sid}</UserId>
     </LogonTrigger>
   </Triggers>
   <Principals>
     <Principal id="Author">
+      <UserId>{user_sid}</UserId>
       <LogonType>InteractiveToken</LogonType>
-      <RunLevel>HighestAvailable</RunLevel>
+      <RunLevel>LeastPrivilege</RunLevel>
     </Principal>
   </Principals>
   <Settings>
@@ -1021,8 +1023,23 @@ fn autostart_task_xml(exe: &str) -> String {
 fn create_schtask_autostart() -> Result<(), String> {
     use std::io::Write;
     use std::os::windows::process::CommandExt;
+    use winsafe::co::{TOKEN, TOKEN_INFORMATION_CLASS};
+    use winsafe::{ConvertSidToStringSid, TokenInfo, HPROCESS};
+
+    // 普通用户仅为自己注册登录触发器，避免使用“任意用户登录”。
+    let token = HPROCESS::GetCurrentProcess()
+        .OpenProcessToken(TOKEN::QUERY)
+        .map_err(|e| e.to_string())?;
+    let TokenInfo::User(user) = token
+        .GetTokenInformation(TOKEN_INFORMATION_CLASS::User)
+        .map_err(|e| e.to_string())?
+    else {
+        return Err("获取当前用户失败".into());
+    };
+    let sid = ConvertSidToStringSid(user.User.Sid().ok_or("获取当前用户 SID 失败")?)
+        .map_err(|e| e.to_string())?;
     let exe_path = std::env::current_exe().map_err(|e| format!("获取程序路径失败: {}", e))?;
-    let xml = autostart_task_xml(&exe_path.to_string_lossy());
+    let xml = autostart_task_xml(&exe_path.to_string_lossy(), &sid);
 
     // schtasks 要求 XML 文件为带 BOM 的 UTF-16 LE
     let mut xml_file = tempfile::Builder::new()
@@ -1121,15 +1138,11 @@ fn schtask_xml_is_enabled(xml: &str) -> bool {
 
 /// 判断现有 MXU 自启动计划任务是否需要刷新参数
 #[cfg(windows)]
-fn schtask_autostart_needs_refresh() -> bool {
-    let xml = match query_schtask_xml(autostart_task_name()) {
-        Some(xml) => xml,
-        None => return false, // 不存在任务或查询失败，不做迁移
-    };
-    let tag_equals = |tag: &str, expected: &str| xml_tag_equals(&xml, tag, expected);
+fn schtask_autostart_needs_refresh(xml: &str) -> bool {
+    let tag_equals = |tag: &str, expected: &str| xml_tag_equals(xml, tag, expected);
 
     // 尊重用户手动禁用：禁用状态下不自动重建
-    if !schtask_xml_is_enabled(&xml) {
+    if !schtask_xml_is_enabled(xml) {
         return false;
     }
 
@@ -1137,7 +1150,27 @@ fn schtask_autostart_needs_refresh() -> bool {
     let has_delay_30s = tag_equals("Delay", "PT30S");
     // 旧任务没有 Priority 标签（即默认的 7），需要重建
     let has_priority = tag_equals("Priority", AUTOSTART_TASK_PRIORITY);
-    !(has_interactive && has_delay_30s && has_priority)
+    // 缺省 RunLevel 即为 LeastPrivilege，避免系统省略默认值时反复迁移。
+    tag_equals("RunLevel", "HighestAvailable")
+        || !(has_interactive && has_delay_30s && has_priority)
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn autostart_uses_user_privileges_and_respects_disabled_tasks() {
+    let xml = autostart_task_xml(r"C:\A&B\mxu.exe", "S-1-5-21-123");
+    assert_eq!(xml.matches("<UserId>S-1-5-21-123</UserId>").count(), 2);
+    assert!(xml.contains(r#"<Command>"C:\A&amp;B\mxu.exe"</Command>"#));
+    assert!(xml_tag_equals(&xml, "RunLevel", "LeastPrivilege"));
+    assert!(!schtask_autostart_needs_refresh(&xml));
+    assert!(!schtask_autostart_needs_refresh(
+        &xml.replace("<RunLevel>LeastPrivilege</RunLevel>", "")
+    ));
+    let legacy = xml.replace("LeastPrivilege", "HighestAvailable");
+    assert!(schtask_autostart_needs_refresh(&legacy));
+    assert!(!schtask_autostart_needs_refresh(
+        &legacy.replace("<Settings>", "<Settings><Enabled>false</Enabled>")
+    ));
 }
 
 /// 清理旧版注册表自启动条目（tauri-plugin-autostart 遗留）
@@ -1179,7 +1212,7 @@ fn has_legacy_registry_autostart() -> bool {
     }
 }
 
-/// 通过 Windows 任务计划程序启用开机自启动（以最高权限运行，避免 UAC 弹窗）
+/// 通过 Windows 任务计划程序启用当前用户的普通权限开机自启动
 #[tauri::command]
 pub fn autostart_enable() -> Result<(), String> {
     #[cfg(windows)]
@@ -1200,11 +1233,17 @@ pub fn autostart_disable() -> Result<(), String> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let _ = std::process::Command::new("schtasks")
+        let output = std::process::Command::new("schtasks")
             .args(["/delete", "/tn", autostart_task_name(), "/f"])
             .creation_flags(CREATE_NO_WINDOW)
             .output()
             .map_err(|e| format!("执行 schtasks 失败: {}", e))?;
+        if !output.status.success() && query_schtask_xml(autostart_task_name()).is_some() {
+            return Err(format!(
+                "删除计划任务失败: {}",
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
         // 清理旧版注册表条目
         remove_legacy_registry_autostart();
         Ok(())
@@ -1220,13 +1259,8 @@ pub fn autostart_disable() -> Result<(), String> {
 pub fn autostart_is_enabled() -> bool {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        let schtask = std::process::Command::new("schtasks")
-            .args(["/query", "/tn", autostart_task_name()])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false);
+        let schtask = query_schtask_xml(autostart_task_name())
+            .is_some_and(|xml| schtask_xml_is_enabled(&xml));
         schtask || has_legacy_registry_autostart()
     }
     #[cfg(not(windows))]

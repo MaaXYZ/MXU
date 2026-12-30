@@ -23,7 +23,6 @@ fn main() {
     #[cfg(target_os = "windows")]
     {
         // 单实例：同一安装目录已有实例时唤起其窗口并退出。
-        // 放在自提权之前，避免已有实例时多弹一次 UAC
         if !mxu_lib::single_instance::acquire_or_activate() {
             return;
         }
@@ -83,43 +82,6 @@ fn main() {
         {
             early_log::warn(LOG_TARGET, "[startup] WebView2 不可用，退出");
             std::process::exit(1);
-        }
-
-        // 启动时自动请求管理员权限：如果当前不是管理员，则自提权重启并退出当前进程
-        // 说明：用户在 UAC 对话框中取消时，ShellExecuteEx 会返回 Err，此时继续以普通权限启动。
-        // 调试模式下不请求管理员权限，方便开发调试
-        if !cfg!(debug_assertions) && !mxu_lib::commands::system::is_elevated() {
-            let exe_path = match std::env::current_exe() {
-                Ok(p) => p,
-                Err(_) => {
-                    // 获取路径失败就按普通权限继续
-                    mxu_lib::run();
-                    return;
-                }
-            };
-
-            // 先释放单实例锁，否则提权后的新进程会被当成重复启动
-            mxu_lib::single_instance::release();
-
-            early_log::info(LOG_TARGET, "[startup] 非管理员权限，请求提权");
-            let result = mxu_lib::elevation::relaunch_as_admin(&exe_path, false);
-
-            match &result {
-                Ok(_) => {
-                    early_log::info(LOG_TARGET, "[startup] 提权进程已启动，退出当前进程");
-                    // 新的管理员进程已启动，退出当前普通权限进程
-                    std::process::exit(0);
-                }
-                Err(e) => early_log::warn(
-                    LOG_TARGET,
-                    &format!("[startup] 提权失败，以普通权限继续: {}", e),
-                ),
-            }
-
-            // 提权失败（如用户取消 UAC），以普通权限继续运行，重新获取单实例锁
-            if !mxu_lib::single_instance::acquire_or_activate() {
-                return;
-            }
         }
     }
 
