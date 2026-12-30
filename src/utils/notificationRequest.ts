@@ -36,6 +36,14 @@ function webhookBody(template: string, message: NotificationMessage): unknown {
   );
 }
 
+function limitCodePoints(text: string, limit: number, suffix: '' | '…' = '') {
+  if (text.length <= limit) return text;
+  // 每个码点最多占两个 UTF-16 码元。只读到足以判断超长的位置。
+  const chars = Array.from(text.slice(0, limit * 2 + 1));
+  if (chars.length <= limit) return text;
+  return chars.slice(0, limit - suffix.length).join('') + suffix;
+}
+
 function discordContent(text: string) {
   const limit = 2000;
   if (text.length <= limit) return text;
@@ -128,9 +136,7 @@ export function buildNotificationRequest(
         url: `${base}/${encodeURIComponent(key)}.send`,
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({
-          text: Array.from(title.replace(/[\r\n]/g, ''))
-            .slice(0, 32)
-            .join(''),
+          text: limitCodePoints(title.replace(/[\r\n]/g, ''), 32),
           desp: content,
         }).toString(),
       };
@@ -143,7 +149,7 @@ export function buildNotificationRequest(
     case 'telegram':
       return {
         url: `https://api.telegram.org/bot${fields.botToken?.trim()}/sendMessage`,
-        body: { chat_id: fields.chatId?.trim(), text },
+        body: { chat_id: fields.chatId?.trim(), text: limitCodePoints(text, 4096, '…') },
       };
     case 'discord':
       return { url, body: { content: discordContent(text), allowed_mentions: { parse: [] } } };

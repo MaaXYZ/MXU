@@ -88,6 +88,7 @@ async function runPushTask(state: AppState, request: PushRequest) {
   const results = await Promise.all(channels.map((channel) => sendNotification(channel, message)));
   const failed = channels.filter((_, index) => !results[index]);
   state.addLog(instanceId, {
+    runId: message.runId || null,
     taskId,
     type: failed.length ? 'error' : 'success',
     message: failed.length

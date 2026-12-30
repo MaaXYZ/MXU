@@ -352,6 +352,23 @@ test('Webhook 模板仅替换 JSON 字符串值一次，保留引号、换行和
   }
 });
 
+test('Telegram 按码点限制合并后的消息，达到上限时保留完整表情', () => {
+  const telegram = channel('telegram', { botToken: 'TG', chatId: '-10' });
+  const title = 'MXU 通知推送';
+  const prefix = '失败任务：'.padEnd(4094 - title.length - 1, '错') + '🐾';
+  const exact = { ...message, title, content: prefix + '尾' };
+  const text = title + '\n' + exact.content;
+  assert.equal(Array.from(text).length, 4096);
+  assert.deepEqual(buildNotificationRequest(telegram, exact)?.body, { chat_id: '-10', text });
+
+  const long = { ...exact, content: exact.content + '后续日志'.repeat(500) };
+  assert.deepEqual(buildNotificationRequest(telegram, long)?.body, {
+    chat_id: '-10',
+    text: title + '\n' + prefix + '…',
+  });
+  assert.deepEqual(buildNotificationRequest(webhook, long)?.body, long);
+});
+
 test('Discord 对标题和正文合并后的消息限长，保留摘要且不截断表情字符', () => {
   const discord = channel('discord', { url: endpoint });
   const title = 'MXU 通知推送';
@@ -452,6 +469,12 @@ test('各渠道构造对应协议，HTTP 成功但业务失败仍判失败', asy
     if (provider === 'serverChan') {
       assert.equal(request.url, 'https://12.push.ft07.com/send/sctp12texample.send');
       assert.equal(request.headers?.['Content-Type'], 'application/x-www-form-urlencoded');
+      const title = '🐾'.repeat(32);
+      const long = buildNotificationRequest(channel(provider, fields), {
+        ...message,
+        title: '\r\n' + title + '尾',
+      });
+      assert.equal(new URLSearchParams(String(long?.body)).get('text'), title);
       assert.equal(
         buildNotificationRequest(channel('serverChan', { sendKey: 'SCT1' }), message)?.url,
         'https://sctapi.ftqq.com/SCT1.send',

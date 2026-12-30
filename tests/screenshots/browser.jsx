@@ -1439,6 +1439,7 @@ async function probePushTasks() {
   const requests = [];
   const replies = [];
   const history = [];
+  let delayedResponse;
   let runtime = deferred();
   let delayed = deferred();
   window.__TAURI__ = {};
@@ -1451,6 +1452,7 @@ async function probePushTasks() {
       if (cmd === 'read_local_file') return delayed.promise.then(() => args.filename);
       if (cmd === 'plugin:http|fetch') return requests.push(args.clientConfig);
       if (cmd === 'plugin:http|fetch_send') {
+        if (delayedResponse) return delayedResponse.promise;
         if (requests[args.rid - 1].url.includes('fail.invalid')) throw new Error('private');
         return { status: 204, headers: [], url: requests[args.rid - 1].url };
       }
@@ -1863,6 +1865,28 @@ async function probePushTasks() {
         ) &&
         history[2].id === fresh.runId &&
         !history[2].logs.some((log) => log.taskId === 8),
+    );
+
+    // 旧队列停止后网络请求仍可能返回，回执不能记到同一实例的新一轮。
+    delayedResponse = deferred();
+    const sent = requests.length;
+    markRunTaskStarted(instanceId, 10, 'slow-push', MXU_PUSH_ENTRY);
+    const late = push(10, 8);
+    await waitFor(() => requests.length > sent);
+    markRunTaskFinished(instanceId, 10, 'cancelled');
+    state.completeTaskRun(instanceId);
+    markRunTaskStarted(instanceId, 11, 'new-work');
+    delayedResponse.resolve({ status: 204, headers: [], url: requests.at(-1).url });
+    await late;
+    append(instanceId, 'new log');
+    markRunTaskFinished(instanceId, 11, 'succeeded');
+    state.completeTaskRun(instanceId);
+    await waitFor(() => history.length === 5);
+    check(
+      'a late push receipt from a stopped queue stays out of the next run',
+      history[0].logs.some((log) => log.taskId === 1 && log.type === 'success') &&
+        history[4].logs.some((log) => log.taskId === 11 && log.message === 'new log') &&
+        !history[4].logs.some((log) => log.taskId === 10),
     );
     render(null);
     maaService.onCallback = onCallback;
