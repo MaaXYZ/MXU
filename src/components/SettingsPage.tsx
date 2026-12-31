@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import {
   Paintbrush,
+  Bell,
   Keyboard,
   Settings2,
   Download,
@@ -29,6 +30,7 @@ import { OptionEditor } from './OptionEditor';
 import {
   AppearanceSection,
   HotkeySection,
+  NotificationSection,
   GeneralSection,
   UpdateSection,
   DebugSection,
@@ -268,6 +270,7 @@ export function SettingsPage({ mobileNavSlot }: { mobileNavSlot?: HTMLElement | 
     }
     items.push({ id: 'general', icon: Settings2, labelKey: 'settings.general' });
     items.push({ id: 'hotkeys', icon: Keyboard, labelKey: 'settings.hotkeys' });
+    items.push({ id: 'notifications', icon: Bell, labelKey: 'notifications.title' });
     items.push({ id: 'webserver', icon: Globe, labelKey: 'webserver.title' });
     if (projectInterface?.mirrorchyan_rid) {
       items.push({ id: 'update', icon: Download, labelKey: 'mirrorChyan.title' });
@@ -492,6 +495,9 @@ export function SettingsPage({ mobileNavSlot }: { mobileNavSlot?: HTMLElement | 
 
             {/* 快捷键设置 */}
             <HotkeySection />
+
+            {/* 通知推送 */}
+            <NotificationSection />
 
             {/* Web 服务设置 */}
             <WebServerSection />

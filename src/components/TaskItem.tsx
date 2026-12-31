@@ -24,6 +24,7 @@ import { maaService } from '@/services/maaService';
 import { useResolvedContent } from '@/services/contentResolver';
 import { generateTaskPipelineOverride } from '@/utils';
 import { OptionEditor, SwitchGrid, switchHasNestedOptions } from './OptionEditor';
+import { PushChannelPicker } from './PushChannelPicker';
 import { ContextMenu, useContextMenu } from './ContextMenu';
 import { Tooltip } from './ui/Tooltip';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -43,6 +44,7 @@ import {
   getAllMxuSpecialTasksOptions,
   MXU_LAUNCH_TASK_NAME,
   MXU_KILLPROC_TASK_NAME,
+  MXU_PUSH_TASK_NAME,
   MXU_WEBHOOK_TASK_NAME,
 } from '@/types/specialTasks';
 import { isPretaskName, getPretaskItem, buildPretaskDef } from '@/types/pretasks';
@@ -502,6 +504,7 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
 
   // 获取任务定义 - 支持 MXU 内置特殊任务与 pretask 前置任务
   const isMxuTask = isMxuSpecialTask(task.taskName);
+  const isPushTask = task.taskName === MXU_PUSH_TASK_NAME;
   const isPretask = isPretaskName(task.taskName);
   const killSelf = task.optionValues.__MXU_KILLPROC_SELF_OPTION__;
   const mxuSpecialTask = isMxuTask ? getMxuSpecialTask(task.taskName) : null;
@@ -720,8 +723,7 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
   const hasOptions = !!taskDef?.option && taskDef.option.length > 0;
   // 判断是否有描述内容（包括正在加载的情况）
   const hasDescription = !!resolvedDescription.html || resolvedDescription.loading;
-  // 有选项或有描述时都可以展开
-  const canExpand = hasOptions || hasDescription;
+  const canExpand = hasOptions || hasDescription || isPushTask;
 
   // 分组导航：把 option key 解析成显示名，供面包屑第三级使用
   const resolveKeyLabel = useCallback(
@@ -1421,6 +1423,12 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
                     <span>{incompatibleReason}</span>
                   </div>
                 </Tooltip>
+              )}
+              {isPushTask && (
+                <PushChannelPicker
+                  instanceId={instanceId}
+                  disabled={!canEditOptions || isIncompatible}
+                />
               )}
               {/* 选项列表 - 仅在有选项时显示 */}
               {hasOptions && (

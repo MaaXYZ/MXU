@@ -604,10 +604,10 @@ async fn handle_get_interface(State(state): State<WebState>) -> impl IntoRespons
 }
 
 /// GET /api/config
-/// 返回当前 MXU 配置（JSON 原文）
+/// 返回 WebUI 可见的 MXU 配置
 async fn handle_get_config(State(state): State<WebState>) -> impl IntoResponse {
-    let config = match state.app_config.config.lock() {
-        Ok(config) => config.clone(),
+    let config = match state.app_config.web_snapshot() {
+        Ok(snapshot) => snapshot.config,
         Err(_) => {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -621,7 +621,7 @@ async fn handle_get_config(State(state): State<WebState>) -> impl IntoResponse {
 
 /// 配置快照不可缓存；后台恢复的浏览器必须重新获取当前版本。
 async fn handle_get_config_snapshot(State(state): State<WebState>) -> impl IntoResponse {
-    match state.app_config.snapshot() {
+    match state.app_config.web_snapshot() {
         Ok(snapshot) => ([(header::CACHE_CONTROL, "no-store")], Json(snapshot)).into_response(),
         Err(error) => (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1347,14 +1347,9 @@ async fn handle_get_background_image(State(state): State<WebState>) -> impl Into
         .map(|s| s.to_string());
 
     match image_path {
-        Some(path) => match std::fs::read(&path) {
-            Ok(data) => {
-                let ext = path.rsplit('.').next().unwrap_or("");
-                let content_type = mime_from_extension(ext);
-                (StatusCode::OK, [(header::CONTENT_TYPE, content_type)], data).into_response()
-            }
-            Err(e) => (StatusCode::NOT_FOUND, format!("背景图读取失败: {}", e)).into_response(),
-        },
+        Some(path) => serve_web_resource(path.as_ref()).unwrap_or_else(|e| {
+            (StatusCode::NOT_FOUND, format!("背景图读取失败: {}", e)).into_response()
+        }),
         None => (StatusCode::NOT_FOUND, "未设置背景图片").into_response(),
     }
 }
@@ -1377,14 +1372,18 @@ async fn handle_serve_local_file(
         Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
     };
 
-    match std::fs::read(&resolved) {
-        Ok(data) => {
-            let ext = resolved.extension().and_then(|e| e.to_str()).unwrap_or("");
-            let content_type = mime_from_extension(ext);
-            (StatusCode::OK, [(header::CONTENT_TYPE, content_type)], data).into_response()
-        }
-        Err(_) => (StatusCode::NOT_FOUND, "文件不存在").into_response(),
+    serve_web_resource(&resolved)
+        .unwrap_or_else(|_| (StatusCode::NOT_FOUND, "文件不存在").into_response())
+}
+
+fn serve_web_resource(path: &std::path::Path) -> std::io::Result<axum::response::Response> {
+    let resolved = path.canonicalize()?;
+    if crate::commands::app_config::is_mxu_config_file(&resolved) {
+        return Ok(StatusCode::FORBIDDEN.into_response());
     }
+    let data = std::fs::read(resolved)?;
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    Ok(([(header::CONTENT_TYPE, mime_from_extension(ext))], data).into_response())
 }
 
 /// GET /api/logs — 获取所有实例的运行日志

@@ -1,6 +1,7 @@
 export { AppearanceSection } from './AppearanceSection';
 export { SortableAccentTile } from './SortableAccentTile';
 export { HotkeySection } from './HotkeySection';
+export { NotificationSection } from './NotificationSection';
 export { GeneralSection } from './GeneralSection';
 export { UpdateSection } from './UpdateSection';
 export { DebugSection } from './DebugSection';

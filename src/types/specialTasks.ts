@@ -89,6 +89,11 @@ export const MXU_NOTIFY_TASK_NAME = '__MXU_NOTIFY__';
 export const MXU_NOTIFY_ENTRY = 'MXU_NOTIFY';
 export const MXU_NOTIFY_ACTION = 'MXU_NOTIFY_ACTION';
 
+// MXU_PUSH 特殊任务常量
+export const MXU_PUSH_TASK_NAME = '__MXU_PUSH__';
+export const MXU_PUSH_ENTRY = 'MXU_PUSH';
+export const MXU_PUSH_ACTION = 'MXU_PUSH_ACTION';
+
 // MXU_KILLPROC 特殊任务常量
 export const MXU_KILLPROC_TASK_NAME = '__MXU_KILLPROC__';
 export const MXU_KILLPROC_ENTRY = 'MXU_KILLPROC';
@@ -401,6 +406,20 @@ const MXU_NOTIFY_OPTION_DEF_INTERNAL: InputOption = {
   },
 };
 
+// 队列位置决定发送时机。渠道按实例选择，日志筛选和模板由桌面端管理。
+const MXU_PUSH_TASK_DEF_INTERNAL: TaskItem = {
+  name: MXU_PUSH_TASK_NAME,
+  label: 'specialTask.push.label',
+  entry: MXU_PUSH_ENTRY,
+  pipeline_override: {
+    [MXU_PUSH_ENTRY]: {
+      action: 'Custom',
+      custom_action: MXU_PUSH_ACTION,
+      target: MXU_NON_VISUAL_CUSTOM_TARGET,
+    },
+  },
+};
+
 // MXU_KILLPROC 任务定义
 const MXU_KILLPROC_TASK_DEF_INTERNAL: TaskItem = {
   name: MXU_KILLPROC_TASK_NAME,
@@ -613,6 +632,14 @@ export const MXU_SPECIAL_TASKS: Record<string, MxuSpecialTaskDefinition> = {
     },
     iconName: 'MessageSquare',
     iconColorClass: 'text-info/80',
+  },
+  [MXU_PUSH_TASK_NAME]: {
+    taskName: MXU_PUSH_TASK_NAME,
+    entry: MXU_PUSH_ENTRY,
+    taskDef: MXU_PUSH_TASK_DEF_INTERNAL,
+    optionDefs: {},
+    iconName: 'Bell',
+    iconColorClass: 'text-accent/80',
   },
   [MXU_LAUNCH_TASK_NAME]: {
     taskName: MXU_LAUNCH_TASK_NAME,

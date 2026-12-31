@@ -41,7 +41,12 @@ import type {
   TaskItem,
 } from '@/types/interface';
 import type { ConnectionStatus, TaskStatus } from '@/types/maa';
-import { getMxuSpecialTask, isMxuSpecialTask, MXU_SPECIAL_TASKS } from '@/types/specialTasks';
+import {
+  getMxuSpecialTask,
+  isMxuSpecialTask,
+  MXU_PUSH_TASK_NAME,
+  MXU_SPECIAL_TASKS,
+} from '@/types/specialTasks';
 import {
   getPretaskItems,
   pretaskName,
@@ -52,6 +57,8 @@ import {
   isQueueTaskVisible,
 } from '@/types/pretasks';
 import { decryptCdk, encryptCdk } from '@/utils/cdkCrypto';
+import { defaultNotificationSettings } from '@/types/notification';
+import { loadNotificationSettings, saveNotificationSettings } from '@/utils/notificationSettings';
 import {
   decryptPasswordOptionValues,
   encryptPasswordOptionValues,
@@ -85,7 +92,7 @@ import {
   isTaskCompatible,
   sanitizeOptionValues,
 } from './helpers';
-import { captureRunLog } from '@/services/runHistoryService';
+import { captureRunLog, finishRun } from '@/services/runHistoryService';
 import { cacheTaskEnabledForController } from '@/utils/taskControllerCache';
 import { TaskViewStateSync } from '@/utils/taskViewStateSync';
 import { isPresetCompatible } from '@/utils/presetCompatibility';
@@ -587,11 +594,15 @@ export const useAppStore = create<AppState>()(
       return id;
     },
 
-    removeInstance: (id) => {
-      // Release the controller (including any owned browser or child desktop) on tab close.
-      void maaService
-        .destroyInstance(id)
-        .catch((err) => loggers.app.warn('销毁实例失败:', id, err));
+    removeInstance: async (id) => {
+      if (!get().instances.some((i) => i.id === id)) return;
+      // 重开会复用实例 ID。旧实例释放后才能把它同步到各端的「最近关闭」。
+      try {
+        await maaService.destroyInstance(id);
+      } catch (err) {
+        loggers.app.warn('销毁实例失败:', id, err);
+        return;
+      }
       get().clearControllerRuntimeState(id);
 
       set((state) => {
@@ -1005,7 +1016,12 @@ export const useAppStore = create<AppState>()(
         ),
       })),
 
-    clearAllTaskRunOnce: (instanceId) =>
+    completeTaskRun: (instanceId, completed) => {
+      const state = get();
+      // 桌面端不能用迟到的运行态为已归档的 WebUI 队列再建一条历史。
+      if (isTauri()) maaService.invalidatePendingStateReads();
+      finishRun(instanceId, state, completed);
+      state.clearScheduleExecution(instanceId);
       set((state) => ({
         instances: state.instances.map((i) =>
           i.id === instanceId
@@ -1017,7 +1033,8 @@ export const useAppStore = create<AppState>()(
               }
             : i,
         ),
-      })),
+      }));
+    },
 
     toggleTaskExpanded: (instanceId, taskId) => {
       taskViewSync.markChanged(taskId);
@@ -1497,22 +1514,22 @@ export const useAppStore = create<AppState>()(
       })),
     startTabCloseAnimation: (tabId) => {
       const state = get();
-      if (state.instances.length <= 1) return; // 最后一个标签不能关闭
+      if (state.closingTabIds.includes(tabId)) return;
+      // 批量关闭时保留最后一个未在关闭中的标签。
+      if (!state.instances.some((i) => i.id !== tabId && !state.closingTabIds.includes(i.id)))
+        return;
 
       // 添加到关闭动画列表
       set((s) => ({
         closingTabIds: [...s.closingTabIds, tabId],
       }));
 
-      // 动画结束后真正删除
-      setTimeout(() => {
-        const currentState = get();
-        // 从关闭动画列表移除
+      // 动画结束后释放实例，在此期间不重复提交销毁请求。
+      setTimeout(async () => {
+        await get().removeInstance(tabId);
         set((s) => ({
           closingTabIds: s.closingTabIds.filter((id) => id !== tabId),
         }));
-        // 调用原始的 removeInstance
-        currentState.removeInstance(tabId);
       }, 120); // 与 CSS 动画时长一致
     },
 
@@ -1592,8 +1609,7 @@ export const useAppStore = create<AppState>()(
         const savedTasks: SelectedTask[] = inst.tasks
           .filter((t) => validTaskNames.has(t.taskName))
           .map((t) => {
-            // MXU 特殊任务使用独立的选项系统，直接保留其
-            // optionValues
+            // 推送卡没有任务级参数，分享实例时不携带私有文案。
             if (isMxuSpecialTask(t.taskName)) {
               return {
                 id: t.id,
@@ -1601,7 +1617,7 @@ export const useAppStore = create<AppState>()(
                 customName: t.customName,
                 enabled: t.enabled,
                 enabledByController: t.enabledByController,
-                optionValues: t.optionValues,
+                optionValues: t.taskName === MXU_PUSH_TASK_NAME ? {} : t.optionValues,
                 expanded: prevExpandedByTask.get(t.id) ?? t.expanded ?? false,
                 collapsedOptions: prevCollapsedByTask.get(t.id) ?? t.collapsedOptions,
               };
@@ -1800,6 +1816,10 @@ export const useAppStore = create<AppState>()(
           return saved;
         })(),
         proxySettings: config.settings.proxy,
+        notificationSettings: loadNotificationSettings(
+          isWebUI ? undefined : config.settings.notifications,
+          pi?.name,
+        ),
         showOptionPreview:
           localLayout?.showOptionPreview ?? config.settings.showOptionPreview ?? true,
         sidePanelExpanded:
@@ -1906,6 +1926,8 @@ export const useAppStore = create<AppState>()(
     setInstanceConnectionStatus: (instanceId, status) => {
       const previousStatus = get().instanceConnectionStatus[instanceId];
       if (previousStatus === 'Connected' && status === 'Disconnected') {
+        // 销毁实例时后端已同步清理日志，只有单独断开连接才需另发请求。
+        clearLogsOnBackend(instanceId);
         get().clearControllerRuntimeState(instanceId);
       }
 
@@ -2334,6 +2356,10 @@ export const useAppStore = create<AppState>()(
     proxySettings: undefined,
     setProxySettings: (settings) => set({ proxySettings: settings }),
 
+    // 运行通知仅由桌面端配置和发送
+    notificationSettings: defaultNotificationSettings,
+    setNotificationSettings: (notificationSettings) => set({ notificationSettings }),
+
     // 任务选项预览显示设置
     showOptionPreview: true,
     setShowOptionPreview: (show) => {
@@ -2492,9 +2518,10 @@ export const useAppStore = create<AppState>()(
 
       const pi = state.projectInterface;
 
-      const newId = generateId();
+      // 重开的是原实例。WebUI 不持有桌面端的渠道设置，需保留实例 ID 才能匹配原选择。
+      const restoredId = !id || state.instances.some((i) => i.id === id) ? generateId() : id;
       const newInstance: Instance = {
-        id: newId,
+        id: restoredId,
         name: closedInstance.name,
         controllerId: closedInstance.controllerId,
         resourceId: closedInstance.resourceId,
@@ -2520,21 +2547,21 @@ export const useAppStore = create<AppState>()(
       const newSelectedController = { ...state.selectedController };
       const newSelectedResource = { ...state.selectedResource };
       if (closedInstance.controllerName) {
-        newSelectedController[newId] = closedInstance.controllerName;
+        newSelectedController[restoredId] = closedInstance.controllerName;
       }
       if (closedInstance.resourceName) {
-        newSelectedResource[newId] = closedInstance.resourceName;
+        newSelectedResource[restoredId] = closedInstance.resourceName;
       }
 
       set({
         instances: [...state.instances, newInstance],
-        activeInstanceId: newId,
+        activeInstanceId: restoredId,
         recentlyClosed: state.recentlyClosed.filter((i) => i.id !== id),
         selectedController: newSelectedController,
         selectedResource: newSelectedResource,
       });
 
-      return newId;
+      return restoredId;
     },
 
     removeFromRecentlyClosed: (id) =>
@@ -2585,7 +2612,6 @@ export const useAppStore = create<AppState>()(
     },
 
     clearControllerRuntimeState: (instanceId) => {
-      get().clearLogs(instanceId);
       get().clearTaskRunStatus(instanceId);
 
       set((state) => {
@@ -2598,6 +2624,7 @@ export const useAppStore = create<AppState>()(
           delete nextCtrlIdToType[ctrlId];
         }
 
+        const { [instanceId]: _removedLogs, ...instanceLogs } = state.instanceLogs;
         const { [instanceId]: _removedCtrlIds, ...restInstanceCtrlIds } = state.instanceCtrlIds;
         const { [instanceId]: _removedConnectionStatus, ...restConnectionStatus } =
           state.instanceConnectionStatus;
@@ -2608,6 +2635,7 @@ export const useAppStore = create<AppState>()(
         const { [instanceId]: _removedTaskStatus, ...restTaskStatus } = state.instanceTaskStatus;
 
         return {
+          instanceLogs,
           ctrlIdToName: nextCtrlIdToName,
           ctrlIdToType: nextCtrlIdToType,
           instanceCtrlIds: restInstanceCtrlIds,
@@ -2760,6 +2788,11 @@ setLogSecretProvider(() => {
   const options = state.projectInterface?.option ?? {};
   return [
     ...collectPasswordPlaintexts(state.globalOptionValues, options),
+    ...state.notificationSettings.channels.flatMap(({ fields }) =>
+      [fields.url, fields.deviceKey, fields.token, fields.sendKey, fields.qmsgKey, fields.botToken]
+        .map((value) => value?.trim())
+        .filter((value): value is string => !!value),
+    ),
     ...state.instances.flatMap((instance) =>
       instance.selectedTasks.flatMap((task) =>
         collectPasswordPlaintexts(task.optionValues, options),
@@ -2846,6 +2879,13 @@ function generateConfig(): MxuConfig {
             cdkEncrypted: encryptCdk(state.mirrorChyanSettings.cdk, state.projectInterface?.name),
           },
           proxy: state.proxySettings,
+          ...(!_isWebUI &&
+            state.notificationSettings !== defaultNotificationSettings && {
+              notifications: saveNotificationSettings(state.notificationSettings, projectName, [
+                ...state.instances,
+                ...state.recentlyClosed,
+              ]),
+            }),
           welcomeShownHash: state.welcomeShownHash,
           devMode: state.devMode,
           tcpCompatMode: state.tcpCompatMode,
@@ -2932,6 +2972,7 @@ useAppStore.subscribe(
     scheduledUpdateCheckEnabled: state.scheduledUpdateCheckEnabled,
     scheduledUpdateCheckTime: state.scheduledUpdateCheckTime,
     proxySettings: state.proxySettings,
+    notificationSettings: state.notificationSettings,
     welcomeShownHash: state.welcomeShownHash,
     devMode: state.devMode,
     tcpCompatMode: state.tcpCompatMode,

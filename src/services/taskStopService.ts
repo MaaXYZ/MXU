@@ -3,7 +3,7 @@ import { isTauri } from '@/utils/paths';
 import { useAppStore } from '@/stores/appStore';
 
 import { maaService } from './maaService';
-import { markRunStopRequested } from './runHistoryService';
+import { getPendingRunSave, markRunStopRequested } from './runHistoryService';
 import { cancelTaskQueueMonitor } from './taskMonitor';
 
 const log = loggers.task;
@@ -79,6 +79,12 @@ export async function stopInstanceTasks(instanceId: string): Promise<boolean> {
   return stopPromise;
 }
 
+export async function exitAfterTaskRun(instanceId: string) {
+  const { exit } = await import('@tauri-apps/plugin-process');
+  await getPendingRunSave(instanceId);
+  await exit(0);
+}
+
 export async function stopInstanceTasksAndExitApp(instanceId: string): Promise<boolean> {
   const stopped = await stopInstanceTasks(instanceId);
   if (!stopped) {
@@ -90,7 +96,6 @@ export async function stopInstanceTasksAndExitApp(instanceId: string): Promise<b
   }
 
   log.info(`[task-stop#${instanceId}] 任务已停止，请求退出应用`);
-  const { exit } = await import('@tauri-apps/plugin-process');
-  await exit(0);
+  await exitAfterTaskRun(instanceId);
   return true;
 }

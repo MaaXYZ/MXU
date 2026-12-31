@@ -50,6 +50,22 @@ pub struct ConfigSnapshot {
     pub revision: String,
 }
 
+/// 推送设置仅留在本机，WebUI 和导出的诊断配置共用此过滤规则。
+pub(super) fn without_notifications(mut config: Value) -> Value {
+    if let Some(settings) = config.get_mut("settings").and_then(Value::as_object_mut) {
+        settings.remove("notifications");
+    }
+    config
+}
+
+impl ConfigSnapshot {
+    /// 保留原 revision 参与多端并发写入检查。
+    fn into_web(mut self) -> Self {
+        self.config = without_notifications(self.config);
+        self
+    }
+}
+
 #[derive(serde::Deserialize)]
 pub struct ConfigSaveRequest {
     pub config: serde_json::Value,
@@ -408,11 +424,16 @@ impl AppConfigState {
         })
     }
 
+    pub fn web_snapshot(&self) -> Result<ConfigSnapshot, String> {
+        self.snapshot().map(ConfigSnapshot::into_web)
+    }
+
     pub fn save_web_config(
         &self,
         request: ConfigSaveRequest,
     ) -> Result<ConfigSnapshot, ConfigSaveError> {
         self.save_config_impl(request, true)
+            .map(ConfigSnapshot::into_web)
     }
 
     fn save_config(&self, request: ConfigSaveRequest) -> Result<ConfigSnapshot, ConfigSaveError> {
@@ -462,6 +483,12 @@ impl AppConfigState {
         }
         if from_web {
             preserve_browser_paths(&current, &mut config);
+            // 即使 WebUI 构造了该字段，也不能改变桌面端的推送目标。
+            if let Some(value) = current["settings"].get("notifications") {
+                config["settings"]["notifications"] = value.clone();
+            } else {
+                config = without_notifications(config);
+            }
         }
         let data_path = self.data_path.lock().unwrap().clone();
         if data_path.is_empty() {
@@ -618,6 +645,27 @@ struct BackupEntry {
 
 fn backup_dir(data_path: &Path) -> PathBuf {
     data_path.join("cache").join(BACKUP_SUBDIR)
+}
+
+/// 配置文件、原子写入临时文件和滚动备份中可能含有推送凭据，不能作为 WebUI 资源返回。
+pub(crate) fn is_mxu_config_file(path: &Path) -> bool {
+    let Some(parent) = path
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|p| p.to_str())
+    else {
+        return false;
+    };
+    if parent.eq_ignore_ascii_case(BACKUP_SUBDIR) {
+        return true;
+    }
+    let name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    parent.eq_ignore_ascii_case("config")
+        && (name.starts_with("mxu.json") || (name.starts_with("mxu-") && name.contains(".json")))
 }
 
 /// 备份文件名前缀，例如 `mxu-MaaEnd-`
@@ -1105,6 +1153,55 @@ mod tests {
         let mut request = save_request(initial.config.clone(), Some(&initial.revision));
         request.client_id = "a".repeat(128);
         assert!(state.save_config(request).is_ok());
+        std::fs::remove_dir_all(data_path).unwrap();
+    }
+
+    #[test]
+    fn web_resources_exclude_mxu_config_and_backup_files() {
+        for name in [
+            "config/mxu.json",
+            "Config/MXU-Test.JSON",
+            "config/mxu-Test.json.tmp",
+            "config/mxu-Test.json.corrupt-20260901-100000",
+            "cache/config_backup/mxu-Test-20260901-100000.json",
+        ] {
+            assert!(is_mxu_config_file(Path::new(name)), "{name}");
+        }
+        assert!(!is_mxu_config_file(Path::new("config/icon.png")));
+        assert!(!is_mxu_config_file(Path::new("resource/mxu-Test.json")));
+    }
+
+    #[test]
+    fn web_cannot_read_set_or_remove_notification_channels() {
+        use serde_json::json;
+
+        let (state, data_path) = initialized_state("web-notifications");
+        let mut web = state.web_snapshot().unwrap();
+        web.config["settings"]["notifications"] = json!({"enabled":true});
+        let saved = state
+            .save_web_config(save_request(web.config, Some(&web.revision)))
+            .unwrap();
+        assert!(saved.config["settings"].get("notifications").is_none());
+        let mut desktop = state.snapshot().unwrap();
+        assert!(desktop.config["settings"].get("notifications").is_none());
+
+        let channels = json!({"enabled":true, "channels":[{"credentials":"private"}]});
+        desktop.config["settings"]["notifications"] = channels.clone();
+        let desktop = state
+            .save_config(save_request(desktop.config, Some(&desktop.revision)))
+            .unwrap();
+        let mut web = state.web_snapshot().unwrap();
+        assert_eq!(web.revision, desktop.revision);
+        assert!(web.config["settings"].get("notifications").is_none());
+        web.config["settings"]["theme"] = json!("light");
+        let saved = state
+            .save_web_config(save_request(web.config, Some(&web.revision)))
+            .unwrap();
+        assert!(saved.config["settings"].get("notifications").is_none());
+        assert_eq!(
+            state.snapshot().unwrap().config["settings"]["notifications"],
+            channels
+        );
         std::fs::remove_dir_all(data_path).unwrap();
     }
 

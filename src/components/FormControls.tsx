@@ -2,7 +2,7 @@
  * 通用表单控件组件
  * 可在 ActionItem、OptionEditor 等处复用
  */
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { FolderOpen } from 'lucide-react';
 import clsx from 'clsx';
@@ -15,18 +15,61 @@ interface BaseFieldProps {
   disabled?: boolean;
 }
 
+/** 多选网格中的单个选项。 */
+export function ChoiceButton({
+  label,
+  title = label,
+  icon,
+  checked,
+  disabled,
+  onClick,
+}: {
+  label: string;
+  title?: string;
+  icon?: ReactNode;
+  checked: boolean;
+  disabled?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      className={clsx(
+        'px-2 py-1.5 text-xs rounded border transition-colors min-w-0',
+        checked
+          ? 'bg-accent text-on-accent border-accent'
+          : 'bg-bg-primary text-text-secondary border-border hover:border-accent hover:text-accent',
+        disabled && 'opacity-60 cursor-not-allowed',
+      )}
+      title={title}
+      aria-pressed={checked}
+    >
+      <span className="flex items-center gap-1.5 min-w-0">
+        {icon}
+        <span className="truncate">{label}</span>
+      </span>
+    </button>
+  );
+}
+
 // ============ SwitchButton 开关按钮（纯按钮，无标签） ============
 
 interface SwitchButtonProps {
+  label?: string;
   value: boolean;
   onChange: (value: boolean) => void;
   disabled?: boolean;
   tabIndex?: number;
 }
 
-export function SwitchButton({ value, onChange, disabled, tabIndex }: SwitchButtonProps) {
+export function SwitchButton({ label, value, onChange, disabled, tabIndex }: SwitchButtonProps) {
   return (
     <button
+      role={label ? 'switch' : undefined}
+      aria-label={label}
+      aria-checked={label ? value : undefined}
       onClick={() => !disabled && onChange(!value)}
       disabled={disabled}
       tabIndex={tabIndex}
@@ -58,7 +101,7 @@ export function SwitchField({ label, hint, value, onChange, disabled }: SwitchFi
     <div className="space-y-1">
       <div className="flex items-center justify-between">
         <label className="text-xs text-text-secondary">{label}</label>
-        <SwitchButton value={value} onChange={onChange} disabled={disabled} />
+        <SwitchButton label={label} value={value} onChange={onChange} disabled={disabled} />
       </div>
       {hint && <p className="text-[10px] text-text-muted">{hint}</p>}
     </div>

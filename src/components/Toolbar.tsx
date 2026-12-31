@@ -343,6 +343,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       const { schedulePolicyName, onPhaseChange, startFromTaskId, singleTaskId, startupRun } =
         options || {};
       const targetId = targetInstance.id;
+      if (useAppStore.getState().closingTabIds.includes(targetId)) return false;
       const targetTasks = targetInstance.selectedTasks || [];
       lastStartCancelledRef.current = false;
       // 启动过程（连接、失败原因等）都输出在运行日志里，先切回运行日志

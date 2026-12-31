@@ -1,6 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { TFunction } from 'i18next';
 import clsx from 'clsx';
 import {
   ArrowLeft,
@@ -23,6 +22,7 @@ import {
   type RunHistoryTaskStatus,
 } from '@/services/runHistoryService';
 import { loggers } from '@/utils/logger';
+import { formatDuration, succeededCount } from '@/utils/runHistory';
 import { LogDivider, LogLine } from './LogLine';
 
 const log = loggers.ui;
@@ -56,10 +56,6 @@ function TaskStatusIcon({ status }: { status: RunHistoryTaskStatus }) {
     default:
       return <Circle className="w-3.5 h-3.5 text-text-muted shrink-0" />;
   }
-}
-
-function succeededCount(record: RunHistoryRecord) {
-  return record.tasks.filter((task) => task.status === 'succeeded').length;
 }
 
 function buildGroups(
@@ -229,20 +225,6 @@ function RunHistoryDetail({ record, onBack }: { record: RunHistoryRecord; onBack
       </div>
     </div>
   );
-}
-
-/** 运行用时，如 45秒 / 12分30秒 / 1小时05分 */
-function formatDuration(record: RunHistoryRecord, t: TFunction) {
-  const totalSeconds = Math.max(
-    0,
-    Math.round((new Date(record.endedAt).getTime() - new Date(record.startedAt).getTime()) / 1000),
-  );
-  const h = Math.floor(totalSeconds / 3600);
-  const m = Math.floor((totalSeconds % 3600) / 60);
-  const sec = totalSeconds % 60;
-  if (h > 0) return t('logs.history.durationHours', { h, m: String(m).padStart(2, '0') });
-  if (m > 0) return t('logs.history.durationMinutes', { m, s: String(sec).padStart(2, '0') });
-  return t('logs.history.durationSeconds', { s: sec });
 }
 
 function dayLabel(date: Date, locale: string, today: string, yesterday: string) {

@@ -15,8 +15,10 @@ import i18n, { getInterfaceLangKey } from '@/i18n';
 import { getMxuSpecialTask, MXU_POWER_ENTRY } from '@/types/specialTasks';
 import {
   flushRunHistory,
+  getRunLogContext,
   markRunTaskFinished,
   markRunTaskStarted,
+  trackRunLog,
 } from '@/services/runHistoryService';
 import { isTauri } from '@/utils/paths';
 import { isDesktopWindowControllerType, getLinuxDeviceName } from '@/utils/controller';
@@ -26,7 +28,7 @@ import {
   resolveContent,
   markdownToHtmlWithLocalImages,
 } from '@/services/contentResolver';
-import { hasRichTextFeatures } from '@/utils/richText';
+import { hasRichTextFeatures, htmlToPlainText } from '@/utils/richText';
 import {
   formatResourceLoadErrors,
   getCallbackInstanceId,
@@ -41,23 +43,6 @@ const AGENT_LOG_FLOOD_THRESHOLD = 15;
 
 // 每次会话只请求一次通知权限，避免多条 focus 消息重复弹权限弹窗
 let focusNotificationPermissionRequested = false;
-
-/**
- * 将富文本消息转为系统通知用纯文本。
- * 通过 DOM 解析做 HTML 感知转换：字面尖括号文本按原样保留；
- * `<br>` 与块级元素转换后追加换行，避免相邻内容粘连。
- */
-function htmlToPlainText(html: string): string {
-  const doc = new DOMParser().parseFromString(html, 'text/html');
-  doc.body.querySelectorAll('br').forEach((br) => br.replaceWith('\n'));
-  doc.body
-    .querySelectorAll('p, div, li, tr, h1, h2, h3, h4, h5, h6, blockquote, pre')
-    .forEach((el) => el.after('\n'));
-  return (doc.body.textContent ?? '')
-    .replace(/[ \t]*\n[ \t]*/g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-}
 
 /**
  * v2.3.0: notification 渠道使用系统通知，toast 使用应用内轻提示。
@@ -220,10 +205,18 @@ export function useMaaCallbackLogger() {
           if (cancelled) return;
 
           // 事件属于产生它的实例，与用户当前查看哪个标签页无关。
-          const instanceId = getCallbackInstanceId(
-            sourceInstanceId,
-            useAppStore.getState().instances,
-          );
+          const { instances, recentlyClosed } = useAppStore.getState();
+          let instanceId = getCallbackInstanceId(sourceInstanceId, instances);
+          // WebUI 重开标签后，任务可能先于配置同步到达。只接收新任务及本轮后续回调。
+          if (!instanceId && sourceInstanceId && isTauri()) {
+            const startsTask =
+              message === 'Tasker.Task.Starting' &&
+              typeof details.task_id === 'number' &&
+              details.entry !== 'MaaTaskerPostStop';
+            if (startsTask || getRunLogContext(sourceInstanceId).runId) {
+              instanceId = getCallbackInstanceId(sourceInstanceId, recentlyClosed);
+            }
+          }
           if (!instanceId) {
             // 无来源的全局/旧版事件以及已销毁实例的迟到回调仅用于诊断。
             log.debug(
@@ -333,19 +326,16 @@ function handleCallback(
   const focusEntry = focusTemplateEntry ? parseFocusEntry(focusTemplateEntry) : undefined;
   if (focusEntry) {
     const { content: focusTemplate, displayChannels } = focusEntry;
+    const source = getRunLogContext(instanceId, details.task_id);
 
-    resolveFocusContent(focusTemplate, details)
+    const pending = resolveFocusContent(focusTemplate, details)
       .then((resolved) => {
         // 同一消息只展示一个对话框，modal 由后端确认门控制流水线。
         let dialogDispatched = false;
         for (const channel of new Set(displayChannels)) {
           switch (channel) {
             case 'log':
-              addLog(instanceId, {
-                type: 'focus',
-                message: resolved.message,
-                html: resolved.html,
-              });
+              addLog(instanceId, { ...source, type: 'focus', ...resolved });
               break;
             case 'toast':
               toast(
@@ -381,9 +371,10 @@ function handleCallback(
       .catch((err) => {
         log.warn('Failed to resolve focus content:', err);
         if (displayChannels.includes('log')) {
-          addLog(instanceId, { type: 'focus', message: focusTemplate });
+          addLog(instanceId, { ...source, type: 'focus', message: focusTemplate });
         }
       });
+    if (displayChannels.includes('log')) trackRunLog(instanceId, pending);
 
     return;
   }
@@ -538,7 +529,7 @@ function handleCallback(
       // 使用改进的任务名查找逻辑，避免 entry 覆盖和竞态问题
       const taskName = getTaskDisplayName(instanceId, details.task_id, details.entry);
       if (details.task_id !== undefined) {
-        markRunTaskStarted(instanceId, details.task_id, taskName);
+        markRunTaskStarted(instanceId, details.task_id, taskName, details.entry);
       }
       addLog(instanceId, {
         type: 'info',
@@ -658,18 +649,19 @@ export function useMaaAgentLogger() {
   };
 
   const emitAgentLog = (instanceId: string, mergedLine: string) => {
-    resolveFocusContent(mergedLine, {} as MaaCallbackDetails & Record<string, unknown>)
+    const source = getRunLogContext(instanceId);
+    const pending = resolveFocusContent(
+      mergedLine,
+      {} as MaaCallbackDetails & Record<string, unknown>,
+    )
       .then((resolved) => {
-        addLog(instanceId, {
-          type: 'agent',
-          message: resolved.message,
-          html: resolved.html,
-        });
+        addLog(instanceId, { ...source, type: 'agent', ...resolved });
       })
       .catch((err) => {
         log.warn('Failed to resolve agent content:', err);
-        addLog(instanceId, { type: 'agent', message: mergedLine });
+        addLog(instanceId, { ...source, type: 'agent', message: mergedLine });
       });
+    trackRunLog(instanceId, pending);
   };
 
   useEffect(() => {

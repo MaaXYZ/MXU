@@ -3,6 +3,7 @@
 import type { ActionConfig, OptionValue, SavedDeviceInfo } from './interface';
 import type { AccentColor, CustomAccent } from '@/themes/types';
 import type { BuiltinSkinId } from '@/skins/types';
+import type { SavedNotificationSettings } from './notification';
 
 export const DEFAULT_MAX_LOGS_PER_INSTANCE = 500;
 
@@ -140,6 +141,7 @@ export interface AppSettings {
   windowSize?: WindowSize;
   windowPosition?: WindowPosition; // 窗口位置
   mirrorChyan?: MirrorChyanSettings;
+  notifications?: SavedNotificationSettings;
   proxy?: ProxySettings; // 代理设置
   showOptionPreview?: boolean; // 是否在任务列表显示选项预览
   sidePanelExpanded?: boolean; // 右侧面板是否展开（连接+截图）

@@ -1,14 +1,6 @@
 import clsx from 'clsx';
 import type { LogType } from '@/stores/types';
-
-export function formatLogTime(date: Date, locale?: string) {
-  return date.toLocaleTimeString(locale || undefined, {
-    hour12: false,
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  });
-}
+import { formatLogTime } from '@/utils/runHistory';
 
 function getLogColor(type: LogType) {
   switch (type) {

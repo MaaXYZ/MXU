@@ -40,6 +40,7 @@ import {
   resolveI18nText,
   checkAndPrepareDownload,
   maaService,
+  exitAfterTaskRun,
   stopInstanceTasksAndExitApp,
 } from '@/services';
 import type { ConfigRecoveryNotice } from '@/services';
@@ -59,6 +60,7 @@ import { initTelemetry, isTelemetryBlockedByBuild } from '@/services/telemetrySe
 import { scheduleService } from '@/services/scheduleService';
 import { runAutoUpdateCheck } from '@/services/autoUpdateCheck';
 import type { ProjectInterface } from '@/types/interface';
+import type { CompletedTaskRun } from '@/stores/types';
 import { useTranslation } from 'react-i18next';
 import { invoke } from '@tauri-apps/api/core';
 import { useShallow } from 'zustand/react/shallow';
@@ -80,6 +82,7 @@ import { applyTheme, resolveThemeMode, registerCustomAccent, clearCustomAccents 
 import { Toaster, toast } from 'sonner';
 import { loadWebUIAppearance, loadWebUILayout } from '@/services/appearanceStorage';
 import { mergeRuntimeLogs, removeLegacyPersistedRuntimeLogs } from '@/utils/runtimeLogMerge';
+import { listenForPushTasks } from '@/services/notificationService';
 import { initRunHistoryRecorder, markRunStopRequested } from '@/services/runHistoryService';
 import { getCurrentLogFileName } from '@/utils/logger';
 import {
@@ -144,10 +147,10 @@ function dispatchAutoStartTasks(onSettled?: (started: boolean) => void, quitAfte
     ? useAppStore.subscribe(
         (state) => state.instances.find((i) => i.id === id)?.isRunning,
         (running, previous) => {
-          if (previous && !running) {
+          if (id && previous && !running) {
             unsubscribe?.();
             log.info('自动执行任务完成，关闭自身');
-            void import('@tauri-apps/plugin-process').then(({ exit }) => exit(0));
+            void exitAfterTaskRun(id);
           }
         },
       )
@@ -242,6 +245,7 @@ function AppContent() {
   useEffect(() => {
     initRunHistoryRecorder(useAppStore);
     removeLegacyPersistedRuntimeLogs();
+    return listenForPushTasks(useAppStore.getState);
   }, []);
 
   const {
@@ -1420,13 +1424,10 @@ function AppContent() {
       kind === 'task-progress' ||
       kind === 'tasks-completed';
 
-    const handleStateChanged = (instanceId: string, kind: string) => {
+    const handleStateChanged = (instanceId: string, kind: string, completed?: CompletedTaskRun) => {
       if (isTaskKind(kind)) pendingTaskKind = true;
       if (kind === 'task-stopped') markRunStopRequested(instanceId);
-      if (kind === 'tasks-completed') {
-        useAppStore.getState().clearAllTaskRunOnce(instanceId);
-        useAppStore.getState().clearScheduleExecution(instanceId);
-      }
+      if (kind === 'tasks-completed') useAppStore.getState().completeTaskRun(instanceId, completed);
       if (debounceTimer) clearTimeout(debounceTimer);
       const shouldSyncRunning = pendingTaskKind;
       debounceTimer = setTimeout(async () => {
@@ -1454,9 +1455,12 @@ function AppContent() {
       void (async () => {
         try {
           const { listen } = await import('@tauri-apps/api/event');
-          const dispose = await listen<{ instance_id: string; kind: string }>(
-            'state-changed',
-            (event) => handleStateChanged(event.payload.instance_id, event.payload.kind),
+          const dispose = await listen<{
+            instance_id: string;
+            kind: string;
+            task_run_state?: CompletedTaskRun;
+          }>('state-changed', ({ payload }) =>
+            handleStateChanged(payload.instance_id, payload.kind, payload.task_run_state),
           );
           if (cancelled) {
             dispose();

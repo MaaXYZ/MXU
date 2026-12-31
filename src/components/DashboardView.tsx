@@ -229,6 +229,7 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
       e.stopPropagation();
 
       if (!instance || (!canRun && !isRunning)) return;
+      if (useAppStore.getState().closingTabIds.includes(instanceId)) return;
 
       if (isRunning) {
         // 停止任务

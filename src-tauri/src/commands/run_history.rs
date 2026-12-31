@@ -57,10 +57,15 @@ pub fn load(instance_id: &str) -> Result<Vec<Value>, String> {
 
 /// 写入一条运行记录；已有相同 `id` 的记录会被替换
 pub fn save(instance_id: &str, record: Value) -> Result<(), String> {
-    let path = history_file(instance_id)?;
+    save_record(history_file(instance_id)?, record, false)
+}
+
+// 补齐异步日志时只更新仍然存在的记录，检查和写入共用清空历史的锁。
+fn save_record(path: PathBuf, record: Value, update_only: bool) -> Result<(), String> {
     let _guard = HISTORY_LOCK.lock().map_err(|e| e.to_string())?;
     let mut records = match read_records(&path) {
         Ok(records) => records,
+        Err(e) if update_only => return Err(e),
         Err(e) => {
             // 已有文件无法读取时先备份，避免新记录直接覆盖掉旧内容
             let backup_path = path.with_extension("json.bak");
@@ -76,6 +81,7 @@ pub fn save(instance_id: &str, record: Value) -> Result<(), String> {
         .position(|r| record_id.is_some() && r.get("id") == record_id.as_ref())
     {
         Some(index) => records[index] = record,
+        None if update_only => return Ok(()),
         None => records.push(record),
     }
 
@@ -104,11 +110,44 @@ pub fn get_run_history(instance_id: String) -> Result<Vec<Value>, String> {
 }
 
 #[tauri::command]
-pub fn save_run_history(instance_id: String, record: Value) -> Result<(), String> {
+pub fn save_run_history(
+    instance_id: String,
+    record: Value,
+    update_only: Option<bool>,
+) -> Result<(), String> {
+    if update_only == Some(true) {
+        return save_record(history_file(&instance_id)?, record, true);
+    }
     save(&instance_id, record)
 }
 
 #[tauri::command]
 pub fn clear_run_history(instance_id: String) -> Result<(), String> {
     clear(&instance_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn late_logs_only_update_existing_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.json");
+        let first = json!({"id": "first", "logs": []});
+        let updated = json!({"id": "first", "logs": ["focus"]});
+        let next = json!({"id": "next"});
+        let save = |record, update_only| save_record(path.clone(), record, update_only).unwrap();
+
+        save(first, false);
+        save(updated.clone(), true);
+        assert_eq!(read_records(&path).unwrap(), [updated.clone()]);
+        std::fs::remove_file(&path).unwrap();
+        save(updated.clone(), true);
+        assert!(!path.exists());
+        save(next.clone(), false);
+        save(updated, true);
+        assert_eq!(read_records(&path).unwrap(), [next]);
+    }
 }

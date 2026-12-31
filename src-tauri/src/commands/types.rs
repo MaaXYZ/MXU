@@ -1061,6 +1061,9 @@ pub struct MaaCallbackEvent {
 pub struct StateChangedEvent {
     pub instance_id: String,
     pub kind: String,
+    /// 仅 tasks-completed 携带，供桌面端在下一轮开始前归档本轮任务。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task_run_state: Option<TaskRunState>,
 }
 
 /// Agent 配置
