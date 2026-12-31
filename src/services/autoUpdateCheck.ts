@@ -15,12 +15,15 @@ type AutoUpdateCheckState = Pick<
   | 'proxySettings'
 >;
 
-interface AutoUpdateCheckDependencies {
+interface UpdateCheckDependencies {
   getState: () => AutoUpdateCheckState;
   checkAndPrepareDownload: (options: CheckAndDownloadOptions) => Promise<UpdateInfo | null>;
+  isCancelled?: () => boolean;
+}
+
+interface AutoUpdateCheckDependencies extends UpdateCheckDependencies {
   onResult: (result: UpdateInfo) => void;
   onRetainedPackageCdkError: (code: 7001 | 7003) => void;
-  isCancelled?: () => boolean;
 }
 
 function isUpdateBusy(state: AutoUpdateCheckState): boolean {
@@ -39,17 +42,11 @@ function isUpdateBusy(state: AutoUpdateCheckState): boolean {
   );
 }
 
-// 启动检查和定时检查共用互斥状态，响应返回后再次确认检查参数仍然有效。
-export async function runAutoUpdateCheck(
+// 手动、启动和定时检查共用同一把锁和过期响应校验。
+export async function checkProjectUpdate(
   project: ProjectInterface,
-  {
-    getState,
-    checkAndPrepareDownload,
-    onResult,
-    onRetainedPackageCdkError,
-    isCancelled,
-  }: AutoUpdateCheckDependencies,
-): Promise<void> {
+  { getState, checkAndPrepareDownload, isCancelled }: UpdateCheckDependencies,
+) {
   const { mirrorchyan_rid: resourceId, version: currentVersion, github, name } = project;
   if (!resourceId || !currentVersion || isCancelled?.()) return;
 
@@ -88,22 +85,32 @@ export async function runAutoUpdateCheck(
       return;
     }
 
-    if (!result) return;
-    // 保留旧 DMG 的手动重试入口。切换频道后，只跳过失败的那个版本。
-    if (
-      current.failedInstall?.dmg &&
-      (!result.hasUpdate ||
-        !result.downloadUrl ||
-        result.versionName.replace(/^v/i, '') === current.failedInstall.version.replace(/^v/i, ''))
-    ) {
-      // CDK 过期或下载额度耗尽时单独提示，不用新的检查结果覆盖旧包的重试状态。
-      if (result.errorCode === 7001 || result.errorCode === 7003) {
-        onRetainedPackageCdkError(result.errorCode);
-      }
-      return;
-    }
-    onResult(result);
+    return result;
   } finally {
     state.setUpdateCheckLoading(false);
   }
+}
+
+export async function runAutoUpdateCheck(
+  project: ProjectInterface,
+  deps: AutoUpdateCheckDependencies,
+) {
+  const result = await checkProjectUpdate(project, deps);
+  if (!result) return;
+  const { onResult, onRetainedPackageCdkError } = deps;
+  const current = deps.getState();
+  // 保留旧 DMG 的手动重试入口。切换频道后，只跳过失败的那个版本。
+  if (
+    current.failedInstall?.dmg &&
+    (!result.hasUpdate ||
+      !result.downloadUrl ||
+      result.versionName.replace(/^v/i, '') === current.failedInstall.version.replace(/^v/i, ''))
+  ) {
+    // CDK 过期或下载额度耗尽时单独提示，不用新的检查结果覆盖旧包的重试状态。
+    if (result.errorCode === 7001 || result.errorCode === 7003) {
+      onRetainedPackageCdkError(result.errorCode);
+    }
+    return;
+  }
+  onResult(result);
 }
