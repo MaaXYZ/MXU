@@ -25,7 +25,7 @@ import {
 import clsx from 'clsx';
 import { useAppStore } from '@/stores/appStore';
 import { maaService } from '@/services/maaService';
-import { preservesTaskRun } from '@/utils/taskErrors';
+import { isAdminRestartError, preservesTaskRun } from '@/utils/taskErrors';
 import { buildTaskOptionSummary } from '@/services/telemetryService';
 import { collectPasswordPlaintextsFromRunnableTasks } from '@/utils/passwordOptionValues';
 import { ContextMenu, useContextMenu, type MenuItem } from './ContextMenu';
@@ -302,6 +302,7 @@ function InstanceCard({ instanceId, instanceName, isActive, onSelect }: Instance
                 log.warn(`[${instanceName}] 预任务退出码非零: ${exitCode}`);
               }
             } catch (err) {
+              if (isAdminRestartError(err)) throw err;
               log.error(`[${instanceName}] 预任务执行失败:`, err);
             }
           }

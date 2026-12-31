@@ -18,6 +18,7 @@ import { PermissionModal } from '@/components/toolbar/PermissionModal';
 import { useAppStore } from '@/stores/appStore';
 import { maaService } from '@/services/maaService';
 import { taskStartService } from '@/services/taskStartService';
+import { TaskLifecycleError } from '@/utils/taskErrors';
 import {
   MXU_LAUNCH_TASK_NAME,
   MXU_SLEEP_TASK_NAME,
@@ -932,7 +933,7 @@ async function probeDashboardQueue() {
   await settle();
   check(
     'scheduled permission requests preserve the first prompt',
-    !permitted && !submitted && checks === 4 && prompt()?.includes('Mixed queue'),
+    !permitted && !submitted && checks === 3 && prompt()?.includes('Mixed queue'),
   );
   flushSync(() => useAppStore.getState().beginInstanceStarting(other.id));
   check('another starting instance prevents restart', restart()?.disabled);
@@ -1025,14 +1026,19 @@ async function probeDashboardQueue() {
   );
 
   await taskStartService.start(target, { startupRun: true });
-  await scheduled(target);
-  await scheduled(other);
   await waitFor(() => nativePrompts.length === 4);
+  const startupReply = reply;
+  const beforeRetry = checks;
+  await scheduled(target);
+  check('a pending start reuses the existing permission check', checks === beforeRetry);
+  await scheduled(other);
+  await settle();
+  check('a scheduled retry keeps the open native prompt', nativePrompts.length === 4);
   check(
     'a pending auto-run can retry after an update',
     !useAppStore.getState().autoTasksRanInSession,
   );
-  reply.resolve(false);
+  startupReply.resolve(false);
   await waitFor(() => nativePrompts.length === 5);
   check(
     'cancelled auto-run is consumed before the next instance can restart',
@@ -1051,6 +1057,19 @@ async function probeDashboardQueue() {
   escape();
   const protectedChecks = checks;
   flushSync(() => useAppStore.setState({ instances: [target], projectInterface: project }));
+  const submit = maaService.startTasks;
+  const blocked = new TaskLifecycleError('ADMIN_RESTARTING', i18n.t('permission.restarting'));
+  maaService.startTasks = async () => {
+    throw blocked;
+  };
+  const result = await scheduled(target).catch((error) => error);
+  check(
+    'host elevation reaches the scheduler without leaving the queue running',
+    result === blocked &&
+      !useAppStore.getState().getActiveInstance().isRunning &&
+      !useAppStore.getState().scheduleExecutions[target.id],
+  );
+  maaService.startTasks = submit;
   start?.click();
   await waitFor(() => submitted);
   check('ordinary controllers run without a permission query', checks === protectedChecks);

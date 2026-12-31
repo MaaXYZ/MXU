@@ -17,10 +17,13 @@ export async function checkTaskPermission(
   controller?: ControllerItem,
   startupRun = false,
 ) {
-  if (controller?.permission_required !== true || (await maaService.isElevated())) return true;
-
+  if (controller?.permission_required !== true) return true;
   const state = useAppStore.getState();
-  state.addLog(instanceId, { type: 'warning', message: i18n.t('permission.message') });
+  // 已在等待答复时只合并请求来源，避免异步查询在用户取消后重新排队。
+  if (!state.permissionRequests.some(({ id }) => id === instanceId)) {
+    if (await maaService.isElevated()) return true;
+    state.addLog(instanceId, { type: 'warning', message: i18n.t('permission.message') });
+  }
   state.requestPermission(instanceId, startupRun);
   return false;
 }

@@ -50,10 +50,10 @@ async function restartForPermission(id: string) {
 
 export function PermissionModal() {
   const { t } = useTranslation();
+  // 同一实例再次启动时也保留当前提示，忙闲状态只决定何时允许重启。
   const instance = useAppStore((state) => {
     const id = state.permissionRequests[0]?.id;
-    // 等发起请求的启动流程退出 finally，再显示可操作的提示。
-    if (!id || state.instanceStarting[id]) return;
+    if (!id) return;
     return state.instances.find((item) => item.id === id);
   });
   const busy = useAppStore(isAnyInstanceBusy);
@@ -86,7 +86,7 @@ export function PermissionModal() {
       if (!restart) return cancelPermission(id);
       if (!isAnyInstanceBusy(useAppStore.getState())) return restartForPermission(id);
 
-      // 系统确认框打开后，其他实例的忙闲变化不能取消答复或再次弹窗。
+      // 系统确认框打开后，任一实例的忙闲变化都不能取消答复或再次弹窗。
       stopWaiting = useAppStore.subscribe(isAnyInstanceBusy, (busy) => {
         if (busy) return;
         stopWaiting?.();

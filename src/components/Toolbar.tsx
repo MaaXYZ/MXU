@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '@/stores/appStore';
 import { maaService, controllerErrorMessage } from '@/services/maaService';
-import { preservesTaskRun } from '@/utils/taskErrors';
+import { isAdminRestartError, preservesTaskRun } from '@/utils/taskErrors';
 import { ControllerConnectionSupersededError } from '@/utils/controllerErrors';
 
 import { buildTaskOptionSummary } from '@/services/telemetryService';
@@ -91,6 +91,10 @@ import {
 
 const log = loggers.task;
 const PRE_ACTION_CANCELLED_ERROR = 'MXU_PRE_ACTION_CANCELLED';
+
+function shouldAbortPreAction(error: unknown) {
+  return isAdminRestartError(error) || controllerErrorMessage(error) === PRE_ACTION_CANCELLED_ERROR;
+}
 
 /**
  * 发现 Linux 控制器所需的全部设备并构建运行时配置。
@@ -503,6 +507,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
         return failStart(t('taskList.autoConnect.needConfig'));
       }
 
+      let ranStartupProgram = false;
       try {
         let needsReconnect = false;
         let shouldDelayAfterAdbConnected = false;
@@ -542,6 +547,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
 
               throwIfPreActionStopped(targetId);
               const exitCode = await maaService.runPretask(targetId, item.exec, args, basePath);
+              ranStartupProgram = true;
               throwIfPreActionStopped(targetId);
 
               if (exitCode !== 0) {
@@ -554,10 +560,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
               }
             }
           } catch (err) {
-            if (controllerErrorMessage(err) === PRE_ACTION_CANCELLED_ERROR) {
-              // 取消由外层统一处理，finally 会清理前置控制状态
-              throw err;
-            }
+            if (shouldAbortPreAction(err)) throw err;
             log.error(`实例 ${targetInstance.name}: 预任务执行失败:`, err);
             addLog(targetId, {
               type: 'error',
@@ -611,6 +614,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
                 preAction.waitForExit ?? true,
                 preAction.useCmd ?? false,
               );
+              ranStartupProgram = true;
               throwIfPreActionStopped(targetId);
               needsReconnect = true;
 
@@ -762,9 +766,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
               }
             }
           } catch (err) {
-            if (controllerErrorMessage(err) === PRE_ACTION_CANCELLED_ERROR) {
-              throw err;
-            }
+            if (shouldAbortPreAction(err)) throw err;
             log.error(`实例 ${targetInstance.name}: 前置动作执行失败:`, err);
             addLog(targetId, {
               type: 'error',
@@ -1143,7 +1145,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
         setShowAddTaskPanel(false);
 
         // 如果是定时执行，记录状态
-        if (schedulePolicyName) {
+        if (schedulePolicyName !== undefined) {
           setScheduleExecution(targetId, {
             policyName: schedulePolicyName,
             startTime: Date.now(),
@@ -1194,6 +1196,16 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
 
         return true;
       } catch (err) {
+        if (schedulePolicyName !== undefined && isAdminRestartError(err)) {
+          // 宿主未提交队列，撤回提交前的运行标记。
+          if (useAppStore.getState().scheduleExecutions[targetId]) {
+            updateInstance(targetId, { isRunning: false });
+            setInstanceTaskStatus(targetId, null);
+            clearScheduleExecution(targetId);
+          }
+          // 已执行的预任务或前置程序可能有副作用，不能让调度器重新执行。
+          if (!ranStartupProgram) throw err;
+        }
         log.error(`实例 ${targetInstance.name}: 任务启动异常:`, err);
 
         if (err instanceof ControllerConnectionSupersededError) {

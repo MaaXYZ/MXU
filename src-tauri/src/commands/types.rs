@@ -382,13 +382,19 @@ mod tests {
         drop(permit);
         {
             let _uac = state.begin_admin_restart().unwrap();
-            assert!(state.prevent_admin_restart().is_err());
+            assert_eq!(
+                state.prevent_admin_restart().unwrap_err(),
+                "ADMIN_RESTARTING"
+            );
             assert!(state.begin_admin_restart().is_err());
         }
         // 取消 UAC 后可再次启动，确认后直到进程退出都拒绝新任务。
         assert!(state.prevent_admin_restart().is_ok());
         *state.begin_admin_restart().unwrap() = true;
-        assert!(state.prevent_admin_restart().is_err());
+        assert_eq!(
+            state.prevent_admin_restart().unwrap_err(),
+            "ADMIN_RESTARTING"
+        );
         assert!(state.begin_admin_restart().is_err());
     }
 
@@ -1049,12 +1055,13 @@ impl MaaState {
     pub(super) fn prevent_admin_restart(
         &self,
     ) -> Result<tokio::sync::RwLockReadGuard<'_, bool>, String> {
+        // 调度器需要区分提权期间暂缓提交与任务本身正在停止。
         let guard = self
             .restarting_as_admin
             .try_read()
-            .map_err(|_| "TASKER_STOPPING")?;
+            .map_err(|_| "ADMIN_RESTARTING")?;
         if *guard {
-            return Err("TASKER_STOPPING".into());
+            return Err("ADMIN_RESTARTING".into());
         }
         Ok(guard)
     }

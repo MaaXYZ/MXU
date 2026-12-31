@@ -1,5 +1,6 @@
 import { useAppStore } from '@/stores/appStore';
 import { loggers } from '@/utils';
+import { isAdminRestartError } from '@/utils/taskErrors';
 import type { Instance } from '@/types/interface';
 
 const log = loggers.task;
@@ -318,6 +319,8 @@ class ScheduleService {
               break;
             }
           } catch (err) {
+            // WebUI 发起的提权不会设置桌面端标记。让本分钟的下次检查重新判断。
+            if (isAdminRestartError(err)) break;
             log.error(`[调度器] 触发失败:`, err);
           }
 
