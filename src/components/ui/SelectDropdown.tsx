@@ -33,9 +33,9 @@ interface SelectDropdownProps<T extends string> {
   searchable?: boolean;
 }
 
-function OptionLabel({ option }: { option: SelectOption<string> }) {
+function OptionLabel({ option, wrap }: { option: SelectOption<string>; wrap?: boolean }) {
   const label = (
-    <span className="truncate" lang={option.lang}>
+    <span className={wrap ? '[overflow-wrap:anywhere]' : 'truncate'} lang={option.lang}>
       {option.label}
     </span>
   );
@@ -173,6 +173,7 @@ export function SelectDropdown<T extends string>({
           size === 'default' && 'px-3 py-2.5 gap-2',
           size === 'sm' && 'px-3 py-1.5 gap-2',
           size === 'compact' && 'px-2 py-1 gap-1',
+          open && 'ring-2 ring-accent/50',
           isDisabled ? 'cursor-not-allowed opacity-60' : 'hover:bg-bg-hover',
         )}
       >
@@ -216,7 +217,7 @@ export function SelectDropdown<T extends string>({
               id={listboxId}
               role="listbox"
               aria-labelledby={triggerId}
-              className="overflow-y-auto min-h-0"
+              className="overflow-y-auto overscroll-contain min-h-0"
               onMouseDown={(event) => event.preventDefault()}
             >
               {filtered.length === 0 && (
@@ -245,7 +246,7 @@ export function SelectDropdown<T extends string>({
                   )}
                 >
                   <Check className={clsx('w-4 h-4 shrink-0', option !== selected && 'invisible')} />
-                  <OptionLabel option={option} />
+                  <OptionLabel option={option} wrap />
                 </div>
               ))}
             </div>

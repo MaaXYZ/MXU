@@ -24,6 +24,7 @@ import { AddTaskPanel } from '@/components/AddTaskPanel';
 import { DashboardView } from '@/components/DashboardView';
 import { TabBar } from '@/components/TabBar';
 import { CustomAccentModal } from '@/components/settings/CustomAccentModal';
+import { AppearanceSection } from '@/components/settings/AppearanceSection';
 import { ExportLogsModal } from '@/components/settings/ExportLogsModal';
 import { SelectDropdown } from '@/components/ui/SelectDropdown';
 import { ConnectionPanel } from '@/components/ConnectionPanel';
@@ -58,6 +59,15 @@ async function waitFor(predicate) {
 const button = (key) =>
   [...document.querySelectorAll('button')].find((el) => el.title === i18n.t(key));
 const click = (el) => flushSync(() => el.click());
+const setInputValue = (field, value) => {
+  // Use the native setter so React sees an actual input change.
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, value);
+  flushSync(() => field.dispatchEvent(new Event('input', { bubbles: true })));
+};
+const press = (key) =>
+  flushSync(() =>
+    document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })),
+  );
 const escape = () =>
   flushSync(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })));
 const openContextMenu = (el) =>
@@ -493,17 +503,19 @@ async function probeProjectConnections() {
       connections[0].mouse_method === 1024 &&
       connections[0].keyboard_method === 4,
   );
-  const deviceButton = () =>
-    document
-      .querySelector('[data-inspector-field="refresh"]')
-      ?.previousElementSibling?.querySelector('button');
+  const deviceButton = () => document.querySelector('[data-inspector-field="device"]');
+  const expandConnection = () =>
+    document.querySelector('[aria-controls="connection-content"][aria-expanded="false"]')?.click();
+  expandConnection();
+  await settle();
   deviceButton()?.click();
   await settle();
-  const items = document.querySelectorAll('#connection-content .mxu-overlay-surface button');
+  const menuFor = (trigger) => document.getElementById(trigger.getAttribute('aria-controls'));
+  const items = menuFor(deviceButton())?.querySelectorAll('button');
   check(
     'Win32 offers only the matching window and no transport selector',
     !document.querySelector('#connection-content select') &&
-      items.length === 1 &&
+      items?.length === 1 &&
       items[0].textContent.includes('Endfield'),
   );
   useAppStore.setState({ activeInstanceId: phone.name });
@@ -673,6 +685,65 @@ async function probeProjectConnections() {
     return current;
   };
   const connect = maaService.connectController;
+  const initialProject = useAppStore.getState().projectInterface;
+  const previousConnections = connections.length;
+  await mount({ name: 'missing-adb', type: 'Adb' }, { adbDeviceName: 'Old device' });
+  const autoMenu = menuFor(deviceButton());
+  check(
+    'a missing saved device opens a positioned list on the first scan without a trigger click',
+    autoMenu?.textContent.includes('Emulator') &&
+      autoMenu.parentElement === document.body &&
+      (autoMenu.style.top || autoMenu.style.bottom) &&
+      connections.length === previousConnections,
+  );
+  press('ArrowDown');
+  check('arrow keys reach the available device', autoMenu?.contains(document.activeElement));
+  press('Escape');
+  check(
+    'Escape returns to the device field without connecting',
+    deviceButton().ariaExpanded === 'false' &&
+      document.activeElement === deviceButton() &&
+      useAppStore.getState().instanceConnectionStatus['missing-adb'] === 'Disconnected',
+  );
+  useAppStore.setState({
+    projectInterface: {
+      ...useAppStore.getState().projectInterface,
+      resource: [{ name: 'Base' }, { name: 'Other', controller: ['desktop'] }, { name: 'Extra' }],
+    },
+  });
+  await settle();
+  const resource = document.querySelector('[data-inspector-field="resource"]');
+  resource.focus();
+  press('ArrowDown');
+  const resources = menuFor(resource);
+  check(
+    'resource picker opens on the current selection and shows incompatible resources as disabled',
+    resources?.contains(document.activeElement) &&
+      document.activeElement.textContent.includes('Base') &&
+      resources.querySelector('button:disabled')?.textContent.includes('Other'),
+  );
+  press('ArrowDown');
+  check(
+    'keyboard skips incompatible resources',
+    document.activeElement.textContent.includes('Extra') &&
+      resources?.contains(document.activeElement),
+  );
+  press('Escape');
+  check(
+    'Escape dismisses the resource picker without switching',
+    resource.ariaExpanded === 'false' &&
+      document.activeElement === resource &&
+      useAppStore.getState().selectedResource['missing-adb'] === 'Base',
+  );
+  click(resource);
+  const reopened = menuFor(resource);
+  click(document.querySelector('[aria-controls="connection-content"]'));
+  check(
+    'collapsing the connection panel also removes its portal',
+    reopened && !reopened.isConnected && !menuFor(resource),
+  );
+  render(null);
+  useAppStore.setState({ projectInterface: initialProject });
   const first = await mount({ name: 'first-hdc', type: 'HarmonyOS' });
   const count = connections.length;
   maaService.connectController = async (...args) => {
@@ -705,6 +776,8 @@ async function probeProjectConnections() {
   ];
   await mount(browser, { browser: { target_id: page.target_id } });
   await waitFor(() => useAppStore.getState().instanceConnectionStatus.tabs === 'Connected');
+  expandConnection();
+  await settle();
   deviceButton()?.click();
   await settle();
   let attempted;
@@ -714,7 +787,7 @@ async function probeProjectConnections() {
     attempted = config.target_id;
     throw new Error('BROWSER_PAGE_NOT_FOUND');
   };
-  [...document.querySelectorAll('#connection-content .mxu-overlay-surface button')]
+  [...(menuFor(deviceButton())?.querySelectorAll('button') ?? [])]
     .find((el) => el.textContent.includes('Other'))
     ?.click();
   await settle();
@@ -1190,6 +1263,12 @@ async function probeClipboardTaskImport() {
     'an open task context menu closes when its source instance starts',
     menuOpenedBeforeRun && !document.querySelector('[role="menu"]'),
   );
+  render(<TaskItem instanceId={instanceId} task={{ ...makeTask('Normal'), enabled: false }} />);
+  const checkbox = document.querySelector('[data-skin-slot="task-item"] [role="checkbox"]');
+  check(
+    'the compact task keeps its named, disabled checkbox while other tasks run',
+    checkbox?.disabled && checkbox.ariaChecked === 'false' && checkbox.ariaLabel === 'Normal',
+  );
   render(null);
 }
 
@@ -1288,10 +1367,6 @@ async function probeSelectDropdown() {
       </div>,
     );
   const list = () => document.querySelector('[role="listbox"]');
-  const press = (key) =>
-    flushSync(() =>
-      document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })),
-    );
 
   show();
   const trigger = document.getElementById('fixture-select');
@@ -1332,12 +1407,7 @@ async function probeSelectDropdown() {
   const input = document.querySelector('input');
   check('searchable dropdown focuses the search input', input && document.activeElement === input);
   if (!input) return;
-  const search = (query) => {
-    // Use the native setter so React sees an actual input change.
-    const field = document.querySelector('input');
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, query);
-    flushSync(() => field.dispatchEvent(new Event('input', { bubbles: true })));
-  };
+  const search = (query) => setInputValue(document.querySelector('input'), query);
   search('TWO');
   show({ searchable: true, options: options.map((option) => ({ ...option })) });
   check(
@@ -2083,6 +2153,40 @@ function probeSettingsModals() {
     'accent modal escapes the page and focuses the name',
     dialog()?.querySelector('input') === document.activeElement,
   );
+  const picker = button('settings.accentMainColor');
+  picker.focus();
+  click(picker);
+  const palette = document.getElementById(picker.getAttribute('aria-controls'));
+  const channels = palette?.querySelectorAll('input[type="number"]');
+  check(
+    'the color picker stays inside the focus trap and exposes three labelled channels',
+    palette &&
+      dialog().contains(palette) &&
+      channels.length === 3 &&
+      [...channels].every((field) => field.labels.length === 1),
+  );
+  const red = channels[0];
+  red.focus();
+  const initial = red.value;
+  setInputValue(red, '');
+  flushSync(() => red.blur());
+  check('an empty channel restores its last committed value on blur', red.value === initial);
+  red.focus();
+  escape();
+  check(
+    'Escape closes only the picker and restores its trigger',
+    !palette.isConnected && document.activeElement === picker && closed === 0,
+  );
+  const name = dialog().querySelector('input');
+  setInputValue(name, '');
+  click(menuAction('common.save'));
+  check(
+    'an empty accent name keeps the editor open and links the error to the field',
+    closed === 0 &&
+      name.getAttribute('aria-invalid') === 'true' &&
+      document.getElementById(name.getAttribute('aria-describedby'))?.textContent ===
+        i18n.t('settings.customAccentNameRequired'),
+  );
   escape();
   check('Escape closes the accent modal', closed === 1);
   render(<ExportLogsModal show status="exporting" onClose={onClose} />);
@@ -2096,6 +2200,49 @@ function probeSettingsModals() {
   check('Escape closes the completed export', closed === 2);
 }
 
+function probeAppearance() {
+  render(null);
+  useAppStore.setState({ backgroundImage: 'fixture.png', accentColor: 'pearl', skinId: 'default' });
+  useAppStore.getState().addCustomAccent({
+    id: 'test',
+    name: 'custom-test',
+    label: { 'en-US': 'Snow' },
+    colors: { default: '#ffffff', hover: '#eeeeee', light: '#ffffff', lightDark: '#222222' },
+  });
+  let edited;
+  render(
+    <AppearanceSection
+      onOpenEditAccentModal={(accent) => {
+        edited = accent.id;
+      }}
+    />,
+  );
+  const edit = button('settings.editCustomAccent');
+  edit.focus();
+  press('Enter');
+  click(edit);
+  check(
+    'keyboard editing a custom accent leaves the selected preset unchanged',
+    edited === 'test' && useAppStore.getState().accentColor === 'pearl',
+  );
+  const swatch = document.querySelector('button[title="Snow"]');
+  click(swatch);
+  check(
+    'the selected custom accent is marked independently of its color',
+    swatch.ariaPressed === 'true' &&
+      swatch.querySelector('svg') &&
+      useAppStore.getState().accentColor === 'custom-test',
+  );
+  const slider = document.querySelector('input[type="range"]');
+  setInputValue(slider, '64');
+  check(
+    'the background slider has a label and reports the applied percentage',
+    slider.labels.length === 1 &&
+      slider.ariaValueText === '64%' &&
+      useAppStore.getState().backgroundOpacity === 64,
+  );
+}
+
 probe()
   .then(probeProjectConnections)
   .then(probeDashboardQueue)
@@ -2104,6 +2251,7 @@ probe()
   .then(probeSettingsModals)
   .then(probeClipboardTaskImport)
   .then(probePushTasks)
+  .then(probeAppearance)
   .catch((error) => results.push({ name: String(error.stack || error), passed: false }))
   .finally(() => {
     root.unmount();

@@ -69,6 +69,7 @@ import { findSwitchCase } from '@/utils/optionHelpers';
 import { create } from 'zustand';
 import { generateTaskPipelineOverride } from '@/utils/pipelineOverride';
 import { subscribeWithSelector } from 'zustand/middleware';
+import { shallow } from 'zustand/shallow';
 
 import { clearLogsOnBackend, logToStdout, pushLogToBackend } from '@/utils/logStdout';
 import {
@@ -2949,6 +2950,8 @@ useAppStore.subscribe(
       skinId: state.skinId,
       skinReducedMotion: state.skinReducedMotion,
       language: state.language,
+      backgroundImage: state.backgroundImage,
+      backgroundOpacity: state.backgroundOpacity,
       customAccents: state.customAccents,
       windowSize: state.windowSize,
       windowPosition: state.windowPosition,
@@ -2990,7 +2993,7 @@ useAppStore.subscribe(
   () => {
     debouncedSaveConfig();
   },
-  { equalityFn: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
+  { equalityFn: (a, b) => shallow(a, b) || JSON.stringify(a) === JSON.stringify(b) },
 );
 
 /**
