@@ -57,6 +57,7 @@ import {
 } from '@/services/updateService';
 import { initTelemetry, isTelemetryBlockedByBuild } from '@/services/telemetryService';
 import { scheduleService } from '@/services/scheduleService';
+import { checkForUpdatesManually } from '@/services/manualUpdateCheck';
 import { runAutoUpdateCheck } from '@/services/autoUpdateCheck';
 import type { ProjectInterface } from '@/types/interface';
 import { useTranslation } from 'react-i18next';
@@ -104,6 +105,45 @@ import { ListChecks, Monitor, ScrollText } from 'lucide-react';
 import { defaultConfig, defaultWindowSize, isValidMxuConfig } from '@/types/config';
 
 const log = loggers.app;
+
+// 只创建一次菜单，语言和检查状态变化时原地更新菜单项。
+let macMenu: ReturnType<typeof createMacMenu> | undefined;
+async function createMacMenu() {
+  const { Menu, MenuItem, Submenu } = await import('@tauri-apps/api/menu');
+  const { getCurrentWindow } = await import('@tauri-apps/api/window');
+  const menu = await Menu.default();
+  const [app] = await menu.items();
+  if (!(app instanceof Submenu)) throw new Error('Missing macOS application menu');
+
+  const restore = () =>
+    getCurrentWindow()
+      .show()
+      .catch((err) => log.warn('显示窗口失败', err))
+      .then(focusWindow);
+  const check = await MenuItem.new({
+    text: i18n.t('mirrorChyan.checkUpdate') + '…',
+    enabled: false,
+    action: async () => {
+      await restore();
+      const result = await checkForUpdatesManually();
+      if (result === null) toast.error(i18n.t('mirrorChyan.checkFailed'));
+      else if (result && !result.hasUpdate && !result.errorCode) {
+        toast.success(i18n.t('mirrorChyan.upToDate', { version: result.versionName }));
+      }
+    },
+  });
+  const settings = await MenuItem.new({
+    text: i18n.t('titleBar.settings') + '…',
+    accelerator: 'Cmd+,',
+    action: async () => {
+      await restore();
+      useAppStore.getState().setCurrentPage('settings');
+    },
+  });
+  await app.insert([check, { item: 'Separator' }, settings], 1);
+  await menu.setAsAppMenu();
+  return [check, settings] as const;
+}
 
 // 登录恢复和 LaunchAgent 可能先后启动同一个 macOS 应用。两条路径共用实例选择和退出逻辑。
 interface AutoStartRequest {
@@ -321,6 +361,28 @@ function AppContent() {
       scheduledUpdateCheckTime: state.scheduledUpdateCheckTime,
     })),
   );
+
+  const macOS = useAppStore((state) => state.backendOS === 'macos');
+  const checking = useAppStore((state) => state.updateCheckLoading);
+  useEffect(() => {
+    if (!isTauri() || !macOS) return;
+    const enabled =
+      !!projectInterface?.mirrorchyan_rid &&
+      !!projectInterface.version &&
+      !import.meta.env.DEV &&
+      !isDebugVersion(projectInterface.version) &&
+      !checking;
+    macMenu ??= createMacMenu();
+    void macMenu
+      .then(([check, settings]) =>
+        Promise.all([
+          check.setText(checking ? t('mirrorChyan.checking') : t('mirrorChyan.checkUpdate') + '…'),
+          check.setEnabled(enabled),
+          settings.setText(t('titleBar.settings') + '…'),
+        ]),
+      )
+      .catch((err) => log.warn('更新 macOS 应用菜单失败', err));
+  }, [macOS, checking, t, projectInterface]);
 
   // 与窗口可见性及页面无关。没有启用的计划时无需唤醒 WebView。
   const macScheduleEnabled = useAppStore(

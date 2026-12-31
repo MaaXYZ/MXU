@@ -1,3 +1,4 @@
+import { checkForUpdatesManually } from '@/services/manualUpdateCheck';
 import { preferredScrollBehavior } from '@/utils/scroll';
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -57,7 +58,6 @@ export function UpdateSection() {
     updateCheckLoading,
     setUpdateInfo,
     setUpdateCheckLoading,
-    setShowUpdateDialog,
     downloadStatus,
     downloadProgress,
     resetDownloadState,
@@ -302,61 +302,10 @@ export function UpdateSection() {
     }
   };
 
-  // 检查更新
   const handleCheckUpdate = async () => {
-    if (useAppStore.getState().updateCheckLoading) return;
-    if (!projectInterface?.mirrorchyan_rid || !projectInterface?.version) {
-      addDebugLog('未配置 mirrorchyan_rid 或 version，无法检查更新');
-      return;
-    }
-
-    if (import.meta.env.DEV) {
-      addDebugLog('MXU 开发模式，跳过检查更新');
-      return;
-    }
-
     setCheckFailed(false);
-    setUpdateCheckLoading(true);
-    addDebugLog(`开始检查更新... (频道: ${mirrorChyanSettings.channel})`);
-
-    try {
-      const result = await checkAndPrepareDownload({
-        resourceId: projectInterface.mirrorchyan_rid,
-        currentVersion: projectInterface.version,
-        cdk: mirrorChyanSettings.cdk || undefined,
-        channel: mirrorChyanSettings.channel,
-        userAgent: 'MXU',
-        githubUrl: projectInterface.github,
-        proxyUrl: proxySettings?.url,
-        projectName: projectInterface.name,
-      });
-
-      if (result) {
-        setUpdateInfo(result);
-        if (result.hasUpdate) {
-          addDebugLog(`发现新版本: ${result.versionName}`);
-          if (result.downloadUrl) {
-            addDebugLog(
-              `下载来源: ${result.downloadSource === 'github' ? 'GitHub' : 'Mirror酱 CDN'}`,
-            );
-            void downloadUpdate(result, 'settings');
-          } else {
-            addDebugLog('无可用下载链接');
-          }
-          setShowUpdateDialog(true);
-        } else {
-          addDebugLog(`当前已是最新版本: ${result.versionName}`);
-        }
-      } else {
-        addDebugLog('检查更新失败');
-        setCheckFailed(true);
-      }
-    } catch (err) {
-      addDebugLog(`检查更新出错: ${err}`);
-      setCheckFailed(true);
-    } finally {
-      setUpdateCheckLoading(false);
-    }
+    const result = await checkForUpdatesManually();
+    if (result === null) setCheckFailed(true);
   };
 
   if (!projectInterface?.mirrorchyan_rid) {
