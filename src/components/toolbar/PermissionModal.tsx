@@ -68,7 +68,8 @@ export function PermissionModal() {
   const id = instance?.id;
   const name = instance?.name;
   useEffect(() => {
-    if (!id || !isTauri()) return;
+    // 提权失败后重新尝试显示主窗口，仍不可见时让用户再次选择。
+    if (!id || isRestarting || !isTauri()) return;
     let active = true;
     let stopWaiting: (() => void) | undefined;
     const reveal = async () => {
@@ -97,7 +98,7 @@ export function PermissionModal() {
       active = false;
       stopWaiting?.();
     };
-  }, [id, name, t]);
+  }, [id, name, isRestarting, t]);
 
   if (!instance) return null;
 

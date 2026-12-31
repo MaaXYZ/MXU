@@ -966,7 +966,7 @@ async function probeDashboardQueue() {
 
   const nativePrompts = [];
   let cancelledStartup = false;
-  let reply = deferred();
+  let reply;
   window.__TAURI__ = {};
   window.__TAURI_INTERNALS__ = {
     metadata: { currentWindow: { label: 'main' } },
@@ -975,6 +975,7 @@ async function probeDashboardQueue() {
       if (cmd === 'plugin:window|show') throw new Error('hidden');
       if (cmd === 'plugin:dialog|confirm') {
         nativePrompts.push(args.title);
+        reply = deferred();
         return reply.promise;
       }
       return false;
@@ -994,10 +995,11 @@ async function probeDashboardQueue() {
     cancelled && nativePrompts.length === 1,
   );
 
-  reply = deferred();
+  const uac = deferred();
   let restarts = 0;
   maaService.restartAsAdmin = async () => {
     restarts++;
+    await uac.promise;
     throw new Error('cancelled');
   };
   await scheduled(target);
@@ -1009,29 +1011,32 @@ async function probeDashboardQueue() {
   flushSync(() => useAppStore.getState().updateInstance(other.id, { isRunning: false }));
   await waitFor(() => restarts);
   check('one native restart runs once when idle', restarts === 1 && nativePrompts.length === 2);
-  escape();
+  uac.resolve();
+  await waitFor(() => nativePrompts.length === 3);
+  check(
+    'cancelling UAC restores the hidden prompt without retrying elevation',
+    nativePrompts[2]?.includes('Mixed queue') && restarts === 1,
+  );
+  reply.resolve(false);
   await settle();
   check(
     'declining a scheduled start leaves auto-run intact',
-    !cancelledStartup && !useAppStore.getState().autoTasksRanInSession,
+    !restart() && !cancelledStartup && !useAppStore.getState().autoTasksRanInSession,
   );
 
-  reply = deferred();
   await taskStartService.start(target, { startupRun: true });
   await scheduled(target);
   await scheduled(other);
-  await waitFor(() => nativePrompts.length === 3);
+  await waitFor(() => nativePrompts.length === 4);
   check(
     'a pending auto-run can retry after an update',
     !useAppStore.getState().autoTasksRanInSession,
   );
-  const startup = reply;
-  reply = deferred();
-  startup.resolve(false);
-  await waitFor(() => nativePrompts.length === 4);
+  reply.resolve(false);
+  await waitFor(() => nativePrompts.length === 5);
   check(
     'cancelled auto-run is consumed before the next instance can restart',
-    cancelledStartup && nativePrompts[3]?.includes('Other queue'),
+    cancelledStartup && nativePrompts[4]?.includes('Other queue'),
   );
   check(
     'an update restart also skips the cancelled auto-run',
