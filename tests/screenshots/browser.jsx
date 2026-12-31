@@ -1684,7 +1684,7 @@ async function probePushTasks() {
     requests.length = 0;
     let onState;
     const old = getState();
-    const state = {
+    let state = {
       ...old,
       projectInterface: { ...old.projectInterface, name: '   ' },
       notificationSettings: {
@@ -1775,7 +1775,24 @@ async function probePushTasks() {
     }
     render(<LogListeners />);
     await settle();
-    markRunTaskStarted(instanceId, 5, 'quick');
+    const refresh = async () => {
+      const snapshot = await maaService.getAllStates();
+      if (snapshot) state.restoreBackendStates(snapshot);
+    };
+    const unsubscribe = useAppStore.subscribe(onState);
+    // 上一轮结束后发出的空闲快照，在下一轮首次任务回调之后才返回。
+    const idle = refresh();
+    callback('Tasker.Task.Starting', { task_id: 5, entry: 'quick' }, instanceId);
+    runtime.resolve({
+      instances: {
+        [instanceId]: {
+          is_running: false,
+          task_run_state: { mappings: { 2: 'work' }, statuses: { work: 'failed' } },
+        },
+      },
+    });
+    await idle;
+    runtime = deferred();
     append(instanceId, 'quick work');
     const message = 'Node.Action.Succeeded';
     callback(message, { task_id: 5, focus: { [message]: './focus.txt' } }, instanceId);
@@ -1835,11 +1852,6 @@ async function probePushTasks() {
       fresh.runId && fresh.runId !== quick.runId && fresh.content.includes(i18n.t('logs.noLogs')),
     );
     markRunTaskFinished(instanceId, 9, 'succeeded');
-    const refresh = async () => {
-      const snapshot = await maaService.getAllStates();
-      if (snapshot) state.restoreBackendStates(snapshot);
-    };
-    const unsubscribe = useAppStore.subscribe(onState);
     const pending = refresh();
     state.completeTaskRun(instanceId);
     // 完成前取到的运行态晚于完成事件返回，不能让同一轮再次开始。
@@ -1933,9 +1945,6 @@ async function probePushTasks() {
         latest.tasks[0].status === 'succeeded' &&
         previous.logs.some((log) => log.taskId === 14 && log.message === 'previous.txt'),
     );
-    render(null);
-    maaService.onCallback = onCallback;
-    stop();
 
     // WebUI 拿不到渠道映射。重开后由桌面端用原有的私有设置恢复选中项。
     const { captureConfigForDraft } = await import('@/stores/appStore');
@@ -1947,6 +1956,36 @@ async function probePushTasks() {
       instances: [other],
       recentlyClosed: [{ ...closed, closedAt: Date.now() }],
     };
+    // WebUI 已恢复并执行队列，桌面端仍只有最近关闭的配置。
+    store.importConfig({
+      ...withClosed,
+      settings: {
+        ...snapshot.settings,
+        notifications: saveNotificationSettings(state.notificationSettings, 'Test'),
+      },
+    });
+    state = useAppStore.getState();
+    const beforeRestore = requests.length;
+    callback('Tasker.Task.Starting', { task_id: 16, entry: 'work' }, instanceId);
+    callback(message, { task_id: 16, focus: { [message]: 'restored-focus' } }, instanceId);
+    callback('Tasker.Task.Succeeded', { task_id: 16, entry: 'work' }, instanceId);
+    onState({ ...state, instances: [...state.instances] }, state);
+    callback('Tasker.Task.Starting', { task_id: 17, entry: MXU_PUSH_ENTRY }, instanceId);
+    const restoredPush = await push(17, 9);
+    check(
+      'WebUI pushes include task logs before the restored profile syncs to desktop',
+      requests.length === beforeRestore + 1 &&
+        restoredPush.instanceId === closed.id &&
+        restoredPush.instance === closed.name &&
+        restoredPush.content.includes('1/1') &&
+        restoredPush.content.includes('restored-focus'),
+    );
+    callback('Tasker.Task.Succeeded', { task_id: 17, entry: MXU_PUSH_ENTRY }, instanceId);
+    state.completeTaskRun(instanceId);
+    render(null);
+    maaService.onCallback = onCallback;
+    stop();
+
     const channels = notifications.channels.map((channel, i) => ({
       ...channel,
       instanceIds: i === 0 ? [closed.id] : null,

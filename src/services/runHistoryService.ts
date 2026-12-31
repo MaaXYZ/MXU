@@ -12,6 +12,7 @@ import { loggers } from '@/utils/logger';
 import { MXU_PUSH_ENTRY, MXU_PUSH_TASK_NAME } from '@/types/specialTasks';
 import type { TaskCallbackResult } from '@/utils/maaCallbackRouting';
 import type { AppState, CompletedTaskRun, LogEntry, LogType, TaskRunStatus } from '@/stores/types';
+import { maaService } from './maaService';
 
 const log = loggers.task;
 
@@ -84,6 +85,8 @@ function ensureRun(instanceId: string): ActiveRun | null {
   if (!recorderStore) return null;
   let run = activeRuns.get(instanceId);
   if (!run) {
+    // WebUI 的首个回调可能早于桌面状态同步，不能再接收上一轮的任务映射。
+    maaService.invalidatePendingStateReads();
     const startedAt = new Date();
     run = {
       id: `${startedAt.getTime()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -256,12 +259,9 @@ export function initRunHistoryRecorder(store: RecorderStore) {
       const runningNow = new Map(
         state.instances.map((instance) => [instance.id, instance.isRunning]),
       );
-      for (const instanceId of [...activeRuns.keys()]) {
-        // 其他实例的变化不能结束刚收到回调、尚未同步到运行态的 WebUI 队列。
-        if (
-          !runningNow.has(instanceId) ||
-          (wasRunning.get(instanceId) && !runningNow.get(instanceId))
-        ) {
+      // 只结束已移除或从运行转为空闲的实例，保留尚未同步到桌面端的 WebUI 队列。
+      for (const [instanceId, running] of wasRunning) {
+        if (!runningNow.has(instanceId) || (running && !runningNow.get(instanceId))) {
           finishRun(instanceId, state);
         }
       }

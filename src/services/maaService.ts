@@ -968,7 +968,7 @@ export const maaService = {
     }
   },
 
-  /** 任务完成后会重新拉取全量状态，丢弃完成前发出、仍在等待的快照。 */
+  /** 运行开始或结束时，丢弃跨越本次状态变化的旧快照。 */
   invalidatePendingStateReads() {
     runtimeStateRevision++;
   },

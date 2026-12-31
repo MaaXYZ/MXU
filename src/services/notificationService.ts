@@ -76,9 +76,11 @@ async function runPushTask(state: AppState, request: PushRequest) {
     return true;
   }
   if (!(await waitForRunLogs(instanceId))) return false;
+  // WebUI 重开后可能先执行推送，桌面端尚未同步到恢复的标签。
+  const restored = state.recentlyClosed.find((item) => item.id === instanceId);
   const message = buildPushMessage(
     { instanceId, event: 'push' },
-    state.instances,
+    restored ? [...state.instances, restored] : state.instances,
     state.projectInterface?.name,
     getRunProgress(instanceId, taskId),
     i18n.t,

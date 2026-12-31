@@ -205,10 +205,18 @@ export function useMaaCallbackLogger() {
           if (cancelled) return;
 
           // 事件属于产生它的实例，与用户当前查看哪个标签页无关。
-          const instanceId = getCallbackInstanceId(
-            sourceInstanceId,
-            useAppStore.getState().instances,
-          );
+          const { instances, recentlyClosed } = useAppStore.getState();
+          let instanceId = getCallbackInstanceId(sourceInstanceId, instances);
+          // WebUI 重开标签后，任务可能先于配置同步到达。只接收新任务及本轮后续回调。
+          if (!instanceId && sourceInstanceId && isTauri()) {
+            const startsTask =
+              message === 'Tasker.Task.Starting' &&
+              typeof details.task_id === 'number' &&
+              details.entry !== 'MaaTaskerPostStop';
+            if (startsTask || getRunLogContext(sourceInstanceId).runId) {
+              instanceId = getCallbackInstanceId(sourceInstanceId, recentlyClosed);
+            }
+          }
           if (!instanceId) {
             // 无来源的全局/旧版事件以及已销毁实例的迟到回调仅用于诊断。
             log.debug(
