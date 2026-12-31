@@ -628,6 +628,7 @@ export default {
     allSpecialTasksAdded: '已全部新增',
     collapse: '收起面板',
     importFromClipboard: '從剪貼簿匯入',
+    taskDeferred: '已新增「{{taskName}}」。本輪不執行，下次開始任務時依設定執行。',
     importTaskSuccess: '已匯入 {{count}} 個任務',
     importTaskFailed: '匯入失敗：格式無效',
     importClipboardReadFailed: '匯入失敗：無法讀取剪貼簿，請檢查存取權限',

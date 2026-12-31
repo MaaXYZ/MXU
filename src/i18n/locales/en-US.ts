@@ -663,6 +663,8 @@ export default {
     alreadyAdded: 'Already added',
     collapse: 'Collapse panel',
     importFromClipboard: 'Import from Clipboard',
+    taskDeferred:
+      'Added “{{taskName}}”. It will skip this run and use your settings on the next run.',
     importTaskSuccess: 'Imported {{count}} task(s)',
     importTaskFailed: 'Import failed: invalid format',
     importClipboardReadFailed:

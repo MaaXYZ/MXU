@@ -646,6 +646,8 @@ export default {
     alreadyAdded: '추가됨',
     collapse: '패널 접기',
     importFromClipboard: '클립보드에서 가져오기',
+    taskDeferred:
+      '‘{{taskName}}’ 작업을 추가했습니다. 이번에는 건너뛰고 다음 실행 시 설정에 따라 수행합니다.',
     importTaskSuccess: '작업 {{count}}개를 가져왔습니다',
     importTaskFailed: '가져오기 실패: 잘못된 형식',
     importClipboardReadFailed:

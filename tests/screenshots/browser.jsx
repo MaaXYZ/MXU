@@ -1249,6 +1249,82 @@ async function probeClipboardTaskImport() {
   render(null);
 }
 
+async function probeAddTaskPanel() {
+  render(null);
+  const instanceId = 'add-task';
+  useAppStore.setState({
+    currentPage: 'main',
+    activeInstanceId: instanceId,
+    instances: [{ id: instanceId, name: 'Running', isRunning: true, selectedTasks: [] }],
+    projectInterface: {
+      name: 'Add task fixture',
+      controller: [{ name: 'android', type: 'Adb' }],
+      resource: [{ name: 'r' }],
+      task: [],
+    },
+  });
+  const { isRunning, runTask } = maaService;
+  const submitted = [];
+  maaService.isRunning = async () => true;
+  maaService.runTask = async (_id, entry, _override, taskId) => {
+    submitted.push({ entry, taskId });
+    return submitted.length;
+  };
+  try {
+    const add = (action) => {
+      useAppStore.getState().setShowAddTaskPanel(true);
+      render(
+        <TooltipProvider>
+          <AddTaskPanel />
+          <Toaster />
+        </TooltipProvider>,
+      );
+      click(menuAction(`specialTask.${action}.label`));
+    };
+    const hasNotice = (action) => {
+      const taskName = i18n.t(`specialTask.${action}.label`);
+      const notice = i18n.t('addTaskPanel.taskDeferred', { taskName });
+      return notice.includes(taskName) && document.body.textContent.includes(notice);
+    };
+
+    useAppStore.getState().updateInstance(instanceId, { isRunning: false });
+    add('power');
+    await settle();
+    check(
+      'adding a power task while idle does not show a running-queue notice',
+      useAppStore.getState().getActiveInstance().selectedTasks.length === 1 &&
+        !hasNotice('power') &&
+        submitted.length === 0,
+    );
+    useAppStore.getState().updateInstance(instanceId, { isRunning: true, selectedTasks: [] });
+    for (const action of ['power', 'killProc']) {
+      add(action);
+      await waitFor(() => hasNotice(action));
+      check(`the notice identifies the deferred ${action} task`, hasNotice(action));
+    }
+    add('sleep');
+    await waitFor(() => submitted.some((task) => task.entry === 'MXU_SLEEP'));
+    const [power, kill, delay] = useAppStore.getState().getActiveInstance().selectedTasks;
+    check(
+      'adding power and process termination tasks keeps both in the list without running them',
+      power?.taskName === '__MXU_POWER__' &&
+        kill?.taskName === '__MXU_KILLPROC__' &&
+        !submitted.some(({ entry }) => entry === 'MXU_POWER' || entry === 'MXU_KILLPROC'),
+    );
+    check(
+      'the delay task still appends to the running queue',
+      delay?.taskName === '__MXU_SLEEP__' &&
+        !hasNotice('sleep') &&
+        submitted.length === 1 &&
+        submitted[0].entry === 'MXU_SLEEP' &&
+        submitted[0].taskId === delay.id,
+    );
+  } finally {
+    render(null);
+    Object.assign(maaService, { isRunning, runTask });
+  }
+}
+
 async function probePageNavigation() {
   render(null);
   useAppStore.setState({
@@ -1541,6 +1617,7 @@ probe()
   .then(probeSettingsModals)
   .then(probeClipboardTaskImport)
   .then(probeAppearance)
+  .then(probeAddTaskPanel)
   .catch((error) => results.push({ name: String(error.stack || error), passed: false }))
   .finally(() => {
     root.unmount();

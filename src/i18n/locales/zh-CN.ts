@@ -630,6 +630,7 @@ export default {
     allSpecialTasksAdded: '已全部添加',
     collapse: '收起面板',
     importFromClipboard: '从剪贴板导入',
+    taskDeferred: '已添加「{{taskName}}」。本轮不执行，下次开始任务时按配置执行。',
     importTaskSuccess: '已导入 {{count}} 个任务',
     importTaskFailed: '导入失败：格式无效',
     importClipboardReadFailed: '导入失败：无法读取剪贴板，请检查访问权限',

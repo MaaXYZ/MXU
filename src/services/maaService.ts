@@ -546,15 +546,18 @@ export const maaService = {
    * @param entry 任务入口
    * @param pipelineOverride Pipeline 覆盖 JSON
    * @param selectedTaskId 对应的前端任务 ID（用于后端跟踪任务状态）
-   * @returns 任务 ID
+   * @param canSubmit 追加任务时，在提交前确认队列仍然有效
+   * @returns 任务 ID，取消追加时返回 undefined
    */
   async runTask(
     instanceId: string,
     entry: string,
     pipelineOverride: string = '{}',
     selectedTaskId?: string,
-  ): Promise<number> {
+    canSubmit?: () => boolean,
+  ): Promise<number | undefined> {
     await this.registerLogSecrets();
+    if (canSubmit && !canSubmit()) return;
     log.info(
       '运行任务, 实例:',
       instanceId,

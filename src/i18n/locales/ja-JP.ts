@@ -663,6 +663,8 @@ export default {
     allSpecialTasksAdded: 'すべて追加済み',
     collapse: 'パネルを閉じる',
     importFromClipboard: 'クリップボードからインポート',
+    taskDeferred:
+      '「{{taskName}}」を追加しました。今回は実行せず、次回の開始時に設定に従って実行します。',
     importTaskSuccess: '{{count}} 件のタスクをインポートしました',
     importTaskFailed: 'インポート失敗：無効な形式',
     importClipboardReadFailed:
