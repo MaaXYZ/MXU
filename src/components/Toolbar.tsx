@@ -1596,7 +1596,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       document.removeEventListener('mxu-stop-tasks', handleStopTasks);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [instance?.id, instance?.isRunning, isStopping]);
+  }, [instance?.id, instance?.isRunning, isStopping, startTasksForInstance]);
 
   // 中控台和设置只需要上面的事件与调度监听，不渲染工作区控件。
   if (currentPage !== 'main') return null;
