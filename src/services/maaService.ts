@@ -1186,14 +1186,16 @@ export const maaService = {
     }
     log.info('执行动作:', program, args, '等待:', waitForExit, '使用cmd:', useCmd);
     try {
-      const exitCode = await invoke<number>('run_action', {
-        instanceId,
-        program,
-        args,
-        cwd: cwd || null,
-        waitForExit,
-        useCmd,
-      });
+      const exitCode = await taskOperation(() =>
+        invoke<number>('run_action', {
+          instanceId,
+          program,
+          args,
+          cwd: cwd || null,
+          waitForExit,
+          useCmd,
+        }),
+      );
       log.info('动作执行完成, 退出码:', exitCode);
       return exitCode;
     } catch (err) {
@@ -1223,19 +1225,23 @@ export const maaService = {
     await this.registerLogSecrets();
     log.info('执行预任务:', program);
     if (!isTauri()) {
-      const result = await apiPost<{ exitCode: number }>(`/maa/instances/${instanceId}/pretask`, {
-        program,
-        args,
-        cwd,
-      });
+      const result = await taskOperation(() =>
+        apiPost<{ exitCode: number }>(`/maa/instances/${instanceId}/pretask`, {
+          program,
+          args,
+          cwd,
+        }),
+      );
       return result.exitCode;
     }
-    const exitCode = await invoke<number>('run_pretask', {
-      instanceId,
-      program,
-      args,
-      cwd: cwd || null,
-    });
+    const exitCode = await taskOperation(() =>
+      invoke<number>('run_pretask', {
+        instanceId,
+        program,
+        args,
+        cwd: cwd || null,
+      }),
+    );
     log.info('预任务执行完成, 退出码:', exitCode);
     return exitCode;
   },

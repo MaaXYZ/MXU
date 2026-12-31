@@ -8,7 +8,12 @@ import zhTW from '../src/i18n/locales/zh-TW.ts';
 import jaJP from '../src/i18n/locales/ja-JP.ts';
 import koKR from '../src/i18n/locales/ko-KR.ts';
 
-const codes = ['TASKER_STOPPING', 'TASK_QUEUE_ALREADY_RUNNING', 'INSTANCE_REPLACED'];
+const codes = [
+  'TASKER_STOPPING',
+  'TASK_QUEUE_ALREADY_RUNNING',
+  'INSTANCE_REPLACED',
+  'ADMIN_RESTARTING',
+];
 const resources = { enUS, zhCN, zhTW, jaJP, koKR };
 
 test('task lifecycle rejections are translated for every supported language and transport', async () => {
@@ -20,11 +25,13 @@ test('task lifecycle rejections are translated for every supported language and 
         code,
         new Error(`API POST /maa/instances/1/tasks/start failed (500): {"error":"${code}"}`),
       ]) {
-        const localized = localizeTaskError(error, (key) => i18n.t(key));
+        const localized = localizeTaskError(error, (key) => {
+          assert.ok(i18n.exists(key), `${lng}: ${key}`);
+          return i18n.t(key);
+        });
         assert.ok(localized instanceof Error);
         assert.ok(localized.message.length > 0);
         assert.ok(!localized.message.includes(code));
-        assert.ok(!localized.message.startsWith('taskList.'));
         // A rejected concurrent/obsolete request cannot own the existing run.
         assert.equal(preservesTaskRun(localized), true);
       }
@@ -33,7 +40,12 @@ test('task lifecycle rejections are translated for every supported language and 
 });
 
 test('unrelated startup errors retain their diagnostics and normal cleanup', () => {
-  for (const error of [new Error('Agent start failed: missing file'), 'TASKER_STOPPING_SUFFIX']) {
+  for (const error of [
+    new Error('Agent start failed: missing file'),
+    'TASKER_STOPPING_SUFFIX',
+    String.raw`Failed to run action: C:\tools\ADMIN_RESTARTING.exe - not found`,
+    new Error('API POST /maa/instances/1/pretask failed (500): {"error":"ADMIN_RESTARTING.exe"}'),
+  ]) {
     assert.equal(
       localizeTaskError(error, () => 'unexpected translation'),
       error,

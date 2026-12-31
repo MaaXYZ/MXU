@@ -456,6 +456,27 @@ export const useAppStore = create<AppState>()(
 
     settingsTargetSection: null,
     setSettingsTargetSection: (section) => set({ settingsTargetSection: section }),
+    permissionRequests: [],
+    requestPermission: (id, startupRun) =>
+      set((state) => {
+        if (!state.instances.some((i) => i.id === id)) return state;
+        const requests = state.permissionRequests;
+        const pending = requests.find((item) => item.id === id);
+        if (!pending) return { permissionRequests: [...requests, { id, startupRun }] };
+        // 同一实例的定时和启动请求共用一次确认，保留启动来源。
+        if (!startupRun || pending.startupRun) return state;
+        return {
+          permissionRequests: requests.map((item) =>
+            item === pending ? { id, startupRun } : item,
+          ),
+        };
+      }),
+    dismissPermission: (id) =>
+      set((state) => ({
+        permissionRequests: state.permissionRequests.filter((item) => item.id !== id),
+      })),
+    restartingAsAdmin: false,
+    setRestartingAsAdmin: (restartingAsAdmin) => set({ restartingAsAdmin }),
 
     // 调试选项（不落盘，每次启动默认关闭）
     saveDraw: false,
@@ -648,6 +669,7 @@ export const useAppStore = create<AppState>()(
           instances: newInstances,
           activeInstanceId: newActiveId,
           recentlyClosed: newRecentlyClosed,
+          permissionRequests: state.permissionRequests.filter((item) => item.id !== id),
           ...autoStartUpdate,
         };
       });
@@ -1764,6 +1786,9 @@ export const useAppStore = create<AppState>()(
       set({
         instances,
         activeInstanceId,
+        permissionRequests: get().permissionRequests.filter(({ id }) =>
+          instances.some((i) => i.id === id),
+        ),
         theme: effectiveTheme,
         accentColor: effectiveAccentColor,
         skinId: effectiveSkinId,
@@ -2381,7 +2406,6 @@ export const useAppStore = create<AppState>()(
     isAutoStartMode: false,
     setIsAutoStartMode: (mode) => set({ isAutoStartMode: mode }),
 
-    // 本次进程内自动执行的任务是否已成功启动过
     autoTasksRanInSession: false,
     setAutoTasksRanInSession: (ran) => set({ autoTasksRanInSession: ran }),
 

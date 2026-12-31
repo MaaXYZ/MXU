@@ -19,7 +19,7 @@ use maa_framework::controller::Controller;
 use maa_framework::resource::Resource;
 use maa_framework::tasker::Tasker;
 
-use super::types::{AgentConfig, ControllerInfo, MaaState, StartupTasks, TaskConfig};
+use super::types::{AgentConfig, ControllerInfo, MaaState, TaskConfig};
 use super::utils::{emit_callback_event, get_logs_dir, handle_task_callback, normalize_path};
 use regex::Regex;
 use std::sync::LazyLock;
@@ -657,16 +657,7 @@ pub async fn start_tasks_impl(
 ) -> Result<Vec<i64>, String> {
     info!("start_tasks_impl called");
 
-    // 和手动提权串行化，按实际提交到 Tasker 的结果记录本次启动任务。
-    let startup_tasks = if startup_run {
-        let state = maa_state.startup_tasks.lock().await;
-        if *state == StartupTasks::Restarting {
-            return Err("TASKER_STOPPING".into());
-        }
-        Some(state)
-    } else {
-        None
-    };
+    let _start = maa_state.prevent_admin_restart()?;
 
     // 上一轮的完成通知与 Agent 注销可能仍在进行；不要让旧注销晚于新注册。
     let completion = {
@@ -1042,10 +1033,11 @@ pub async fn start_tasks_impl(
     }
     // 提交完成，释放遥测状态锁（后续有 await，不能继续持有）
     drop(telemetry_posting);
-    if let Some(mut state) = startup_tasks {
-        if !task_ids_ret.is_empty() {
-            *state = StartupTasks::Started;
-        }
+    // 权限检查拦截的启动任务尚未提交，提权重启后仍需执行。
+    if startup_run && !task_ids_ret.is_empty() {
+        maa_state
+            .startup_tasks_consumed
+            .store(true, std::sync::atomic::Ordering::Release);
     }
 
     // 通知所有客户端：任务已启动，需刷新运行时状态

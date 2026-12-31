@@ -120,30 +120,9 @@ pub fn reacquire() -> bool {
 /// 是否启用多开检测：读取配置 `settings.singleInstance`，默认启用。
 /// 在 Tauri 初始化前调用，不依赖 AppConfigState；结果在进程内缓存，修改后重启生效。
 pub fn is_enabled() -> bool {
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| read_enabled_setting().unwrap_or(true))
-}
-
-fn read_enabled_setting() -> Option<bool> {
-    use crate::commands::app_config::{make_config_filename, parse_jsonc};
-    use crate::commands::utils::{get_app_data_dir, get_exe_directory};
-
-    // 配置文件名由 interface.json 的 name 决定，与 AppConfigState 保持一致
-    let interface = std::fs::read_to_string(get_exe_directory().ok()?.join("interface.json"))
-        .ok()
-        .and_then(|content| parse_jsonc(&content).ok());
-    let project_name = interface
-        .as_ref()
-        .and_then(|v| v.get("name"))
-        .and_then(|v| v.as_str());
-    let config_path = get_app_data_dir()
-        .ok()?
-        .join("config")
-        .join(make_config_filename(project_name));
-
-    let content = std::fs::read_to_string(config_path).ok()?;
-    let config: serde_json::Value = serde_json::from_str(&content).ok()?;
-    config.get("settings")?.get("singleInstance")?.as_bool()
+    crate::commands::app_config::StartupSettings::get()
+        .single_instance
+        .unwrap_or(true)
 }
 
 /// 创建接收唤起消息的隐藏窗口。须在 UI 线程（Tauri setup）中调用，
@@ -202,7 +181,7 @@ pub fn create_message_window(app: &AppHandle) {
             }
         };
 
-        // 允许低权限进程（如取消 UAC 后以普通权限启动）向管理员实例发送唤起消息
+        // 允许普通权限进程向管理员实例发送唤起消息
         if let Err(e) = ChangeWindowMessageFilterEx(hwnd, activate_message(), MSGFLT_ALLOW, None) {
             log::warn!("single_instance: ChangeWindowMessageFilterEx 失败: {}", e);
         }

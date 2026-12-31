@@ -1,5 +1,6 @@
 import { useAppStore } from '@/stores/appStore';
 import { loggers } from '@/utils';
+import { isAdminRestartError } from '@/utils/taskErrors';
 import type { Instance } from '@/types/interface';
 
 const log = loggers.task;
@@ -62,6 +63,8 @@ class ScheduleService {
   private nativeClock: AbortController | null = null;
   private checking = false;
   private checkPending = false;
+  // 权限提示只在当前进程内去重，让提权重启后的调度器仍能检查本分钟。
+  private readonly permissionSlots = new Map<string, string>();
   private triggerFn: ScheduleTriggerCallback | null = null;
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -137,6 +140,14 @@ class ScheduleService {
 
   setTriggerCallback(fn: ScheduleTriggerCallback | null) {
     this.triggerFn = fn;
+  }
+
+  /** 用户明确取消的实例不能随其他实例的提权重启再次执行。 */
+  cancelPendingSlot(instanceId: string) {
+    const slot = this.permissionSlots.get(instanceId);
+    if (!slot) return;
+    this.setTriggeredSlots(this.getTriggeredSlots().add(slot));
+    this.permissionSlots.delete(instanceId);
   }
 
   start(waitForMinute?: () => Promise<void>) {
@@ -239,7 +250,7 @@ class ScheduleService {
   }
 
   async check() {
-    if (!this.triggerFn) return;
+    if (!this.triggerFn || useAppStore.getState().restartingAsAdmin) return;
     if (this.checking) {
       // 启动前置操作可能跨分钟，结束后只重新检查当下，不追补过去的时间槽。
       this.checkPending = true;
@@ -263,12 +274,13 @@ class ScheduleService {
       const { instances } = useAppStore.getState();
 
       for (const original of instances) {
+        const state = useAppStore.getState();
+        if (state.restartingAsAdmin) break;
         // 上一个实例可能在等待前置操作时跨过分钟边界。
         if (formatSlotKey(new Date()) !== slotStr) {
           this.checkPending = true;
           break;
         }
-        const state = useAppStore.getState();
         const inst =
           state.instances === instances
             ? original
@@ -282,7 +294,7 @@ class ScheduleService {
           if (!Array.isArray(policy.times) || !policy.times.includes(timeStr)) continue;
 
           const slotKey = buildTriggeredSlotKey(inst.id, slotStr);
-          if (triggeredSlots.has(slotKey)) break;
+          if (triggeredSlots.has(slotKey) || this.permissionSlots.get(inst.id) === slotKey) break;
 
           if (inst.isRunning || state.instanceStarting[inst.id]) {
             log.info(
@@ -297,22 +309,31 @@ class ScheduleService {
             `[调度器] 准时触发: 时间槽 ${slotStr}, 实例 "${inst.name}", 策略 "${policy.name}"`,
           );
 
-          triggeredSlots.add(slotKey);
-          slotsModified = true;
-
           try {
-            await this.triggerFn(inst, policy.name, timeStr);
+            const started = await this.triggerFn(inst, policy.name, timeStr);
+            if (
+              !started &&
+              useAppStore.getState().permissionRequests.some((item) => item.id === inst.id)
+            ) {
+              this.permissionSlots.set(inst.id, slotKey);
+              break;
+            }
           } catch (err) {
+            // WebUI 发起的提权不会设置桌面端标记。让本分钟的下次检查重新判断。
+            if (isAdminRestartError(err)) break;
             log.error(`[调度器] 触发失败:`, err);
           }
 
+          triggeredSlots.add(slotKey);
+          slotsModified = true;
           // 每个实例每个时间槽只执行第一个匹配策略
           break;
         }
       }
 
       if (slotsModified) {
-        this.setTriggeredSlots(triggeredSlots);
+        // 等待其他实例启动时，用户也可能已经取消了权限提示。
+        this.setTriggeredSlots(new Set([...triggeredSlots, ...this.getTriggeredSlots()]));
       }
     } finally {
       this.checking = false;

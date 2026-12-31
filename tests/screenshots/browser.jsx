@@ -15,9 +15,11 @@ import { ScreenshotPanel } from '@/components/ScreenshotPanel';
 import { ActionItem } from '@/components/ActionItem';
 import { TaskItem } from '@/components/TaskItem';
 import { Toolbar } from '@/components/Toolbar';
+import { PermissionModal } from '@/components/toolbar/PermissionModal';
 import { useAppStore } from '@/stores/appStore';
 import { maaService } from '@/services/maaService';
 import { taskStartService } from '@/services/taskStartService';
+import { TaskLifecycleError } from '@/utils/taskErrors';
 import {
   MXU_LAUNCH_TASK_NAME,
   MXU_SLEEP_TASK_NAME,
@@ -920,6 +922,8 @@ async function probeDashboardQueue() {
     },
     instanceConnectionStatus: { [instanceId]: 'Connected' },
     instanceResourceLoaded: { [instanceId]: true },
+    selectedController: {},
+    selectedResource: {},
   });
   let submitted;
   maaService.startTasks = async (_id, tasks) => {
@@ -930,6 +934,7 @@ async function probeDashboardQueue() {
     <>
       <Toolbar showAddPanel={false} onToggleAddPanel={() => {}} />
       <DashboardView />
+      <PermissionModal />
     </>,
   );
   await settle();
@@ -966,8 +971,182 @@ async function probeDashboardQueue() {
     !submitted && !useAppStore.getState().instanceStarting[instanceId],
   );
   useAppStore.getState().setInstallStatus('idle');
+  const originalIsElevated = maaService.isElevated;
+  let checks = 0;
+  maaService.isElevated = async () => {
+    checks++;
+    return false;
+  };
+  const project = useAppStore.getState().projectInterface;
+  const protectedProject = {
+    ...project,
+    controller: project.controller.map((c) => ({
+      ...c,
+      permission_required: c.name === 'android',
+    })),
+  };
+  flushSync(() => useAppStore.setState({ projectInterface: protectedProject }));
+  start?.click();
+  const prompt = () => document.querySelector('[role="dialog"]')?.textContent;
+  const restart = () => menuAction('permission.restart');
+  await waitFor(() => restart());
+  check(
+    'dashboard requests confirmation before starting a privileged controller',
+    !submitted && checks === 1 && prompt()?.includes('Mixed queue') && !restart()?.disabled,
+  );
+  escape();
+  await settle();
+  const target = useAppStore.getState().getActiveInstance();
+  const other = { ...target, id: 'queue-other', name: 'Other queue' };
+  flushSync(() => useAppStore.setState({ instances: [target, other] }));
+  const scheduled = (instance) => taskStartService.start(instance, { schedulePolicyName: 'daily' });
+  const permitted = await scheduled(target);
+  await scheduled(other);
+  await scheduled(other);
+  await settle();
+  check(
+    'scheduled permission requests preserve the first prompt',
+    !permitted && !submitted && checks === 3 && prompt()?.includes('Mixed queue'),
+  );
+  flushSync(() => useAppStore.getState().beginInstanceStarting(other.id));
+  check('another starting instance prevents restart', restart()?.disabled);
+  flushSync(() => useAppStore.getState().endInstanceStarting(other.id));
+  flushSync(() => useAppStore.getState().updateInstance(other.id, { isRunning: true }));
+  check('another running instance prevents restart', restart()?.disabled);
+  flushSync(() => useAppStore.getState().updateInstance(other.id, { isRunning: false }));
+  check('restart is enabled again after other starts settle', restart() && !restart().disabled);
+  escape();
+  await settle();
+  check('cancel advances to the next requesting instance', prompt()?.includes('Other queue'));
+
+  const originalRestart = maaService.restartAsAdmin;
+  let cancelUac;
+  maaService.restartAsAdmin = () =>
+    new Promise((_, reject) => {
+      cancelUac = () => reject(new Error('cancelled'));
+    });
+  restart()?.click();
+  await settle();
+  check('restart is locked until UAC returns', menuAction('permission.restarting')?.disabled);
+  const previousChecks = checks;
+  await scheduled(target);
+  check('no new start enters permission checks during UAC', cancelUac && checks === previousChecks);
+  cancelUac?.();
+  await settle();
+  check('cancelling UAC releases the restart guard', restart() && !restart().disabled);
+  escape();
+  await settle();
+  check('duplicate requests only prompt once per instance', !restart());
+
+  const nativePrompts = [];
+  let cancelledStartup = false;
+  let reply;
+  window.__TAURI__ = {};
+  window.__TAURI_INTERNALS__ = {
+    metadata: { currentWindow: { label: 'main' } },
+    async invoke(cmd, args) {
+      if (cmd === 'cancel_startup_tasks') cancelledStartup = true;
+      if (cmd === 'plugin:window|show') throw new Error('hidden');
+      if (cmd === 'plugin:dialog|confirm') {
+        nativePrompts.push(args.title);
+        reply = deferred();
+        return reply.promise;
+      }
+      return false;
+    },
+  };
+  await scheduled(target);
+  await waitFor(() => nativePrompts.length);
+  check('a hidden window offers native confirmation', nativePrompts[0]?.includes('Mixed queue'));
+  flushSync(() => useAppStore.getState().beginInstanceStarting(other.id));
+  reply.resolve(false);
+  await settle();
+  const cancelled = !restart();
+  flushSync(() => useAppStore.getState().endInstanceStarting(other.id));
+  await settle();
+  check(
+    'native cancel survives another instance starting',
+    cancelled && nativePrompts.length === 1,
+  );
+
+  const uac = deferred();
+  let restarts = 0;
+  maaService.restartAsAdmin = async () => {
+    restarts++;
+    await uac.promise;
+    throw new Error('cancelled');
+  };
+  await scheduled(target);
+  await waitFor(() => nativePrompts.length === 2);
+  flushSync(() => useAppStore.getState().updateInstance(other.id, { isRunning: true }));
+  reply.resolve(true);
+  await settle();
+  check('native restart waits for the running instance', restarts === 0);
+  flushSync(() => useAppStore.getState().updateInstance(other.id, { isRunning: false }));
+  await waitFor(() => restarts);
+  check('one native restart runs once when idle', restarts === 1 && nativePrompts.length === 2);
+  uac.resolve();
+  await waitFor(() => nativePrompts.length === 3);
+  check(
+    'cancelling UAC restores the hidden prompt without retrying elevation',
+    nativePrompts[2]?.includes('Mixed queue') && restarts === 1,
+  );
+  reply.resolve(false);
+  await settle();
+  check(
+    'declining a scheduled start leaves auto-run intact',
+    !restart() && !cancelledStartup && !useAppStore.getState().autoTasksRanInSession,
+  );
+
+  await taskStartService.start(target, { startupRun: true });
+  await waitFor(() => nativePrompts.length === 4);
+  const startupReply = reply;
+  const beforeRetry = checks;
+  await scheduled(target);
+  check('a pending start reuses the existing permission check', checks === beforeRetry);
+  await scheduled(other);
+  await settle();
+  check('a scheduled retry keeps the open native prompt', nativePrompts.length === 4);
+  check(
+    'a pending auto-run can retry after an update',
+    !useAppStore.getState().autoTasksRanInSession,
+  );
+  startupReply.resolve(false);
+  await waitFor(() => nativePrompts.length === 5);
+  check(
+    'cancelled auto-run is consumed before the next instance can restart',
+    cancelledStartup && nativePrompts[4]?.includes('Other queue'),
+  );
+  check(
+    'an update restart also skips the cancelled auto-run',
+    useAppStore.getState().autoTasksRanInSession,
+  );
+  reply.resolve(true);
+  await waitFor(() => restarts === 2);
+  check('a second instance can still request elevation after cancellation', restarts === 2);
+  delete window.__TAURI_INTERNALS__;
+  delete window.__TAURI__;
+  maaService.restartAsAdmin = originalRestart;
+  escape();
+  const protectedChecks = checks;
+  flushSync(() => useAppStore.setState({ instances: [target], projectInterface: project }));
+  const submit = maaService.startTasks;
+  const blocked = new TaskLifecycleError('ADMIN_RESTARTING', i18n.t('permission.restarting'));
+  maaService.startTasks = async () => {
+    throw blocked;
+  };
+  const result = await scheduled(target).catch((error) => error);
+  check(
+    'host elevation reaches the scheduler without leaving the queue running',
+    result === blocked &&
+      !useAppStore.getState().getActiveInstance().isRunning &&
+      !useAppStore.getState().scheduleExecutions[target.id],
+  );
+  maaService.startTasks = submit;
   start?.click();
   await waitFor(() => submitted);
+  check('ordinary controllers run without a permission query', checks === protectedChecks);
+  maaService.isElevated = originalIsElevated;
   check(
     'dashboard submits only the compatible run-once entry for the saved controller',
     submitted?.length === 1 && submitted[0].selected_task_id === 'once',

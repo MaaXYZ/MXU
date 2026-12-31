@@ -412,6 +412,7 @@ pub fn run() {
             commands::system::get_start_instance,
             commands::system::has_quit_after_run_flag,
             commands::system::should_skip_startup_tasks,
+            commands::system::cancel_startup_tasks,
             commands::system::restart_as_admin,
             commands::system::maa_set_save_draw,
             commands::system::open_file,

@@ -81,6 +81,7 @@ import { Toaster, toast } from 'sonner';
 import { loadWebUIAppearance, loadWebUILayout } from '@/services/appearanceStorage';
 import { mergeRuntimeLogs, removeLegacyPersistedRuntimeLogs } from '@/utils/runtimeLogMerge';
 import { initRunHistoryRecorder, markRunStopRequested } from '@/services/runHistoryService';
+import { PermissionModal } from '@/components/toolbar/PermissionModal';
 import { getCurrentLogFileName } from '@/utils/logger';
 import {
   isTauri,
@@ -2009,6 +2010,7 @@ function AppContent() {
       <div className="relative z-10 h-full flex flex-col">
         {/* WebUI 模式下的连接断开覆盖层 */}
         <ConnectionLostOverlay />
+        <PermissionModal />
 
         {/* 自定义标题栏 */}
         <TitleBar />

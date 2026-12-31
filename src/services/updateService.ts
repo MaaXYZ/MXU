@@ -1357,7 +1357,7 @@ export interface UpdateCompleteInfo {
   requireVersionCheck?: boolean;
   dmgRestart?: boolean;
   /**
-   * 安装前本次进程是否已成功启动过自动执行任务（autostart / autoRunOnLaunch）
+   * 安装前自动任务是否已启动或已在权限提示中取消（autostart / autoRunOnLaunch）
    * - true: 重启后不再分发自动任务，避免同一批任务重复执行
    * - false/undefined: 重启后按正常流程分发
    */

@@ -5,10 +5,6 @@ param(
     [Parameter(Mandatory)][string]$EvidenceDirectory
 )
 $ErrorActionPreference = 'Stop'
-$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-if (-not ([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    throw 'Run elevated: the release application replaces a non-elevated parent process.'
-}
 
 # Test the actual application in its own portable data directory. Only its PID
 # may be closed or killed; existing MaaEnd instances are left untouched.
@@ -137,11 +133,16 @@ try {
         }
     }
     if (-not $process.HasExited) { throw 'Application stayed alive after failed creation or a normal close.' }
+    $nativeLog = Get-ChildItem -LiteralPath (Join-Path $caseDirectory 'debug') -Filter 'mxu-tauri*.log' |
+        Get-Content -Raw | Join-String -Separator "`n"
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $elevated = [Security.Principal.WindowsPrincipal]::new($identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    if ($nativeLog -notmatch "elevated=$elevated .*\(pid=$($process.Id)\)") {
+        throw 'Application did not start with the invoking user privileges.'
+    }
     if ($Scenario -eq 'creation-failure') {
         if ($process.ExitCode -ne 1) { throw "Failed startup must report exit code 1 to the OS; got $($process.ExitCode)." }
         if ($observedTray) { throw 'Failed startup initialized a tray icon.' }
-        $nativeLog = Get-ChildItem -LiteralPath (Join-Path $caseDirectory 'debug') -Filter 'mxu-tauri*.log' |
-            Get-Content -Raw
         if ($nativeLog -notmatch 'Could not find the webview runtime') { throw 'The intended WebView creation failure was not exercised.' }
         if ($nativeLog -match 'AppConfigState:|Web server listening|MaaFramework loaded') { throw 'Failed startup initialized backend services.' }
     } else {

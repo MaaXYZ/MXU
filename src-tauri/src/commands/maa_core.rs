@@ -1918,6 +1918,7 @@ pub fn run_task_impl(
     pipeline_override: &str,
     selected_task_id: Option<&str>,
 ) -> Result<i64, String> {
+    let _start = state.prevent_admin_restart()?;
     let completion = {
         let instances = state.instances.lock().map_err(|e| e.to_string())?;
         Arc::clone(

@@ -362,6 +362,42 @@ mod tests {
         TaskOutcome,
     };
 
+    #[cfg(windows)]
+    #[test]
+    fn task_starts_and_admin_restart_are_mutually_exclusive() {
+        let state = super::MaaState::default();
+        {
+            let _first = state.prevent_admin_restart().unwrap();
+            let _second = state.prevent_admin_restart().unwrap();
+            assert!(state.begin_admin_restart().is_err());
+        }
+        let instance = InstanceRuntime::default();
+        let permit = instance.run_completion.acquire_start();
+        state
+            .instances
+            .lock()
+            .unwrap()
+            .insert("web".into(), instance);
+        assert!(state.begin_admin_restart().is_err());
+        drop(permit);
+        {
+            let _uac = state.begin_admin_restart().unwrap();
+            assert_eq!(
+                state.prevent_admin_restart().unwrap_err(),
+                "ADMIN_RESTARTING"
+            );
+            assert!(state.begin_admin_restart().is_err());
+        }
+        // 取消 UAC 后可再次启动，确认后直到进程退出都拒绝新任务。
+        assert!(state.prevent_admin_restart().is_ok());
+        *state.begin_admin_restart().unwrap() = true;
+        assert_eq!(
+            state.prevent_admin_restart().unwrap_err(),
+            "ADMIN_RESTARTING"
+        );
+        assert!(state.begin_admin_restart().is_err());
+    }
+
     #[test]
     fn idle_submission_clears_cancelled_queue_even_without_an_idle_state_query() {
         let mut instance = InstanceRuntime::default();
@@ -983,21 +1019,15 @@ pub struct ControllerPoolEntry {
     pub connection_id: i64,
 }
 
-#[derive(Default, PartialEq, Eq)]
-pub enum StartupTasks {
-    #[default]
-    Pending,
-    Started,
-    Restarting,
-}
-
 /// MaaFramework 运行时状态
 #[derive(Default)]
 pub struct MaaState {
     pub lib_dir: Mutex<Option<PathBuf>>,
     pub resource_dir: Mutex<Option<PathBuf>>,
     pub instances: Mutex<HashMap<String, InstanceRuntime>>,
-    pub startup_tasks: tokio::sync::Mutex<StartupTasks>,
+    /// 本次启动任务已提交或由用户明确取消，提权重启后均不再派发。
+    pub startup_tasks_consumed: std::sync::atomic::AtomicBool,
+    restarting_as_admin: tokio::sync::RwLock<bool>,
     /// 前置程序停止请求（用于中断等待退出）
     pub pre_action_stop_requests: super::pre_action_stops::PreActionStops,
     /// Controller 连接池：相同配置的 Controller 复用同一个 MaaControllerHandle
@@ -1021,6 +1051,42 @@ pub struct MaaState {
 }
 
 impl MaaState {
+    /// 各实例可并行启动。等待 UAC 或已确认重启时，桌面和 WebUI 均不得提交任务。
+    pub(super) fn prevent_admin_restart(
+        &self,
+    ) -> Result<tokio::sync::RwLockReadGuard<'_, bool>, String> {
+        // 调度器需要区分提权期间暂缓提交与任务本身正在停止。
+        let guard = self
+            .restarting_as_admin
+            .try_read()
+            .map_err(|_| "ADMIN_RESTARTING")?;
+        if *guard {
+            return Err("ADMIN_RESTARTING".into());
+        }
+        Ok(guard)
+    }
+
+    #[cfg(windows)]
+    pub(super) fn begin_admin_restart(
+        &self,
+    ) -> Result<tokio::sync::RwLockWriteGuard<'_, bool>, String> {
+        let guard = self
+            .restarting_as_admin
+            .try_write()
+            .map_err(|_| "TASK_QUEUE_ALREADY_RUNNING")?;
+        if *guard {
+            return Err("TASKER_STOPPING".into());
+        }
+        let instances = self.instances.lock().map_err(|e| e.to_string())?;
+        if instances
+            .values()
+            .any(|i| i.is_running() || i.stop_in_progress)
+        {
+            return Err("TASK_QUEUE_ALREADY_RUNNING".into());
+        }
+        Ok(guard)
+    }
+
     /// 清理所有实例的 agent 子进程
     pub fn cleanup_all_agent_children(&self) {
         let lock_start = std::time::Instant::now();

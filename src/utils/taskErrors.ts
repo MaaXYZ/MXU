@@ -1,4 +1,5 @@
 const TASK_ERROR_KEYS = {
+  ADMIN_RESTARTING: 'permission.restarting',
   TASKER_STOPPING: 'taskList.autoConnect.taskerStopping',
   TASK_QUEUE_ALREADY_RUNNING: 'taskList.autoConnect.queueAlreadyRunning',
   INSTANCE_REPLACED: 'taskList.autoConnect.instanceReplaced',
@@ -17,8 +18,9 @@ export class TaskLifecycleError extends Error {
 /** Both Tauri's plain rejection and the HTTP error envelope carry the same code. */
 export function localizeTaskError(error: unknown, translate: (key: string) => string): unknown {
   const message = error instanceof Error ? error.message : String(error);
+  const reason = /(?:^|: )\{\s*"error"\s*:\s*"([A-Z_]+)"\s*\}$/.exec(message)?.[1] ?? message;
   for (const [code, key] of Object.entries(TASK_ERROR_KEYS)) {
-    if (new RegExp(`(^|[^A-Z_])${code}($|[^A-Z_])`).test(message)) {
+    if (reason === code) {
       return new TaskLifecycleError(code as keyof typeof TASK_ERROR_KEYS, translate(key));
     }
   }
@@ -28,4 +30,8 @@ export function localizeTaskError(error: unknown, translate: (key: string) => st
 /** This request never owned the active run, so its error handler cannot stop it. */
 export function preservesTaskRun(error: unknown): boolean {
   return error instanceof TaskLifecycleError;
+}
+
+export function isAdminRestartError(error: unknown): boolean {
+  return error instanceof TaskLifecycleError && error.code === 'ADMIN_RESTARTING';
 }

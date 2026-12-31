@@ -4,19 +4,21 @@ import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
+import * as taskErrors from '../src/utils/taskErrors.ts';
 
 const source = readFileSync(new URL('../src/services/scheduleService.ts', import.meta.url), 'utf8');
 const { outputText } = ts.transpileModule(source, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 });
 
-function fixture() {
+function fixture(storage = new Map<string, string>()) {
   const policy = { name: 'daily', enabled: true, weekdays: [1], times: ['12:00'] };
   const state = {
     instances: [{ id: 'a', name: 'test', isRunning: false, schedulePolicies: [policy] }],
     instanceStarting: {} as Record<string, number>,
+    permissionRequests: [] as { id: string }[],
+    restartingAsAdmin: false,
   };
-  const storage = new Map<string, string>();
   const waits: Array<() => void> = [];
   const polls = new Set<number>();
   const timers = new Map<number, () => void>();
@@ -25,6 +27,7 @@ function fixture() {
   const modules = {
     '@/stores/appStore': { useAppStore: { getState: () => state } },
     '@/utils': { loggers: { task: { info() {}, warn() {}, error() {} } } },
+    '@/utils/taskErrors': taskErrors,
   };
   const service = {} as typeof import('../src/services/scheduleService.ts');
   let now = new Date(2026, 0, 5, 11, 59, 53).getTime(); // Monday, local time
@@ -97,6 +100,90 @@ test('macOS uses one native wait and does not retry a failed launch on focus che
   f.scheduler.stop();
   await f.tick(1);
   assert.equal(f.waits.length, 0);
+});
+
+test('only a permission-blocked slot can retry after a restart in the same minute', async () => {
+  const storage = new Map<string, string>();
+  const before = fixture(storage);
+  before.at(0);
+  before.state.instances.push({ ...before.state.instances[0], id: 'b' });
+  before.scheduler.setTriggerCallback(async ({ id }) => {
+    before.calls.push(id);
+    if (id === 'a') before.state.permissionRequests.push({ id });
+    return false;
+  });
+  await before.scheduler.check();
+  await before.scheduler.check();
+  assert.deepEqual(before.calls, ['a', 'b']);
+
+  const after = fixture(storage);
+  after.state.instances = before.state.instances;
+  after.at(0, 45);
+  after.scheduler.setTriggerCallback(async ({ id }) => {
+    after.calls.push(id);
+    return true;
+  });
+  await after.scheduler.check();
+  await after.scheduler.check();
+  assert.deepEqual(after.calls, ['a']);
+});
+
+test('an elevation prompt in progress does not start or consume scheduled work', async () => {
+  const f = fixture();
+  f.at(0);
+  f.state.restartingAsAdmin = true;
+  await f.scheduler.check();
+  assert.deepEqual(f.calls, []);
+  f.state.restartingAsAdmin = false;
+  await f.scheduler.check();
+  assert.deepEqual(f.calls, ['daily 12:00']);
+});
+
+test('only a host elevation rejection leaves the current slot available after WebUI restart or cancellation', async () => {
+  for (const restart of [false, true]) {
+    const storage = new Map<string, string>();
+    const before = fixture(storage);
+    before.state.instances.push({ ...before.state.instances[0], id: 'b' });
+    before.at(0);
+    before.scheduler.setTriggerCallback(async ({ id }) => {
+      const code = id === 'a' ? 'TASKER_STOPPING' : 'ADMIN_RESTARTING';
+      throw taskErrors.localizeTaskError(code, () => 'localized');
+    });
+    await before.scheduler.check();
+    const after = restart ? fixture(storage) : before;
+    after.state.instances = before.state.instances;
+    after.at(0, 45);
+    after.scheduler.setTriggerCallback(async ({ id }) => {
+      after.calls.push(id);
+      return true;
+    });
+    await after.scheduler.check();
+    await after.scheduler.check();
+    assert.deepEqual(after.calls, ['b']);
+  }
+});
+
+test('declined slots are skipped when another instance requests a restart', async () => {
+  const storage = new Map<string, string>();
+  const before = fixture(storage);
+  before.at(0);
+  before.state.instances.push({ ...before.state.instances[0], id: 'b' });
+  before.scheduler.setTriggerCallback(async ({ id }) => {
+    before.state.permissionRequests.push({ id });
+    return false;
+  });
+  await before.scheduler.check();
+  before.state.permissionRequests.shift();
+  before.scheduler.cancelPendingSlot('a');
+  const after = fixture(storage);
+  after.state.instances = before.state.instances;
+  after.at(0, 40);
+  after.scheduler.setTriggerCallback(async ({ id }) => {
+    after.calls.push(id);
+    return true;
+  });
+  await after.scheduler.check();
+  assert.deepEqual(after.calls, ['b']);
 });
 
 test('a stale result after disarming cannot fire a replacement schedule', async () => {

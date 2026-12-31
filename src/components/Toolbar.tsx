@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '@/stores/appStore';
 import { maaService, controllerErrorMessage } from '@/services/maaService';
-import { preservesTaskRun } from '@/utils/taskErrors';
+import { isAdminRestartError, preservesTaskRun } from '@/utils/taskErrors';
 import { ControllerConnectionSupersededError } from '@/utils/controllerErrors';
 
 import { buildTaskOptionSummary } from '@/services/telemetryService';
@@ -65,7 +65,6 @@ import type {
 } from '@/types/interface';
 import { resolveI18nText } from '@/services/contentResolver';
 import { getInterfaceLangKey } from '@/i18n';
-import { PermissionModal } from './toolbar/PermissionModal';
 import { ScheduleButton } from './toolbar/ScheduleButton';
 import { BuiltinSkinCompanion } from './skins/BuiltinSkinCompanion';
 import {
@@ -76,7 +75,12 @@ import {
 import { scheduleService } from '@/services/scheduleService';
 import { stopInstanceTasks } from '@/services/taskStopService';
 import { SHOW_RUN_LOGS_EVENT } from '@/services/runHistoryService';
-import { taskStartService, type TaskStartOptions } from '@/services/taskStartService';
+import {
+  checkTaskPermission,
+  isTaskStartBlocked,
+  taskStartService,
+  type TaskStartOptions,
+} from '@/services/taskStartService';
 import { isTaskSelectedForRun, filterTasksForRun } from '@/utils/taskRunFilter';
 import { isTauri } from '@/utils/paths';
 import { buildPiEnvVars } from '@/utils/piEnv';
@@ -87,6 +91,10 @@ import {
 
 const log = loggers.task;
 const PRE_ACTION_CANCELLED_ERROR = 'MXU_PRE_ACTION_CANCELLED';
+
+function shouldAbortPreAction(error: unknown) {
+  return isAdminRestartError(error) || controllerErrorMessage(error) === PRE_ACTION_CANCELLED_ERROR;
+}
 
 /**
  * 发现 Linux 控制器所需的全部设备并构建运行时配置。
@@ -213,9 +221,6 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
   const [autoConnectPhase, setAutoConnectPhase] = useState<AutoConnectPhase>('idle');
   const [autoConnectError, setAutoConnectError] = useState<string | null>(null);
 
-  // 权限提示弹窗状态
-  const [showPermissionModal, setShowPermissionModal] = useState(false);
-  const [isRestartingAsAdmin, setIsRestartingAsAdmin] = useState(false);
   const [preActionControlledInstanceId, setPreActionControlledInstanceId] = useState<string | null>(
     null,
   );
@@ -236,16 +241,13 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
     Boolean(instanceId) && preActionControlledInstanceId === instanceId;
   const isStartStopRunning = Boolean(instance?.isRunning) || isPreActionControlledInstance;
 
-  // 检查是否有保存的设备和资源配置（用于权限检查等）
+  // 当前实例使用的控制器和资源
   const currentControllerName =
     selectedController[instanceId] ||
     instance?.controllerName ||
     projectInterface?.controller[0]?.name;
   const currentResourceName =
     selectedResource[instanceId] || instance?.resourceName || projectInterface?.resource[0]?.name;
-  const currentController = projectInterface?.controller.find(
-    (c) => c.name === currentControllerName,
-  );
 
   // 全选状态仅考虑兼容当前控制器/资源的任务
   const visibleTasks = tasks.filter((task) =>
@@ -469,6 +471,10 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       if (!controller) {
         return failStart(t('errors.controllerNotFound'));
       }
+      if (!(await checkTaskPermission(targetId, controller, startupRun))) {
+        lastStartCancelledRef.current = true;
+        return false;
+      }
       if (
         controller.type === 'Browser' &&
         needsControllerTarget(controller) &&
@@ -501,6 +507,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
         return failStart(t('taskList.autoConnect.needConfig'));
       }
 
+      let ranStartupProgram = false;
       try {
         let needsReconnect = false;
         let shouldDelayAfterAdbConnected = false;
@@ -540,6 +547,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
 
               throwIfPreActionStopped(targetId);
               const exitCode = await maaService.runPretask(targetId, item.exec, args, basePath);
+              ranStartupProgram = true;
               throwIfPreActionStopped(targetId);
 
               if (exitCode !== 0) {
@@ -552,10 +560,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
               }
             }
           } catch (err) {
-            if (controllerErrorMessage(err) === PRE_ACTION_CANCELLED_ERROR) {
-              // 取消由外层统一处理，finally 会清理前置控制状态
-              throw err;
-            }
+            if (shouldAbortPreAction(err)) throw err;
             log.error(`实例 ${targetInstance.name}: 预任务执行失败:`, err);
             addLog(targetId, {
               type: 'error',
@@ -609,6 +614,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
                 preAction.waitForExit ?? true,
                 preAction.useCmd ?? false,
               );
+              ranStartupProgram = true;
               throwIfPreActionStopped(targetId);
               needsReconnect = true;
 
@@ -760,9 +766,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
               }
             }
           } catch (err) {
-            if (controllerErrorMessage(err) === PRE_ACTION_CANCELLED_ERROR) {
-              throw err;
-            }
+            if (shouldAbortPreAction(err)) throw err;
             log.error(`实例 ${targetInstance.name}: 前置动作执行失败:`, err);
             addLog(targetId, {
               type: 'error',
@@ -1141,7 +1145,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
         setShowAddTaskPanel(false);
 
         // 如果是定时执行，记录状态
-        if (schedulePolicyName) {
+        if (schedulePolicyName !== undefined) {
           setScheduleExecution(targetId, {
             policyName: schedulePolicyName,
             startTime: Date.now(),
@@ -1192,6 +1196,16 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
 
         return true;
       } catch (err) {
+        if (schedulePolicyName !== undefined && isAdminRestartError(err)) {
+          // 宿主未提交队列，撤回提交前的运行标记。
+          if (useAppStore.getState().scheduleExecutions[targetId]) {
+            updateInstance(targetId, { isRunning: false });
+            setInstanceTaskStatus(targetId, null);
+            clearScheduleExecution(targetId);
+          }
+          // 已执行的预任务或前置程序可能有副作用，不能让调度器重新执行。
+          if (!ranStartupProgram) throw err;
+        }
         log.error(`实例 ${targetInstance.name}: 任务启动异常:`, err);
 
         if (err instanceof ControllerConnectionSupersededError) {
@@ -1291,14 +1305,13 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
   // 启动流程中 isRunning 尚未置位，从第一个异步检查起就标记启动中，阻止自动安装更新替换文件
   const startTasksForInstance = useCallback(
     async (targetInstance: Instance, options?: TaskStartOptions): Promise<boolean> => {
-      const { beginInstanceStarting, endInstanceStarting, backendOS, installStatus } =
-        useAppStore.getState();
-      if (backendOS === 'macos' && installStatus === 'installing') return false;
-      beginInstanceStarting(targetInstance.id);
+      const state = useAppStore.getState();
+      if (isTaskStartBlocked(state)) return false;
+      state.beginInstanceStarting(targetInstance.id);
       try {
         return await runStartTasksForInstance(targetInstance, options);
       } finally {
-        endInstanceStarting(targetInstance.id);
+        state.endInstanceStarting(targetInstance.id);
       }
     },
     [runStartTasksForInstance],
@@ -1358,41 +1371,6 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   /**
-   * 检查当前控制器是否需要管理员权限
-   * @returns 如果需要权限且当前不是管理员返回 true
-   */
-  const checkPermissionRequired = async (): Promise<boolean> => {
-    // 检查当前控制器是否设置了 permission_required
-    if (!currentController?.permission_required) {
-      return false;
-    }
-
-    // 检查当前进程是否已经是管理员
-    const isElevated = await maaService.isElevated();
-    if (isElevated) {
-      log.info('当前已是管理员权限');
-      return false;
-    }
-
-    log.info('控制器需要管理员权限，但当前不是管理员');
-    return true;
-  };
-
-  /**
-   * 处理以管理员身份重启
-   */
-  const handleRestartAsAdmin = async () => {
-    setIsRestartingAsAdmin(true);
-    try {
-      await maaService.restartAsAdmin();
-      // 成功的话进程会退出，不会执行到这里
-    } catch (err) {
-      log.error('以管理员身份重启失败:', err);
-      setIsRestartingAsAdmin(false);
-    }
-  };
-
-  /**
    * 停止任务的统一流程：复用公共 stop helper，保持各入口行为一致
    * handleStartStop 和 handleStopTasks 共用此逻辑以保持行为一致。
    */
@@ -1446,41 +1424,22 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       // isStarting 是 state，disabled 要等重新渲染才生效，挡不住同一 tick 内的连点
       if (startingRef.current) return;
       startingRef.current = true;
-      // 权限检查也是异步的，提前标记启动中，避免检查期间下载完成触发自动安装
-      useAppStore.getState().beginInstanceStarting(instance.id);
-
+      setIsStarting(true);
+      setAutoConnectError(null);
       try {
-        // 检查是否需要管理员权限
-        const needsElevation = await checkPermissionRequired();
-        if (needsElevation) {
-          setShowPermissionModal(true);
-          return;
-        }
-
-        setIsStarting(true);
-        setAutoConnectError(null);
-
-        try {
-          // 调用统一入口启动任务，传入进度回调以更新 UI 状态
-          const success = await startTasksForInstance(instance, {
-            onPhaseChange: setAutoConnectPhase,
-          });
-
-          if (!success && !lastStartCancelledRef.current) {
-            throw new Error(t('taskList.autoConnect.startFailed'));
-          }
-        } catch (err) {
-          log.error('任务启动异常:', err);
-          setAutoConnectError(controllerErrorMessage(err));
-          setAutoConnectPhase('idle');
-        } finally {
-          setIsStarting(false);
+        const success = await startTasksForInstance(instance, {
+          onPhaseChange: setAutoConnectPhase,
+        });
+        if (!success && !lastStartCancelledRef.current) {
+          throw new Error(t('taskList.autoConnect.startFailed'));
         }
       } catch (err) {
-        log.error('启动前检查异常:', err);
+        log.error('任务启动异常:', err);
+        setAutoConnectError(controllerErrorMessage(err));
+        setAutoConnectPhase('idle');
       } finally {
+        setIsStarting(false);
         startingRef.current = false;
-        useAppStore.getState().endInstanceStarting(instance.id);
       }
     }
   };
@@ -1716,14 +1675,6 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
         {showSchedulePanel && instance && (
           <SchedulePanel instanceId={instance.id} onClose={() => setShowSchedulePanel(false)} />
         )}
-
-        {/* 权限提示弹窗 */}
-        <PermissionModal
-          isOpen={showPermissionModal}
-          isRestarting={isRestartingAsAdmin}
-          onCancel={() => setShowPermissionModal(false)}
-          onRestart={handleRestartAsAdmin}
-        />
 
         {/* 开始/停止按钮 */}
         <button

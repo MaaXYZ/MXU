@@ -147,6 +147,12 @@ export interface AppState {
   /** 进入设置页后需要自动滚动到的分区 id（如 'update'），由 SettingsPage 消费后清空 */
   settingsTargetSection: string | null;
   setSettingsTargetSection: (section: string | null) => void;
+  /** 等待确认提权的实例，按请求顺序展示，不写入配置。 */
+  permissionRequests: { id: string; startupRun: boolean }[];
+  requestPermission: (id: string, startupRun: boolean) => void;
+  dismissPermission: (id: string) => void;
+  restartingAsAdmin: boolean;
+  setRestartingAsAdmin: (restarting: boolean) => void;
 
   // 调试选项（不落盘，每次启动默认关闭）
   saveDraw: boolean;
@@ -468,8 +474,7 @@ export interface AppState {
   isAutoStartMode: boolean;
   setIsAutoStartMode: (mode: boolean) => void;
 
-  // 本次进程内自动执行（autostart / autoRunOnLaunch）的任务是否已成功启动过
-  // 用于更新重启后避免重复执行同一批自动任务
+  // 自动任务已启动或用户已在权限提示中取消，更新重启后不再重复分发
   autoTasksRanInSession: boolean;
   setAutoTasksRanInSession: (ran: boolean) => void;
 
