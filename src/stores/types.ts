@@ -474,8 +474,7 @@ export interface AppState {
   isAutoStartMode: boolean;
   setIsAutoStartMode: (mode: boolean) => void;
 
-  // 本次进程内自动执行（autostart / autoRunOnLaunch）的任务是否已成功启动过
-  // 用于更新重启后避免重复执行同一批自动任务
+  // 自动任务已启动或用户已在权限提示中取消，更新重启后不再重复分发
   autoTasksRanInSession: boolean;
   setAutoTasksRanInSession: (ran: boolean) => void;
 

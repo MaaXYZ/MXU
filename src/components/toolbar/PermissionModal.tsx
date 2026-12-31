@@ -19,6 +19,7 @@ async function cancelPermission(id: string) {
     // 先告知宿主，避免下一实例从桌面或 WebUI 提权时重放已取消的启动任务。
     try {
       await invoke('cancel_startup_tasks');
+      state.setAutoTasksRanInSession(true);
     } catch (err) {
       loggers.task.error('取消启动任务失败:', err);
       return;

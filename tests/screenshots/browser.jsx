@@ -1011,13 +1011,20 @@ async function probeDashboardQueue() {
   check('one native restart runs once when idle', restarts === 1 && nativePrompts.length === 2);
   escape();
   await settle();
-  check('declining a scheduled start leaves auto-run intact', !cancelledStartup);
+  check(
+    'declining a scheduled start leaves auto-run intact',
+    !cancelledStartup && !useAppStore.getState().autoTasksRanInSession,
+  );
 
   reply = deferred();
   await taskStartService.start(target, { startupRun: true });
   await scheduled(target);
   await scheduled(other);
   await waitFor(() => nativePrompts.length === 3);
+  check(
+    'a pending auto-run can retry after an update',
+    !useAppStore.getState().autoTasksRanInSession,
+  );
   const startup = reply;
   reply = deferred();
   startup.resolve(false);
@@ -1025,6 +1032,10 @@ async function probeDashboardQueue() {
   check(
     'cancelled auto-run is consumed before the next instance can restart',
     cancelledStartup && nativePrompts[3]?.includes('Other queue'),
+  );
+  check(
+    'an update restart also skips the cancelled auto-run',
+    useAppStore.getState().autoTasksRanInSession,
   );
   reply.resolve(true);
   await waitFor(() => restarts === 2);
