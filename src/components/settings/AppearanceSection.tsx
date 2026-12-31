@@ -1,6 +1,6 @@
 import { type CSSProperties, useMemo, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Globe, Palette, Image } from 'lucide-react';
+import { Check, ChevronRight, Globe, Palette, Image } from 'lucide-react';
 import clsx from 'clsx';
 import {
   DndContext,
@@ -229,8 +229,11 @@ export function AppearanceSection({
           ))}
         </div>
         {skinId === 'deepseek' && (
-          <details className="text-xs text-text-secondary">
-            <summary className="cursor-pointer">{t('settings.skinAssetLicense')}</summary>
+          <details className="group text-xs text-text-secondary">
+            <summary className="flex w-fit cursor-pointer list-none items-center gap-1 rounded-md px-1 py-1.5 hover:bg-bg-hover [&::-webkit-details-marker]:hidden">
+              <ChevronRight className="size-4 transition-transform group-open:rotate-90" />
+              {t('settings.skinAssetLicense')}
+            </summary>
             <pre className="mt-2 whitespace-pre-wrap break-all rounded-lg bg-bg-tertiary p-3 font-sans">
               {deepseekLicense}
             </pre>
@@ -271,7 +274,7 @@ export function AppearanceSection({
           onDragEnd={handleAccentDragEnd}
         >
           <SortableContext items={customAccentIds} strategy={rectSortingStrategy}>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
               {accentColors.map((accent) => {
                 const isSelected = accentColor === accent.name;
                 if (accent.isCustom) {
@@ -293,23 +296,21 @@ export function AppearanceSection({
                 return (
                   <button
                     key={accent.name}
+                    aria-pressed={isSelected}
                     onClick={() => setAccentColor(accent.name as AccentColor)}
                     className={clsx(
                       'relative flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium transition-colors bg-bg-tertiary border',
                       isSelected
-                        ? 'ring-2 ring-offset-2 ring-offset-bg-secondary border-transparent'
+                        ? 'ring-2 ring-accent ring-offset-2 ring-offset-bg-secondary border-transparent'
                         : 'border-border hover:bg-bg-hover',
                     )}
-                    style={
-                      isSelected
-                        ? ({ '--tw-ring-color': accent.color } as CSSProperties)
-                        : undefined
-                    }
                   >
                     <span
-                      className="w-4 h-4 rounded-full flex-shrink-0 border border-border-strong"
+                      className="grid place-items-center size-4 rounded-full shrink-0 border border-border-strong text-icon-on-accent"
                       style={{ backgroundColor: accent.color }}
-                    />
+                    >
+                      {isSelected && <Check className="size-3" strokeWidth={3} />}
+                    </span>
                     <span className="truncate text-text-secondary">{accent.label}</span>
                   </button>
                 );
@@ -372,18 +373,26 @@ export function AppearanceSection({
           {backgroundImage && (
             <div className="space-y-2">
               <div className="flex items-center justify-between">
-                <span className="text-sm text-text-secondary">
+                <label
+                  className="text-sm text-text-secondary"
+                  htmlFor="settings-background-opacity"
+                >
                   {t('settings.backgroundOpacity')}
+                </label>
+                <span className="text-sm text-text-primary font-medium tabular-nums">
+                  {backgroundOpacity}%
                 </span>
-                <span className="text-sm text-text-primary font-medium">{backgroundOpacity}%</span>
               </div>
               <input
+                id="settings-background-opacity"
                 type="range"
                 min="0"
                 max="100"
                 value={backgroundOpacity}
                 onChange={(e) => setBackgroundOpacity(Number(e.target.value))}
-                className="w-full"
+                aria-valuetext={`${backgroundOpacity}%`}
+                className="opacity-slider"
+                style={{ '--progress': `${backgroundOpacity}%` } as CSSProperties}
               />
             </div>
           )}

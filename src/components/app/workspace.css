@@ -266,10 +266,19 @@
 [data-skin-slot='sidebar'] {
   scrollbar-gutter: stable;
 }
+[data-skin-slot='connection'] .inspector-header {
+  flex-wrap: wrap;
+}
+[data-skin-slot='connection'] .inspector-title {
+  flex-shrink: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
 [data-skin-slot='connection'] .inspector-actions {
-  max-width: 60%;
+  max-width: 100%;
 }
 [data-skin-slot='connection'] .inspector-actions > div {
+  min-width: 0;
   flex-wrap: wrap;
   justify-content: flex-end;
 }

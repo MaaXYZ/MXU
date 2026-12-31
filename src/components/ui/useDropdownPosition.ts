@@ -6,6 +6,7 @@ interface DropdownPositionOptions {
   menuRef: RefObject<HTMLElement | null>;
   onClose: () => void;
   minWidth: number;
+  maxHeight?: number;
 }
 
 interface DropdownPosition {
@@ -18,7 +19,6 @@ interface DropdownPosition {
 
 const GAP = 4;
 const MARGIN = 8;
-const MAX_HEIGHT = 260;
 
 /** Portal 菜单右对齐触发器，空间不足时翻转，并限制在视口内。 */
 export function useDropdownPosition({
@@ -27,6 +27,7 @@ export function useDropdownPosition({
   menuRef,
   onClose,
   minWidth,
+  maxHeight = 260,
 }: DropdownPositionOptions) {
   const [position, setPosition] = useState<DropdownPosition | null>(null);
 
@@ -51,13 +52,13 @@ export function useDropdownPosition({
       const left = rect.right - width < MARGIN ? rect.left : rect.right - width;
       const below = innerHeight - rect.bottom - GAP - MARGIN;
       const above = rect.top - GAP - MARGIN;
-      const flip = below < MAX_HEIGHT && above > below;
+      const flip = below < maxHeight && above > below;
 
       setPosition({
         ...(flip ? { bottom: innerHeight - rect.top + GAP } : { top: rect.bottom + GAP }),
         left: Math.max(MARGIN, Math.min(left, innerWidth - width - MARGIN)),
         width,
-        maxHeight: Math.max(0, Math.min(MAX_HEIGHT, flip ? above : below)),
+        maxHeight: Math.max(0, Math.min(maxHeight, flip ? above : below)),
       });
     };
 
@@ -87,7 +88,7 @@ export function useDropdownPosition({
       document.removeEventListener('pointerdown', handleOutside);
       document.removeEventListener('focusin', handleOutside);
     };
-  }, [open, triggerRef, menuRef, onClose, minWidth]);
+  }, [open, triggerRef, menuRef, onClose, minWidth, maxHeight]);
 
   return position;
 }

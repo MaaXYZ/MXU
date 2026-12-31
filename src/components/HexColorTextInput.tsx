@@ -3,11 +3,13 @@ import clsx from 'clsx';
 import { isHexLike, normalizeHex } from '@/utils/color';
 
 export function HexColorTextInput({
+  label,
   value,
   onCommit,
   className,
   placeholder = '#4F46E5',
 }: {
+  label: string;
   value: string;
   onCommit: (normalized: string) => void;
   className?: string;
@@ -24,6 +26,7 @@ export function HexColorTextInput({
   return (
     <input
       type="text"
+      aria-label={label}
       value={raw}
       onChange={(e) => {
         const nextRaw = e.target.value;
@@ -52,7 +55,7 @@ export function HexColorTextInput({
           setRaw(committed.toUpperCase());
         }
       }}
-      className={clsx(className)}
+      className={clsx('min-w-0', className)}
       placeholder={placeholder}
       inputMode="text"
       autoComplete="off"

@@ -1,8 +1,9 @@
-import { useState, useEffect, useId, useRef, useCallback } from 'react';
+import { useState, useEffect, useId, useRef, useCallback, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Palette, X, AlertCircle } from 'lucide-react';
 
 import type { CustomAccent } from '@/themes';
+import { textOnFill } from '@/themes/contrast';
 import { ModalPortal, useModalFocusTrap } from '@/components/ui/Modal';
 import { ColorPickerPopover } from '../ColorPickerPopover';
 import { HexColorTextInput } from '../HexColorTextInput';
@@ -111,6 +112,7 @@ export function CustomAccentModal({
     const trimmedName = accentName.trim();
     if (!trimmedName) {
       setNameError(t('settings.customAccentNameRequired'));
+      nameInputRef.current?.focus();
       return;
     }
 
@@ -192,6 +194,8 @@ export function CustomAccentModal({
             </label>
             <input
               id={nameInputId}
+              aria-invalid={!!nameError}
+              aria-describedby={nameError ? `${nameInputId}-error` : undefined}
               ref={nameInputRef}
               type="text"
               value={accentName}
@@ -201,10 +205,14 @@ export function CustomAccentModal({
                 setNameError(null);
               }}
               placeholder={t('settings.accentNamePlaceholder')}
-              className="w-full px-4 py-2.5 rounded-lg bg-bg-tertiary border border-border text-sm text-text-primary placeholder:text-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent/50 transition-all"
+              className="w-full px-4 py-2.5 rounded-lg bg-bg-tertiary border border-border text-sm text-text-primary placeholder:text-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent/50 aria-invalid:border-error aria-invalid:ring-error/20 transition-colors"
             />
             {nameError && (
-              <p className="text-xs text-error mt-1 flex items-center gap-1">
+              <p
+                id={`${nameInputId}-error`}
+                role="alert"
+                className="text-xs text-error mt-1 flex items-center gap-1"
+              >
                 <AlertCircle className="w-3 h-3" />
                 {nameError}
               </p>
@@ -216,7 +224,7 @@ export function CustomAccentModal({
             <label className="block text-sm font-medium text-text-primary">
               {t('settings.accentColorConfig')}
             </label>
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 gap-4 min-[460px]:grid-cols-2">
               {/* 主色 */}
               <div className="space-y-2">
                 <label className="block text-xs font-medium text-text-secondary">
@@ -229,6 +237,7 @@ export function CustomAccentModal({
                     label={t('settings.accentMainColor')}
                   />
                   <HexColorTextInput
+                    label={t('settings.accentMainColor')}
                     value={accentMainColor}
                     onCommit={(normalized) => handleMainColorChange(normalized)}
                     className="flex-1 px-3 py-2 rounded-lg bg-bg-tertiary border border-border text-xs font-mono text-text-primary placeholder:text-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent/50 transition-all"
@@ -249,6 +258,7 @@ export function CustomAccentModal({
                     label={t('settings.accentHoverColor')}
                   />
                   <HexColorTextInput
+                    label={t('settings.accentHoverColor')}
                     value={accentHoverColor}
                     onCommit={(normalized) => setAccentHoverColor(normalized)}
                     className="flex-1 px-3 py-2 rounded-lg bg-bg-tertiary border border-border text-xs font-mono text-text-primary placeholder:text-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent/50 transition-all"
@@ -269,6 +279,7 @@ export function CustomAccentModal({
                     label={t('settings.accentLightColor')}
                   />
                   <HexColorTextInput
+                    label={t('settings.accentLightColor')}
                     value={accentLightColor}
                     onCommit={(normalized) => setAccentLightColor(normalized)}
                     className="flex-1 px-3 py-2 rounded-lg bg-bg-tertiary border border-border text-xs font-mono text-text-primary placeholder:text-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent/50 transition-all"
@@ -289,6 +300,7 @@ export function CustomAccentModal({
                     label={t('settings.accentLightDarkColor')}
                   />
                   <HexColorTextInput
+                    label={t('settings.accentLightDarkColor')}
                     value={accentLightDarkColor}
                     onCommit={(normalized) => setAccentLightDarkColor(normalized)}
                     className="flex-1 px-3 py-2 rounded-lg bg-bg-tertiary border border-border text-xs font-mono text-text-primary placeholder:text-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent/50 transition-all"
@@ -306,19 +318,15 @@ export function CustomAccentModal({
               <div className="flex flex-wrap items-center gap-3">
                 <button
                   type="button"
-                  className="px-4 py-2 rounded-lg text-sm font-medium transition-all duration-200 shadow-sm"
-                  style={{
-                    backgroundColor: accentMainColor,
-                    color: '#ffffff',
-                  }}
-                  onMouseEnter={(e) => {
-                    e.currentTarget.style.backgroundColor = accentHoverColor;
-                    e.currentTarget.style.transform = 'scale(1.02)';
-                  }}
-                  onMouseLeave={(e) => {
-                    e.currentTarget.style.backgroundColor = accentMainColor;
-                    e.currentTarget.style.transform = 'scale(1)';
-                  }}
+                  className="accent-action px-4 py-2 rounded-lg text-sm font-medium transition-colors shadow-sm"
+                  style={
+                    {
+                      '--color-accent': accentMainColor,
+                      '--color-accent-hover': accentHoverColor,
+                      '--color-on-accent': textOnFill(accentMainColor),
+                      '--color-on-accent-hover': textOnFill(accentHoverColor),
+                    } as CSSProperties
+                  }
                 >
                   {t('settings.accentPreviewMainButton')}
                 </button>
@@ -326,7 +334,7 @@ export function CustomAccentModal({
                   className="px-4 py-2 rounded-lg text-sm font-medium border border-border/50"
                   style={{
                     backgroundColor: accentLightColor,
-                    color: '#000000',
+                    color: textOnFill(accentLightColor),
                   }}
                 >
                   {t('settings.accentPreviewLightBg')}
@@ -335,7 +343,7 @@ export function CustomAccentModal({
                   className="px-4 py-2 rounded-lg text-sm font-medium border border-border/50"
                   style={{
                     backgroundColor: accentLightDarkColor,
-                    color: '#ffffff',
+                    color: textOnFill(accentLightDarkColor),
                   }}
                 >
                   {t('settings.accentPreviewDarkBg')}
