@@ -24,6 +24,17 @@ export function findSwitchCase(
   return cases.find((c) => targetNames.includes(c.name));
 }
 
+/** switch 的生效状态：没有保存值时按 default_case，未声明则取首个 case */
+export function isSwitchOn(
+  optionDef: OptionDefinition | undefined,
+  value: OptionValue | undefined,
+): boolean {
+  if (optionDef?.type !== 'switch') return false;
+  if (value?.type === 'switch') return value.value;
+  const defaultCase = optionDef.default_case || optionDef.cases[0]?.name || 'Yes';
+  return (YES_CASE_NAMES as readonly string[]).includes(defaultCase);
+}
+
 /**
  * 找出「当前选中且带子选项」的 case 列表，供渲染嵌套 option 使用。
  *
@@ -46,8 +57,7 @@ export function getSelectedCasesWithOptions(
   }
 
   if (optionDef.type === 'switch') {
-    const isChecked = value?.type === 'switch' ? value.value : false;
-    const matched = findSwitchCase(optionDef.cases, isChecked);
+    const matched = findSwitchCase(optionDef.cases, isSwitchOn(optionDef, value));
     return matched && hasNestedOption(matched) ? [matched] : [];
   }
 

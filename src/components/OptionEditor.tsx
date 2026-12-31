@@ -8,7 +8,7 @@ import { findMxuOptionByKey, getMxuInputUi, type MxuInputUi } from '@/types/spec
 import clsx from 'clsx';
 import { Info, AlertCircle, Loader2, FileText, Link, ChevronRight } from 'lucide-react';
 import { getInterfaceLangKey } from '@/i18n';
-import { getSelectedCasesWithOptions, findSwitchCase } from '@/utils/optionHelpers';
+import { getSelectedCasesWithOptions, findSwitchCase, isSwitchOn } from '@/utils/optionHelpers';
 import { isPasswordInput } from '@/utils/passwordOptionValues';
 import { getCheckboxMaxCount, getCheckboxMinCount } from '@/utils/checkboxOptionValidation';
 import { SwitchButton, TextInput, FileInput, TimeInput, HotkeyInput } from './FormControls';
@@ -573,7 +573,7 @@ export function OptionEditor({
 
   // Switch 类型
   if (optionDef.type === 'switch') {
-    const isChecked = effectiveValue?.type === 'switch' ? effectiveValue.value : false;
+    const isChecked = isSwitchOn(optionDef, effectiveValue);
     const handleToggleSwitch = () => {
       if (effectiveDisabled) return;
       commitOptionValue({
