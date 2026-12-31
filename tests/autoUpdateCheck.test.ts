@@ -41,6 +41,7 @@ function createCheck() {
   });
   const requests: CheckAndDownloadOptions[] = [];
   const results: UpdateInfo[] = [];
+  const retainedPackageCdkErrors: number[] = [];
   const dependencies: Dependencies = {
     getState: () => state,
     checkAndPrepareDownload: (options) => {
@@ -48,6 +49,7 @@ function createCheck() {
       return pending;
     },
     onResult: (result) => results.push(result),
+    onRetainedPackageCdkError: (code) => retainedPackageCdkErrors.push(code),
   };
 
   return {
@@ -55,6 +57,7 @@ function createCheck() {
     dependencies,
     requests,
     results,
+    retainedPackageCdkErrors,
     resolve,
     reject,
     get state() {
@@ -235,4 +238,62 @@ test('starting a manual retry while checking preserves the active installer', as
   await req;
   assert.equal(check.requests.length, 1);
   assert.deepEqual(check.results, []);
+});
+
+for (const code of [7001, 7003] as const) {
+  test(`CDK error ${code} notifies separately without replacing a retained DMG`, async () => {
+    const check = createCheck();
+    const failed = { ...update, versionName: 'v2.0.0' };
+    const failedInstall = { version: failed.versionName, dmg: true };
+    check.setState({
+      updateInfo: failed,
+      failedInstall,
+      downloadStatus: 'completed',
+      installStatus: 'failed',
+    });
+    const error = { ...update, downloadUrl: undefined, errorCode: code };
+    await runAutoUpdateCheck(check.project, {
+      ...check.dependencies,
+      checkAndPrepareDownload: async () => error,
+    });
+    assert.deepEqual(check.retainedPackageCdkErrors, [code]);
+    assert.deepEqual(check.results, []);
+    assert.equal(check.state.updateInfo, failed);
+    assert.equal(check.state.failedInstall, failedInstall);
+    assert.equal(check.state.downloadStatus, 'completed');
+    assert.equal(check.state.installStatus, 'failed');
+    assert.equal(check.state.updateCheckLoading, false);
+    await runAutoUpdateCheck(check.project, {
+      ...check.dependencies,
+      checkAndPrepareDownload: async () => update,
+    });
+    assert.deepEqual(check.results, [update]);
+  });
+}
+
+test('a stale CDK error is not shown when the key changes during a check', async () => {
+  const check = createCheck();
+  const failed = { ...update, versionName: 'v2.0.0' };
+  check.setState({
+    updateInfo: failed,
+    failedInstall: { version: failed.versionName, dmg: true },
+    downloadStatus: 'completed',
+    installStatus: 'failed',
+  });
+  const request = runAutoUpdateCheck(check.project, check.dependencies);
+  check.setState({ mirrorChyanSettings: { cdk: 'replacement', channel: 'stable' } });
+  check.resolve({ ...update, downloadUrl: undefined, errorCode: 7001 });
+  await request;
+  assert.deepEqual(check.retainedPackageCdkErrors, []);
+  assert.deepEqual(check.results, []);
+});
+
+test('CDK error without retained DMG follows the ordinary result path', async () => {
+  const check = createCheck();
+  const request = runAutoUpdateCheck(check.project, check.dependencies);
+  const error = { ...update, downloadUrl: undefined, errorCode: 7003 };
+  check.resolve(error);
+  await request;
+  assert.deepEqual(check.retainedPackageCdkErrors, []);
+  assert.deepEqual(check.results, [error]);
 });

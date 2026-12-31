@@ -1,3 +1,46 @@
+/* Keep the full slider hit area around a slim track. */
+.opacity-slider {
+  width: 100%;
+  height: 1.75rem;
+  cursor: pointer;
+  accent-color: var(--color-accent);
+}
+
+@media (forced-colors: none) {
+  .opacity-slider {
+    appearance: none;
+    --thumb-border: var(--color-accent-text);
+    background: linear-gradient(
+        to right,
+        var(--color-accent-text) var(--progress),
+        var(--color-bg-active) var(--progress)
+      )
+      center / 100% 0.25rem no-repeat;
+    border-radius: var(--radius-sm);
+  }
+  .opacity-slider:is(:hover, :active) {
+    --thumb-border: var(--color-text-primary);
+  }
+  .opacity-slider::-webkit-slider-thumb {
+    appearance: none;
+    width: 1rem;
+    height: 1rem;
+    border-radius: 50%;
+    background: var(--color-bg-secondary);
+    border: 2px solid var(--thumb-border);
+    box-shadow: var(--shadow-sm);
+  }
+  .opacity-slider::-moz-range-thumb {
+    box-sizing: border-box;
+    width: 1rem;
+    height: 1rem;
+    border-radius: 50%;
+    background: var(--color-bg-secondary);
+    border: 2px solid var(--thumb-border);
+    box-shadow: var(--shadow-sm);
+  }
+}
+
 /* The character stickers sit inside the standard task panel. */
 .skin-choice-preview {
   --choice-bg: #edf0f3;

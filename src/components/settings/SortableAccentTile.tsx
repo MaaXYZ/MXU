@@ -1,6 +1,6 @@
 import { type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Pencil, Trash2 } from 'lucide-react';
+import { Check, Pencil, Trash2 } from 'lucide-react';
 import clsx from 'clsx';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
@@ -25,7 +25,15 @@ export function SortableAccentTile({
   onDelete,
 }: SortableAccentTileProps) {
   const { t } = useTranslation();
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+  const {
+    attributes,
+    listeners,
+    setNodeRef,
+    setActivatorNodeRef,
+    transform,
+    transition,
+    isDragging,
+  } = useSortable({
     id: customAccent.id,
   });
   const style: CSSProperties = {
@@ -38,36 +46,37 @@ export function SortableAccentTile({
     <div
       ref={setNodeRef}
       style={style}
-      onClick={onSelect}
-      onKeyDown={(event) => {
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault();
-          onSelect();
-        }
-      }}
       className={clsx(
-        'relative group flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium transition-colors bg-bg-tertiary border',
+        'relative group flex items-center rounded-lg text-sm font-medium transition-colors bg-bg-tertiary border',
         isSelected
-          ? 'ring-2 ring-offset-2 ring-offset-bg-secondary border-transparent'
+          ? 'ring-2 ring-accent ring-offset-2 ring-offset-bg-secondary border-transparent'
           : 'border-border hover:bg-bg-hover',
         isDragging && 'cursor-grabbing',
       )}
-      {...attributes}
-      {...(listeners ?? {})}
     >
-      <span
-        className="w-4 h-4 rounded-full flex-shrink-0 border border-border-strong"
-        style={{ backgroundColor: accent.color }}
-      />
-      <span className="truncate text-text-secondary pr-10">{accent.label}</span>
+      <button
+        ref={setActivatorNodeRef}
+        type="button"
+        onClick={onSelect}
+        {...attributes}
+        {...listeners}
+        aria-pressed={isSelected}
+        title={accent.label}
+        className="flex w-full items-center gap-2 rounded-lg py-2 pl-3 pr-12"
+      >
+        <span
+          className="grid place-items-center size-4 rounded-full shrink-0 border border-border-strong text-icon-on-accent"
+          style={{ backgroundColor: accent.color }}
+        >
+          {isSelected && <Check className="size-3" strokeWidth={3} />}
+        </span>
+        <span className="truncate text-text-secondary">{accent.label}</span>
+      </button>
 
       <div className="absolute right-1 top-1/2 -translate-y-1/2 flex items-center gap-1 row-action group-focus-within:opacity-100 transition-opacity">
         <button
           type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onEdit();
-          }}
+          onClick={onEdit}
           className="p-1 rounded-md text-text-muted hover:text-text-secondary hover:bg-bg-hover"
           title={t('settings.editCustomAccent')}
         >
@@ -75,10 +84,7 @@ export function SortableAccentTile({
         </button>
         <button
           type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onDelete();
-          }}
+          onClick={onDelete}
           className="p-1 rounded-md text-text-muted hover:text-error hover:bg-error/10"
           title={t('settings.deleteCustomAccent')}
         >
