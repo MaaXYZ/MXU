@@ -9,6 +9,7 @@ import { NotificationSection } from '@/components/settings/NotificationSection';
 import { listenForPushTasks } from '@/services/notificationService';
 import {
   captureRunLog,
+  clearRunHistory,
   getPendingRunSave,
   initRunHistoryRecorder,
   loadRunHistory,
@@ -1442,6 +1443,9 @@ async function probePushTasks() {
   const requests = [];
   const replies = [];
   const history = [];
+  const clearHistory = () => {
+    history.length = 0;
+  };
   let delayedResponse;
   let runtime = deferred();
   let delayed = deferred();
@@ -1450,9 +1454,11 @@ async function probePushTasks() {
     (cmd, args) => {
       if (cmd === 'maa_get_all_states') return runtime.promise;
       if (cmd === 'get_run_history' && args.instanceId === instanceId) return history;
+      if (cmd === 'clear_run_history' && args.instanceId === instanceId) return clearHistory();
       if (cmd === 'save_run_history' && args.instanceId === instanceId) {
         // 后端按首次写入的顺序保留记录，同一轮的最终结果原位覆盖。
         const index = history.findIndex((record) => record.id === args.record.id);
+        if (args.updateOnly && index < 0) return;
         history[index < 0 ? history.length : index] = structuredClone(args.record);
       }
       if (cmd === 'read_local_file') return delayed.promise.then(() => args.filename);
@@ -1870,7 +1876,7 @@ async function probePushTasks() {
     await refresh();
     unsubscribe();
     delayed.resolve();
-    await waitFor(() => history.at(-1)?.id === fresh.runId);
+    await getPendingRunSave(instanceId);
     check(
       'a late running snapshot cannot reopen a completed WebUI run or block a fresh refresh',
       !reopenedRun && useAppStore.getState().instances[1].isRunning && history.length === 3,
@@ -1947,6 +1953,27 @@ async function probePushTasks() {
         latest.tasks[0].status === 'succeeded' &&
         previous.logs.some((log) => log.taskId === 14 && log.message === 'previous.txt'),
     );
+
+    // WebUI 直接清空后端历史。两端都不能让旧日志恢复已清空的记录或删除新一轮。
+    for (const client of ['WebUI', 'desktop']) {
+      delayed = deferred();
+      markRunTaskStarted(instanceId, 18, 'work');
+      callback(message, { task_id: 18, focus: { [message]: './cleared.txt' } }, instanceId);
+      markRunTaskFinished(instanceId, 18, 'succeeded');
+      state.completeTaskRun(instanceId);
+      await settle();
+      const cleared = client === 'WebUI' ? clearHistory() : clearRunHistory(instanceId);
+      await settle();
+      markRunTaskStarted(instanceId, 19, 'next');
+      markRunTaskFinished(instanceId, 19, 'succeeded');
+      state.completeTaskRun(instanceId);
+      delayed.resolve();
+      await Promise.all([cleared, getPendingRunSave(instanceId)]);
+      check(
+        `${client} history clear discards pending logs and keeps the next run`,
+        history.length === 1 && history[0].tasks[0].maaTaskId === 19,
+      );
+    }
 
     // WebUI 拿不到渠道映射。重开后由桌面端用原有的私有设置恢复选中项。
     const { captureConfigForDraft } = await import('@/stores/appStore');

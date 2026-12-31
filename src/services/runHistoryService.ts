@@ -73,8 +73,8 @@ interface RecorderStore {
 
 interface PendingSave {
   run: ActiveRun;
+  initialWrite: Promise<void>;
   saved: Promise<void>;
-  flush: () => Promise<void>;
 }
 
 const activeRuns = new Map<string, ActiveRun>();
@@ -167,19 +167,19 @@ function buildRecord(
   };
 }
 
-async function saveRecord(instanceId: string, record: RunHistoryRecord): Promise<void> {
+async function saveRecord(instanceId: string, record: RunHistoryRecord, updateOnly = false) {
   try {
-    await invoke('save_run_history', { instanceId, record });
+    await invoke('save_run_history', { instanceId, record, updateOnly });
     window.dispatchEvent(new CustomEvent(RUN_HISTORY_UPDATED_EVENT, { detail: { instanceId } }));
   } catch (err) {
     log.warn('保存运行历史失败:', err);
   }
 }
 
-/** 自动退出或清空历史前，等待这个实例的写入完成。 */
-export function getPendingRunSave(instanceId: string) {
+/** 清空只等已有记录首次写入，退出时还要等异步日志补齐。 */
+export function getPendingRunSave(instanceId: string, stage: 'initialWrite' | 'saved' = 'saved') {
   const queue = pendingSaves.get(instanceId);
-  return queue?.[queue.length - 1]?.saved;
+  return queue?.[queue.length - 1]?.[stage];
 }
 
 /** 短队列可能在桌面端首次同步 isRunning 前就已结束，后端完成事件也要收尾。 */
@@ -201,15 +201,14 @@ function queueRunSave(instanceId: string, run: ActiveRun, state: AppState, finis
   const queue = pendingSaves.get(instanceId) ?? [];
   const previous = queue[queue.length - 1];
   const write = () => saveRecord(instanceId, record);
-  // 后端按首次写入排序。关机前按顺序先保存已有进度，不等日志解析超时。
-  let firstWrite: Promise<void> | undefined;
-  const flush = () => (firstWrite ??= previous ? previous.flush().then(write) : write());
-  const ready = finished ? drainRunLogs(run) : flush();
-  const saved = Promise.all([previous?.saved, ready]).then(() => {
-    // 提前保存过的记录在日志补齐后用同一 ID 原位更新。
-    if (finished) return firstWrite ? firstWrite.then(write) : flush();
+  // 按实例顺序立即写入已有进度，电脑操作和下一轮都不必等日志解析。
+  const initialWrite = previous ? previous.initialWrite.then(write) : write();
+  const pending = finished && run.pendingLogs.size > 0 ? drainRunLogs(run) : null;
+  const saved = Promise.all([previous?.saved, initialWrite, pending]).then(() => {
+    // 迟到日志只能补入原记录，不能重新插入已被 WebUI 清空或超出条数限制的记录。
+    if (pending) return saveRecord(instanceId, record, true);
   });
-  queue.push({ run, saved, flush });
+  queue.push({ run, initialWrite, saved });
   pendingSaves.set(instanceId, queue);
   void saved.then(() => {
     queue.shift();
@@ -411,7 +410,7 @@ export async function loadRunHistory(instanceId: string): Promise<RunHistoryReco
 
 export async function clearRunHistory(instanceId: string): Promise<void> {
   if (isTauri()) {
-    await getPendingRunSave(instanceId);
+    await getPendingRunSave(instanceId, 'initialWrite');
     await invoke('clear_run_history', { instanceId });
   } else {
     await apiDelete(`/history/${encodeURIComponent(instanceId)}`);
