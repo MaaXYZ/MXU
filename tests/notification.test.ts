@@ -183,7 +183,7 @@ test('默认标题取项目名，正文按时间输出可读日志，隐藏调�
     const logs = [
       entry('任务开始: 市场'),
       entry('[DEBUG] 识别细节', 'agent'),
-      entry('[INFO] [市场] 已购买', 'agent'),
+      entry('[DEBUG] 开始识别\r\n[ERROR] 领取失败\n  [trace] 细节\n[INFO] [市场] 已购买', 'agent'),
       entry('余额不足\n明日再试', 'warning'),
       entry('登录失败 TEST-SECRET', 'error'),
     ];
@@ -191,8 +191,9 @@ test('默认标题取项目名，正文按时间输出可读日志，隐藏调�
     assert.equal(result.title, 'MXU 通知推送');
     assert.match(result.content, /^同名 \(b\) · 成功 1\/2 · 用时 1分05秒\n失败任务：出错\n\n/);
     assert.match(result.content, /\[\d\d:\d\d:\d\d\] › 任务开始: 市场/);
+    assert.match(result.content, /· \[ERROR\] 领取失败\n    \[INFO\] \[市场\] 已购买/);
     assert.match(result.content, /已购买[\s\S]*⚠ 余额不足\n    明日再试[\s\S]*✗ 登录失败 \*{6}/);
-    assert.doesNotMatch(JSON.stringify(result), /TEST-SECRET|DEBUG|识别细节/);
+    assert.doesNotMatch(JSON.stringify(result), /TEST-SECRET|DEBUG|TRACE|识别细节/i);
     const custom = buildPushMessage(defaultTask, profiles, 'App', progress, i18n.t, {
       ...defaultDelivery,
       customTitle: true,

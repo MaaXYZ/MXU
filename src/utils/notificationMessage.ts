@@ -25,11 +25,15 @@ const logMarks = { info: '›', success: '✓', warning: '⚠', error: '✗', ag
 const MAX_LOG_BYTES = 1536;
 
 function formatLog(entry: RunHistoryLog, excluded: string[]) {
-  const text = (entry.html ? htmlToPlainText(entry.html) : entry.message).trim();
-  if (!text || (entry.type === 'agent' && /^\[(DEBUG|TRACE)\]/i.test(text))) return '';
-  if (excluded.some((keyword) => text.includes(keyword))) return '';
+  const text = entry.html ? htmlToPlainText(entry.html) : entry.message;
+  const lines = text.split(/\r?\n/);
+  // Agent 会把多行输出合并成一条日志，只移除其中的调试行。
+  const visible =
+    entry.type === 'agent' ? lines.filter((line) => !/^\s*\[(DEBUG|TRACE)\]/i.test(line)) : lines;
+  const content = visible.join('\n    ').trim();
+  if (!content || excluded.some((keyword) => content.includes(keyword))) return '';
   const time = formatLogTime(new Date(entry.timestamp));
-  return `[${time}] ${logMarks[entry.type]} ${text.replace(/\r?\n/g, '\n    ')}`;
+  return `[${time}] ${logMarks[entry.type]} ${content}`;
 }
 
 /** 从最近的日志向前取，展示时恢复执行顺序。先脱敏再截断，避免截出部分凭据。 */

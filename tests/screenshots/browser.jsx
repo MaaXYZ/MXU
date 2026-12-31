@@ -1795,7 +1795,8 @@ async function probePushTasks() {
     runtime = deferred();
     append(instanceId, 'quick work');
     const message = 'Node.Action.Succeeded';
-    callback(message, { task_id: 5, focus: { [message]: './focus.txt' } }, instanceId);
+    // Agent 通过 Context::run_task 执行的子流水线使用独立 ID，日志仍属于任务 5。
+    callback(message, { task_id: 105, focus: { [message]: './focus.txt' } }, instanceId);
     await emit('maa-agent-output', {
       instance_id: instanceId,
       stream: 'stdout',
@@ -1878,6 +1879,7 @@ async function probePushTasks() {
       'history saves final Focus and Agent logs in the original run, in queue order',
       history.length === 3 &&
         history[1].id === quick.runId &&
+        history[1].logs.some((log) => log.taskId === 5 && log.message === 'focus.txt') &&
         ['last.txt', 'end.txt'].every((name) =>
           history[1].logs.some((log) => log.taskId === 8 && log.message === name),
         ) &&

@@ -272,7 +272,10 @@ export function initRunHistoryRecorder(store: RecorderStore) {
 /** Focus 和 Agent 内容可能异步读取文件。在开始解析时确定归属。 */
 export function getRunLogContext(instanceId: string, taskId?: number) {
   const run = activeRuns.get(instanceId);
-  return { runId: run?.id ?? null, taskId: taskId ?? run?.currentTaskId ?? undefined };
+  // Context::run_task 的子流水线有独立 ID，未登记的 ID 归入当前外层任务。
+  const queued =
+    taskId !== undefined && (run?.taskStatus.has(taskId) || run?.mapping[taskId] !== undefined);
+  return { runId: run?.id ?? null, taskId: queued ? taskId : (run?.currentTaskId ?? taskId) };
 }
 
 /** 跟踪已经收到、仍在解析的日志，直到 addLog 写入完成。 */
