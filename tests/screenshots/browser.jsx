@@ -9,7 +9,9 @@ import { NotificationSection } from '@/components/settings/NotificationSection';
 import { listenForPushTasks } from '@/services/notificationService';
 import {
   captureRunLog,
+  getPendingRunSave,
   initRunHistoryRecorder,
+  loadRunHistory,
   markRunTaskFinished,
   markRunTaskStarted,
 } from '@/services/runHistoryService';
@@ -33,6 +35,7 @@ import { maaService } from '@/services/maaService';
 import { taskStartService } from '@/services/taskStartService';
 import {
   MXU_LAUNCH_TASK_NAME,
+  MXU_POWER_ENTRY,
   MXU_PUSH_ENTRY,
   MXU_PUSH_TASK_NAME,
   MXU_SLEEP_TASK_NAME,
@@ -1446,8 +1449,11 @@ async function probePushTasks() {
   mockIPC(
     (cmd, args) => {
       if (cmd === 'maa_get_all_states') return runtime.promise;
+      if (cmd === 'get_run_history' && args.instanceId === instanceId) return history;
       if (cmd === 'save_run_history' && args.instanceId === instanceId) {
-        history.push(structuredClone(args.record));
+        // 后端按首次写入的顺序保留记录，同一轮的最终结果原位覆盖。
+        const index = history.findIndex((record) => record.id === args.record.id);
+        history[index < 0 ? history.length : index] = structuredClone(args.record);
       }
       if (cmd === 'read_local_file') return delayed.promise.then(() => args.filename);
       if (cmd === 'plugin:http|fetch') return requests.push(args.clientConfig);
@@ -1903,6 +1909,29 @@ async function probePushTasks() {
         history[5].tasks.map((item) => item.maaTaskId).join() === '12,13' &&
         history[5].tasks.every((item) => item.status === 'cancelled') &&
         history[5].tasks[1].name === firstCard.taskName,
+    );
+
+    // 上一轮仍在读取日志，下一轮的电脑操作会在任务开始时提前保存。
+    delayed = deferred();
+    markRunTaskStarted(instanceId, 14, 'last');
+    callback(message, { task_id: 14, focus: { [message]: './previous.txt' } }, instanceId);
+    markRunTaskFinished(instanceId, 14, 'succeeded');
+    state.completeTaskRun(instanceId);
+    callback('Tasker.Task.Starting', { task_id: 15, entry: MXU_POWER_ENTRY }, instanceId);
+    await settle();
+    const [early] = await loadRunHistory(instanceId);
+    markRunTaskFinished(instanceId, 15, 'succeeded');
+    state.completeTaskRun(instanceId);
+    delayed.resolve();
+    await getPendingRunSave(instanceId);
+    const [latest, previous] = await loadRunHistory(instanceId);
+    check(
+      'power task checkpoints and final records keep the newest run first',
+      early.tasks[0].maaTaskId === 15 &&
+        early.tasks[0].status === 'running' &&
+        latest.id === early.id &&
+        latest.tasks[0].status === 'succeeded' &&
+        previous.logs.some((log) => log.taskId === 14 && log.message === 'previous.txt'),
     );
     render(null);
     maaService.onCallback = onCallback;

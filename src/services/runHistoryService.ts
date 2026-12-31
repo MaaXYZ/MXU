@@ -70,8 +70,14 @@ interface RecorderStore {
   subscribe: (listener: (state: AppState, prevState: AppState) => void) => () => void;
 }
 
+interface PendingSave {
+  run: ActiveRun;
+  saved: Promise<void>;
+  flush: () => Promise<void>;
+}
+
 const activeRuns = new Map<string, ActiveRun>();
-const pendingSaves = new Map<string, { run: ActiveRun; saved: Promise<void> }[]>();
+const pendingSaves = new Map<string, PendingSave[]>();
 let recorderStore: RecorderStore | null = null;
 
 function ensureRun(instanceId: string): ActiveRun | null {
@@ -167,7 +173,7 @@ async function saveRecord(instanceId: string, record: RunHistoryRecord): Promise
   }
 }
 
-/** 自动退出或清空历史前，等待这个实例已结束的运行写入。 */
+/** 自动退出或清空历史前，等待这个实例的写入完成。 */
 export function getPendingRunSave(instanceId: string) {
   const queue = pendingSaves.get(instanceId);
   return queue?.[queue.length - 1]?.saved;
@@ -183,14 +189,24 @@ export function finishRun(instanceId: string, state: AppState, completed?: Compl
     run.mapping = completed.mappings;
     run.statuses = completed.statuses;
   }
-  // 固定结束时间和任务结果。下一轮可以立即开始，旧日志只按原运行 ID 补入。
-  const record = buildRecord(instanceId, run, state, true);
+  queueRunSave(instanceId, run, state, true);
+}
+
+function queueRunSave(instanceId: string, run: ActiveRun, state: AppState, finished: boolean) {
+  // 固定任务状态和时间，异步日志仍按原运行 ID 补入。
+  const record = buildRecord(instanceId, run, state, finished);
   const queue = pendingSaves.get(instanceId) ?? [];
-  // 并行解析各轮日志，按结束顺序写入，避免短队列排到上一轮前面。
-  const saved = Promise.all([getPendingRunSave(instanceId), drainRunLogs(run)]).then(() =>
-    saveRecord(instanceId, record),
-  );
-  queue.push({ run, saved });
+  const previous = queue[queue.length - 1];
+  const write = () => saveRecord(instanceId, record);
+  // 后端按首次写入排序。关机前按顺序先保存已有进度，不等日志解析超时。
+  let firstWrite: Promise<void> | undefined;
+  const flush = () => (firstWrite ??= previous ? previous.flush().then(write) : write());
+  const ready = finished ? drainRunLogs(run) : flush();
+  const saved = Promise.all([previous?.saved, ready]).then(() => {
+    // 提前保存过的记录在日志补齐后用同一 ID 原位更新。
+    if (finished) return firstWrite ? firstWrite.then(write) : flush();
+  });
+  queue.push({ run, saved, flush });
   pendingSaves.set(instanceId, queue);
   void saved.then(() => {
     queue.shift();
@@ -379,7 +395,7 @@ export function getRunProgress(instanceId: string, taskId: number): RunProgress 
 export function flushRunHistory(instanceId: string) {
   const run = activeRuns.get(instanceId);
   if (!run || !recorderStore) return;
-  void saveRecord(instanceId, buildRecord(instanceId, run, recorderStore.getState(), false));
+  queueRunSave(instanceId, run, recorderStore.getState(), false);
 }
 
 /** 读取实例的运行历史，最新的在前 */
