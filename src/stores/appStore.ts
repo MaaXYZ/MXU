@@ -58,7 +58,6 @@ import {
   collectPasswordPlaintexts,
 } from '@/utils/passwordOptionValues';
 import { loggers } from '@/utils/logger';
-import { findSwitchCase } from '@/utils/optionHelpers';
 import { create } from 'zustand';
 import { generateTaskPipelineOverride } from '@/utils/pipelineOverride';
 import { subscribeWithSelector } from 'zustand/middleware';
@@ -88,6 +87,7 @@ import {
 import { captureRunLog } from '@/services/runHistoryService';
 import { cacheTaskEnabledForController } from '@/utils/taskControllerCache';
 import { TaskViewStateSync } from '@/utils/taskViewStateSync';
+import { detectNewTaskOptions } from '@/utils/taskOptionChanges';
 import { isPresetCompatible } from '@/utils/presetCompatibility';
 import { setLogSecretProvider, redactLogText } from '@/utils/logSecrets';
 // 从独立模块导入类型和辅助函数
@@ -795,6 +795,8 @@ export const useAppStore = create<AppState>()(
               optionValues[optionKey] = converted;
             }
           }
+          // 预设可能选中非默认分支，补齐该分支下的嵌套选项
+          initializeAllOptionValues(optionKeys ?? [], pi.option, optionValues);
         }
         return {
           id: generateId(),
@@ -1099,39 +1101,8 @@ export const useAppStore = create<AppState>()(
 
               const newOptionValues = { ...t.optionValues, [optionKey]: value };
 
-              // 当选项值改变时，初始化新的嵌套选项
-              if (pi?.option) {
-                const optDef = pi.option[optionKey];
-                if (
-                  optDef &&
-                  (optDef.type === 'switch' || optDef.type === 'select' || !optDef.type) &&
-                  'cases' in optDef
-                ) {
-                  let selectedCase;
-
-                  if (optDef.type === 'switch') {
-                    const isChecked = value.type === 'switch' && value.value;
-                    selectedCase = findSwitchCase(optDef.cases, isChecked);
-                  } else {
-                    const caseName =
-                      value.type === 'select' ? value.caseName : optDef.cases?.[0]?.name;
-                    selectedCase = optDef.cases?.find((c) => c.name === caseName);
-                  }
-
-                  // 初始化嵌套选项（如果尚未初始化）
-                  if (selectedCase?.option && selectedCase.option.length > 0) {
-                    for (const nestedKey of selectedCase.option) {
-                      if (!newOptionValues[nestedKey]) {
-                        const nestedDef = pi.option[nestedKey];
-                        if (nestedDef) {
-                          const nestedValues = initializeAllOptionValues([nestedKey], pi.option);
-                          Object.assign(newOptionValues, nestedValues);
-                        }
-                      }
-                    }
-                  }
-                }
-              }
+              // 当选项值改变时，补齐新选中分支下的嵌套选项
+              if (pi?.option) initializeAllOptionValues([optionKey], pi.option, newOptionValues);
 
               const updated = { ...t, optionValues: newOptionValues };
               if (
@@ -1154,35 +1125,8 @@ export const useAppStore = create<AppState>()(
       set((state) => {
         const newValues = { ...state.globalOptionValues, [optionKey]: value };
 
-        // 当选项值改变时，初始化新的嵌套选项（与 setTaskOptionValue 逻辑一致）
-        if (pi?.option) {
-          const optDef = pi.option[optionKey];
-          if (
-            optDef &&
-            (optDef.type === 'switch' || optDef.type === 'select' || !optDef.type) &&
-            'cases' in optDef
-          ) {
-            let selectedCase;
-            if (optDef.type === 'switch') {
-              const isChecked = value.type === 'switch' && value.value;
-              selectedCase = findSwitchCase(optDef.cases, isChecked);
-            } else {
-              const caseName = value.type === 'select' ? value.caseName : optDef.cases?.[0]?.name;
-              selectedCase = optDef.cases?.find((c) => c.name === caseName);
-            }
-
-            if (selectedCase?.option && selectedCase.option.length > 0) {
-              for (const nestedKey of selectedCase.option) {
-                if (!newValues[nestedKey]) {
-                  const nestedDef = pi.option[nestedKey];
-                  if (nestedDef) {
-                    Object.assign(newValues, initializeAllOptionValues([nestedKey], pi.option));
-                  }
-                }
-              }
-            }
-          }
-        }
+        // 当选项值改变时，补齐新选中分支下的嵌套选项
+        if (pi?.option) initializeAllOptionValues([optionKey], pi.option, newValues);
 
         return { globalOptionValues: newValues };
       });
@@ -1525,6 +1469,23 @@ export const useAppStore = create<AppState>()(
       })),
     clearNewTaskNames: () => set({ newTaskNames: [] }),
 
+    knownTaskOptions: {},
+    newTaskOptions: {},
+    markTaskOptionsRead: (taskName) =>
+      set((state) => {
+        const added = state.newTaskOptions[taskName];
+        if (!Array.isArray(added) || !added.length) return state;
+        const newTaskOptions = { ...state.newTaskOptions };
+        delete newTaskOptions[taskName];
+        return {
+          newTaskOptions,
+          knownTaskOptions: {
+            ...state.knownTaskOptions,
+            [taskName]: [...state.knownTaskOptions[taskName], ...added],
+          },
+        };
+      }),
+
     // 国际化文本解析
     resolveI18nText: (text, lang) => {
       if (!text) return '';
@@ -1615,14 +1576,11 @@ export const useAppStore = create<AppState>()(
                 pi,
                 get().projectInterface?.name,
               );
-              const defaultValues =
-                pretaskItem?.option && pi?.option
-                  ? initializeAllOptionValues(pretaskItem.option, pi.option)
-                  : {};
-              const mergedValues = {
-                ...defaultValues,
-                ...cleanedValues,
-              };
+              const mergedValues = initializeAllOptionValues(
+                pretaskItem?.option ?? [],
+                pi?.option ?? {},
+                cleanedValues,
+              );
               return {
                 id: t.id,
                 taskName: t.taskName,
@@ -1641,16 +1599,12 @@ export const useAppStore = create<AppState>()(
               pi,
               get().projectInterface?.name,
             );
-            // 为缺失的 option 添加默认值（根据 default_case）
-            const defaultValues =
-              taskDef?.option && pi?.option
-                ? initializeAllOptionValues(taskDef.option, pi.option)
-                : {};
-            // 用户保存的值优先，缺失的使用默认值
-            const mergedValues = {
-              ...defaultValues,
-              ...cleanedValues,
-            };
+            // 用户保存的值优先，缺失的使用默认值（根据 default_case）
+            const mergedValues = initializeAllOptionValues(
+              taskDef?.option ?? [],
+              pi?.option ?? {},
+              cleanedValues,
+            );
             return {
               id: t.id,
               taskName: t.taskName,
@@ -1850,22 +1804,16 @@ export const useAppStore = create<AppState>()(
         })),
         // 记录新增任务，并在有新增时自动展开添加任务面板
         newTaskNames: detectedNewTaskNames,
+        ...detectNewTaskOptions(pi, config, instances),
         showAddTaskPanel: detectedNewTaskNames.length > 0,
         // v2.3.0: 恢复预设初始化标记
         presetInitialized: config.presetInitialized ?? false,
-        // 全局任务设置值：以 global_option 的默认值为基底，合并已保存值（保存值优先）
-        globalOptionValues: (() => {
-          const globalKeys = pi?.global_option;
-          const projectName = pi?.name;
-          if (!globalKeys || globalKeys.length === 0 || !pi?.option) {
-            return restoreOptionValuesFromConfig(config.globalOptionValues || {}, pi, projectName);
-          }
-          const defaults = initializeAllOptionValues(globalKeys, pi.option);
-          return {
-            ...defaults,
-            ...restoreOptionValuesFromConfig(config.globalOptionValues || {}, pi, projectName),
-          };
-        })(),
+        // 全局任务设置值：已保存值优先，缺失的使用 global_option 的默认值
+        globalOptionValues: initializeAllOptionValues(
+          pi?.global_option ?? [],
+          pi?.option ?? {},
+          restoreOptionValuesFromConfig(config.globalOptionValues || {}, pi, pi?.name),
+        ),
       });
 
       // 应用主题（包括强调色）
@@ -2507,7 +2455,10 @@ export const useAppStore = create<AppState>()(
           customName: t.customName,
           enabled: t.enabled,
           enabledByController: t.enabledByController ? { ...t.enabledByController } : undefined,
-          optionValues: restoreOptionValuesFromConfig(t.optionValues, pi, pi?.name),
+          // MXU 特殊任务使用独立的选项定义，不能按 pi.option 清洗
+          optionValues: isMxuSpecialTask(t.taskName)
+            ? t.optionValues
+            : restoreOptionValuesFromConfig(t.optionValues, pi, pi?.name),
           expanded: t.expanded ?? false,
           collapsedOptions: t.collapsedOptions ? { ...t.collapsedOptions } : undefined,
         })),
@@ -2871,6 +2822,7 @@ function generateConfig(): MxuConfig {
     })),
     interfaceTaskSnapshot: state.projectInterface?.task.map((t) => t.name) || [],
     newTaskNames: state.newTaskNames,
+    knownTaskOptions: state.knownTaskOptions,
     lastActiveInstanceId: state.activeInstanceId || undefined,
     // 保存预设初始化标记
     presetInitialized: state.presetInitialized || undefined,
@@ -2954,6 +2906,11 @@ useAppStore.subscribe(
   },
   { equalityFn: (a, b) => shallow(a, b) || JSON.stringify(a) === JSON.stringify(b) },
 );
+
+// 选项快照可能很大，独立按引用订阅，避免日志等高频更新重复序列化整份快照。
+useAppStore.subscribe((state) => state.knownTaskOptions, debouncedSaveConfig, {
+  equalityFn: (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b),
+});
 
 /**
  * 立即将当前状态序列化为 MxuConfig（不触发防抖保存）。

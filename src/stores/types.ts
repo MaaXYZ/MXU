@@ -278,6 +278,10 @@ export interface AppState {
   setNewTaskNames: (names: string[]) => void;
   removeNewTaskName: (name: string) => void;
   clearNewTaskNames: () => void;
+  // 按 PI 任务名记录，多个实例共享同一任务的提醒
+  knownTaskOptions: Record<string, string[]>;
+  newTaskOptions: Record<string, string[]>;
+  markTaskOptionsRead: (taskName: string) => void;
 
   // 国际化文本解析
   resolveI18nText: (text: string | undefined, lang: string) => string;

@@ -1,9 +1,10 @@
-import { test, before, after, beforeEach } from 'node:test';
+import { test, before, after, beforeEach, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, type ViteDevServer } from 'vite';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { defaultConfig, type SavedTask } from '../src/types/config.ts';
 
 let server: ViteDevServer;
 let pipeline: typeof import('../src/utils/pipelineOverride.ts');
@@ -122,12 +123,16 @@ test('Gamepad 只接受 PI 声明的单一截图方式', () => {
   assert.throws(() => build('Background'), /PI_CONTROLLER_METHOD_INVALID: gamepad.screencap/);
 });
 
-test('旧配置和最近关闭的实例移除连接覆盖项，保留原生设备与控制器', (t) => {
+function mockThemeDocument(t: TestContext) {
   Object.defineProperty(globalThis, 'document', {
     configurable: true,
     value: { documentElement: { classList: { toggle() {} }, style: { setProperty() {} } } },
   });
   t.after(() => Reflect.deleteProperty(globalThis, 'document'));
+}
+
+test('旧配置和最近关闭的实例移除连接覆盖项，保留原生设备与控制器', (t) => {
+  mockThemeDocument(t);
   const app = store.useAppStore;
   app.getState().setProjectInterface({
     ...project(),
@@ -216,6 +221,92 @@ beforeEach(() => {
     configPersistenceReady: false,
   });
   focus?.useFocusStore.setState({ dialogs: [], closed: new Set() });
+});
+
+const emptyConfig = {
+  ...defaultConfig,
+  settings: { ...defaultConfig.settings, theme: 'light' as const },
+};
+
+test('选项提醒按任务记录，覆盖未激活的分支，重启后只保留未读项', (t) => {
+  mockThemeDocument(t);
+  const app = store.useAppStore;
+  const pi = project();
+  pi.option.Parent.default_case = ['A'];
+  app.getState().setProjectInterface(pi);
+  app.getState().importConfig(emptyConfig);
+  assert.deepEqual(Object.keys(app.getState().newTaskOptions), []);
+  const save = () => store.captureConfigForDraft()!;
+  const before = save();
+  assert.deepEqual(before.knownTaskOptions?.Run, ['Parent', 'ChildA', 'ChildB']);
+
+  // 同一个选项新挂到普通任务和前置任务的非默认分支。新增任务本身不重复提醒。
+  const next = project();
+  next.option.Parent.default_case = ['A'];
+  next.option.Parent.cases[1].option.push('Nested');
+  const updated = {
+    ...next,
+    task: [...next.task, { name: 'Fresh', entry: 'Fresh', option: ['Nested'] }],
+    option: {
+      ...next.option,
+      Nested: { type: 'checkbox' as const, cases: [{ name: 'Loop', option: ['Parent'] }] },
+    },
+  };
+  app.getState().setProjectInterface(updated);
+  app.getState().importConfig(before);
+  const prepare = pretasks.pretaskName(pi.pretask[0]);
+  assert.deepEqual(
+    { ...app.getState().newTaskOptions },
+    { Run: ['Nested'], [prepare]: ['Nested'] },
+  );
+  app.getState().importConfig(save());
+  assert.deepEqual(app.getState().newTaskOptions.Run, ['Nested']);
+  app.getState().markTaskOptionsRead('Run');
+  app.getState().importConfig(save());
+  assert.deepEqual({ ...app.getState().newTaskOptions }, { [prepare]: ['Nested'] });
+
+  // 删除待查看的子项、改变已有选项的默认值都不产生新增提醒。
+  const after = save();
+  app.getState().setProjectInterface(project());
+  app.getState().importConfig(after);
+  assert.deepEqual(Object.keys(app.getState().newTaskOptions), []);
+});
+
+test('旧配置按实际补齐的键提醒，保留空选择及其他实例已有的选项', (t) => {
+  mockThemeDocument(t);
+  const app = store.useAppStore;
+  app.getState().setProjectInterface(project());
+  const instance = (id: string, optionValues: SavedTask['optionValues']) => ({
+    id,
+    name: id,
+    tasks: [{ id, taskName: 'Run', enabled: true, optionValues }],
+  });
+  const old = {
+    ...emptyConfig,
+    instances: [
+      instance('first', { Parent: { type: 'checkbox', caseNames: ['A', 'B'] } }),
+      instance('second', {
+        Parent: { type: 'checkbox', caseNames: [] },
+        ChildB: { type: 'input', values: { text: '' } },
+      }),
+    ],
+  };
+  app.getState().importConfig(old);
+  assert.deepEqual(app.getState().newTaskOptions.Run, ['ChildA']);
+  const snapshot = store.captureConfigForDraft()!;
+  assert.deepEqual(snapshot.instances[0].tasks[0].optionValues.ChildA, {
+    type: 'input',
+    values: { count: '1' },
+  });
+  assert.deepEqual(
+    snapshot.instances[1].tasks[0].optionValues,
+    old.instances[1].tasks[0].optionValues,
+  );
+  app.getState().importConfig(snapshot);
+  assert.deepEqual(app.getState().newTaskOptions.Run, ['ChildA']);
+  app.getState().markTaskOptionsRead('Run');
+  app.getState().importConfig(store.captureConfigForDraft()!);
+  assert.deepEqual(Object.keys(app.getState().newTaskOptions), []);
 });
 
 test('hotkey placeholders accept both suffix spellings and require referenced modifiers', () => {

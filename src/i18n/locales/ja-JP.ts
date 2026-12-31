@@ -329,6 +329,8 @@ export default {
     removeConfirmMessage: 'このタスクを削除してもよろしいですか？',
     rename: '名前を変更',
     clickToToggle: 'クリックで切替',
+    newOption: '新しいオプション',
+    newOptionsHint: '「{{names}}」が追加されました。点をクリックすると既読になります。',
     runOnceHint: '単発実行：次回起動時に1回だけ実行',
     renameTask: 'タスク名を変更',
     customName: 'カスタム名',

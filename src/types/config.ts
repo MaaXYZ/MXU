@@ -178,6 +178,8 @@ export interface MxuConfig {
   recentlyClosed?: RecentlyClosedInstance[]; // 最近关闭的实例列表（最多30条）
   interfaceTaskSnapshot?: string[]; // 保存时 interface.json 中的任务名列表快照，用于检测新增任务
   newTaskNames?: string[]; // 用户尚未查看的新增任务名称列表
+  /** 各任务已知的选项键，包含未选中的分支。未读的新选项确认后才计入。 */
+  knownTaskOptions?: Record<string, string[]>;
   /** 自定义强调色列表 */
   customAccents?: CustomAccent[];
   /** 最后激活的实例 ID */

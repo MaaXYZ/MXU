@@ -105,12 +105,16 @@ test('switch：按布尔值取对应分支，两个分支都可挂子项', () =>
   );
 });
 
-test('switch：value 缺失时按未选中处理', () => {
+test('switch：value 缺失时按 default_case，未声明则取首个 case', () => {
   const optionDef = {
     type: 'switch' as const,
     cases: [{ name: 'Yes', option: ['on1'] }, { name: 'No' }] as [CaseItem, CaseItem],
   };
-  assert.deepEqual(getSelectedCasesWithOptions(optionDef, undefined), []);
+  const names = (def: Parameters<typeof getSelectedCasesWithOptions>[0]) =>
+    getSelectedCasesWithOptions(def, undefined).map((c) => c.name);
+  assert.deepEqual(names(optionDef), ['Yes']);
+  assert.deepEqual(names({ ...optionDef, default_case: 'Yes' }), ['Yes']);
+  assert.deepEqual(names({ ...optionDef, default_case: 'No' }), []);
 });
 
 test('select：按 caseName 取对应 case', () => {

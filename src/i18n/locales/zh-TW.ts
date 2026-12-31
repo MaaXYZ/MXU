@@ -313,6 +313,8 @@ export default {
     removeConfirmMessage: '確定要刪除這個任務嗎？',
     rename: '重新命名',
     clickToToggle: '單擊選中/取消',
+    newOption: '新增選項',
+    newOptionsHint: '新增選項「{{names}}」。點擊圓點標為已讀。',
     runOnceHint: '單次執行：下次啟動時執行一次',
     renameTask: '重新命名任務',
     customName: '自訂名稱',

@@ -1170,6 +1170,52 @@ async function probeClipboardTaskImport() {
   render(null);
 }
 
+function probeNewTaskOptions() {
+  const switches = ['One', 'Two', 'Three', 'Four', 'Five'];
+  const toggle = { type: 'switch', cases: [{ name: 'Yes' }, { name: 'No' }] };
+  const task = { id: 'run', taskName: 'Run', enabled: false, expanded: true, optionValues: {} };
+  const app = useAppStore.getState();
+  app.setProjectInterface({
+    name: 'Option fixture',
+    controller: [],
+    resource: [],
+    task: [{ name: 'Run', entry: 'Entry', option: [...switches, 'Mode'] }],
+    option: {
+      ...Object.fromEntries(switches.map((key) => [key, toggle])),
+      Mode: { cases: [{ name: 'Default', option: ['Nested'] }] },
+      Nested: { ...toggle, label: 'Use ticket' },
+    },
+  });
+  app.importConfig({
+    instances: [{ id, name: 'Fixture', tasks: [task] }],
+    settings: { theme: 'light', language: 'en-US' },
+    knownTaskOptions: { Run: ['One', 'Two', 'Three', 'Four', 'Mode'] },
+  });
+  const restored = useAppStore.getState().instances[0].selectedTasks[0];
+  render(
+    <TooltipProvider>
+      <TaskItem instanceId={id} task={restored} />
+    </TooltipProvider>,
+  );
+  const dot = document.querySelector(
+    '[data-skin-slot="task-item-head"] button[aria-label*="Use ticket"]',
+  );
+  const markers = () => document.querySelectorAll(`[aria-label="${i18n.t('taskItem.newOption')}"]`);
+  check(
+    'new options are marked in the task header, switch grid and nested editor',
+    dot?.getAttribute('aria-label').includes('Five') && markers().length === 2,
+  );
+  if (dot) click(dot);
+  check(
+    'acknowledging new options clears all dots without toggling, collapsing or editing the task',
+    dot &&
+      !dot.isConnected &&
+      !markers().length &&
+      useAppStore.getState().instances[0].selectedTasks[0] === restored,
+  );
+  render(null);
+}
+
 async function probePageNavigation() {
   render(null);
   useAppStore.setState({
@@ -1393,6 +1439,7 @@ probe()
   .then(probeSelectDropdown)
   .then(probeSettingsModals)
   .then(probeClipboardTaskImport)
+  .then(probeNewTaskOptions)
   .catch((error) => results.push({ name: String(error.stack || error), passed: false }))
   .finally(() => {
     root.unmount();

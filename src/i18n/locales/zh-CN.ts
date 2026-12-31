@@ -317,6 +317,8 @@ export default {
     removeConfirmMessage: '确定要删除这个任务吗？',
     rename: '重命名',
     clickToToggle: '单击选中/取消',
+    newOption: '新增选项',
+    newOptionsHint: '新增选项「{{names}}」。点击小点标为已读。',
     runOnceHint: '单次运行：下次启动时执行一次',
     renameTask: '重命名任务',
     customName: '自定义名称',

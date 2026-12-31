@@ -151,10 +151,6 @@ function useImportConfigActions(instanceId: string) {
             return null;
           }
 
-          const defaultValues =
-            taskDef.option && mergedOptions
-              ? initializeAllOptionValues(taskDef.option, mergedOptions)
-              : {};
           const cleanedValues = mergedOptions
             ? decryptPasswordOptionValues(
                 sanitizeOptionValues(task.optionValues, mergedOptions),
@@ -166,10 +162,11 @@ function useImportConfigActions(instanceId: string) {
           return {
             ...task,
             id: generateId(),
-            optionValues: {
-              ...defaultValues,
-              ...cleanedValues,
-            },
+            optionValues: initializeAllOptionValues(
+              taskDef.option ?? [],
+              mergedOptions,
+              cleanedValues,
+            ),
             expanded: true,
           };
         })
