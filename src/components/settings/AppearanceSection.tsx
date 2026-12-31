@@ -16,6 +16,7 @@ import { getSupportedLanguages, type SupportedLanguage } from '@/i18n';
 import { useAppStore } from '@/stores/appStore';
 import { getAccentInfoList, type AccentColor, type CustomAccent } from '@/themes';
 import { SortableAccentTile } from './SortableAccentTile';
+import { InterfaceZoomCard } from './InterfaceZoomCard';
 import { isTauri } from '@/utils/windowUtils';
 import { BuiltinSkinCompanion } from '@/components/skins/BuiltinSkinCompanion';
 import { SelectDropdown } from '@/components/ui/SelectDropdown';
@@ -157,6 +158,8 @@ export function AppearanceSection({
           </div>
         </div>
       </div>
+
+      <InterfaceZoomCard />
 
       {/* 内置皮肤 */}
       <div className="bg-bg-secondary rounded-xl p-4 border border-border space-y-3">

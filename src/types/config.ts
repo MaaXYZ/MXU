@@ -3,6 +3,7 @@
 import type { ActionConfig, OptionValue, SavedDeviceInfo } from './interface';
 import type { AccentColor, CustomAccent } from '@/themes/types';
 import type { BuiltinSkinId } from '@/skins/types';
+import { INTERFACE_ZOOM_DEFAULT } from '../utils/interfaceZoom';
 
 export const DEFAULT_MAX_LOGS_PER_INSTANCE = 500;
 
@@ -166,6 +167,8 @@ export interface AppSettings {
   preActionConnectDelaySec?: number;
   /** 是否开启匿名遥测（帮助改进软件），默认 true；调试 / 开发版本强制关闭 */
   helpImproveSoftware?: boolean;
+  /** 界面缩放百分比，桌面端通过 WebView 页面缩放应用 */
+  interfaceZoom?: number;
 }
 
 // MXU 配置文件完整结构
@@ -253,6 +256,7 @@ export const defaultConfig: MxuConfig = {
     windowSize: defaultWindowSize,
     mirrorChyan: defaultMirrorChyanSettings,
     helpImproveSoftware: true,
+    interfaceZoom: INTERFACE_ZOOM_DEFAULT,
   },
 };
 

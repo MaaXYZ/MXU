@@ -143,6 +143,16 @@ export default {
     hotkeysGlobalConflict:
       '快捷键 {{combo}} 已被占用，全局快捷键当前未生效。请更换按键，或检查是否有其他程序 / 重复运行的实例占用该组合键。',
     hotkeysGlobalRegisterFailed: '全局快捷键 {{combo}} 注册失败：{{error}}',
+    interfaceZoom: '界面缩放',
+    interfaceZoomHint: '调整整个应用界面的显示比例，修改后立即生效，不影响任务执行与设备截图',
+    interfaceZoomShortcut:
+      '快捷键：{{modifier}} + + 放大，{{modifier}} + - 缩小，{{modifier}} + 0 恢复 100%',
+    interfaceZoomReset: '重置为 100%',
+    interfaceZoomIndicator: '界面缩放 {{percent}}%',
+    interfaceZoomWebHint: '当前通过浏览器访问，请使用浏览器自带的缩放功能调整界面比例',
+    interfaceZoomApplyFailed: '应用界面缩放失败，已恢复为之前的比例',
+    hotkeysZoomReserved: '该快捷键已保留用于界面缩放，请选择其他组合',
+    hotkeysZoomReservedHint: 'Ctrl/Cmd + +、Ctrl/Cmd + - 与 Ctrl/Cmd + 0 已用于界面缩放',
     minimizeToTray: '关闭时最小化到托盘',
     minimizeToTrayHint: '点击关闭按钮时隐藏到系统托盘而非退出程序',
     singleInstance: '多开检测',

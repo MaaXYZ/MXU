@@ -151,6 +151,20 @@ export default {
     hotkeysGlobalConflict:
       'Hotkey {{combo}} is already taken, so global hotkeys are currently inactive. Please pick another key, or check whether another program or a duplicate instance is holding this combination.',
     hotkeysGlobalRegisterFailed: 'Failed to register global hotkey {{combo}}: {{error}}',
+    interfaceZoom: 'Interface Zoom',
+    interfaceZoomHint:
+      'Adjust the display scale of the entire app. Changes take effect immediately and do not affect task execution or device screenshots.',
+    interfaceZoomShortcut:
+      'Shortcuts: {{modifier}} + + to zoom in, {{modifier}} + - to zoom out, {{modifier}} + 0 to reset to 100%',
+    interfaceZoomReset: 'Reset to 100%',
+    interfaceZoomIndicator: 'Interface zoom {{percent}}%',
+    interfaceZoomWebHint:
+      'MXU is open in a browser. Use the browser zoom controls to adjust the interface scale.',
+    interfaceZoomApplyFailed: 'Failed to apply interface zoom. Reverted to the previous scale.',
+    hotkeysZoomReserved:
+      'This shortcut is reserved for interface zoom. Choose another combination.',
+    hotkeysZoomReservedHint:
+      'Ctrl/Cmd + +, Ctrl/Cmd + -, and Ctrl/Cmd + 0 are reserved for interface zoom',
     minimizeToTray: 'Minimize to tray on close',
     minimizeToTrayHint: 'Hide to system tray instead of exiting when clicking close button',
     singleInstance: 'Multi-instance detection',

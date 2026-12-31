@@ -1,4 +1,5 @@
 export { AppearanceSection } from './AppearanceSection';
+export { InterfaceZoomCard } from './InterfaceZoomCard';
 export { SortableAccentTile } from './SortableAccentTile';
 export { HotkeySection } from './HotkeySection';
 export { GeneralSection } from './GeneralSection';

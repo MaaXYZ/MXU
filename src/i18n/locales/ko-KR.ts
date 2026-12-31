@@ -145,6 +145,19 @@ export default {
     hotkeysGlobalConflict:
       '단축키 {{combo}}이(가) 이미 사용 중이어서 전역 단축키가 현재 작동하지 않습니다. 다른 키로 변경하거나, 다른 프로그램 또는 중복 실행된 인스턴스가 해당 조합을 사용하고 있는지 확인해 주세요.',
     hotkeysGlobalRegisterFailed: '전역 단축키 {{combo}} 등록 실패: {{error}}',
+    interfaceZoom: '화면 배율',
+    interfaceZoomHint:
+      '앱 전체의 표시 배율을 조정합니다. 변경 사항은 즉시 적용되며 작업 실행이나 기기 스크린샷에는 영향을 주지 않습니다.',
+    interfaceZoomShortcut:
+      '단축키: {{modifier}} + + 확대, {{modifier}} + - 축소, {{modifier}} + 0 100%로 초기화',
+    interfaceZoomReset: '100%로 초기화',
+    interfaceZoomIndicator: '화면 배율 {{percent}}%',
+    interfaceZoomWebHint:
+      '브라우저에서 보고 있습니다. 브라우저의 자체 확대/축소 기능으로 화면 배율을 조정하세요.',
+    interfaceZoomApplyFailed: '화면 배율을 적용하지 못했습니다. 이전 배율로 되돌렸습니다.',
+    hotkeysZoomReserved: '이 단축키는 화면 배율에 예약되어 있습니다. 다른 조합을 선택하세요.',
+    hotkeysZoomReservedHint:
+      'Ctrl/Cmd + +, Ctrl/Cmd + -, Ctrl/Cmd + 0은 화면 배율에 예약되어 있습니다',
     minimizeToTray: '닫을 때 트레이로 최소화',
     minimizeToTrayHint: '닫기 버튼을 클릭하면 종료하지 않고 시스템 트레이에 숨깁니다',
     singleInstance: '중복 실행 감지',
