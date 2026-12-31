@@ -8,15 +8,8 @@ import {
   type DownloadStatus,
 } from '@/stores/appStore';
 import { simpleMarkdownToHtml } from '@/services/contentResolver';
+import { formatSize } from '@/utils/formatSize';
 import clsx from 'clsx';
-
-// 格式化文件大小
-function formatSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-}
 
 // 格式化速度
 function formatSpeed(bytesPerSecond: number): string {
