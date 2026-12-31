@@ -1932,12 +1932,35 @@ async function probePushTasks() {
       choices().length === 2 && !selected(),
     );
     delete window.__TAURI__;
-    store.importConfig(withClosed);
+    store.importConfig(snapshot);
+    const teardown = deferred();
+    const destroy = maaService.destroyInstance;
+    const closing = [];
+    maaService.destroyInstance = (id) => {
+      closing.push(id);
+      return teardown.promise;
+    };
+    try {
+      store.startTabCloseAnimation(closed.id);
+      store.startTabCloseAnimation(closed.id);
+      await waitFor(() => closing.length);
+      check(
+        'WebUI cannot publish or reopen a tab while its runtime is being destroyed',
+        closing.join() === closed.id &&
+          useAppStore.getState().closingTabIds.includes(closed.id) &&
+          !captureConfigForDraft().recentlyClosed.some((item) => item.id === closed.id) &&
+          store.reopenRecentlyClosed(closed.id) === null,
+      );
+    } finally {
+      teardown.resolve();
+      maaService.destroyInstance = destroy;
+    }
+    await waitFor(() => !useAppStore.getState().closingTabIds.includes(closed.id));
     const restoredId = store.reopenRecentlyClosed(closed.id);
     const reopened = captureConfigForDraft();
     check(
       'reopening a WebUI tab keeps channel settings private',
-      restoredId &&
+      restoredId === closed.id &&
         !reopened.settings.notifications &&
         !useAppStore.getState().notificationSettings.channels.length &&
         !JSON.stringify(reopened).includes(settings.channels[0].id),

@@ -593,11 +593,15 @@ export const useAppStore = create<AppState>()(
       return id;
     },
 
-    removeInstance: (id) => {
-      // Release the controller (including any owned browser or child desktop) on tab close.
-      void maaService
-        .destroyInstance(id)
-        .catch((err) => loggers.app.warn('销毁实例失败:', id, err));
+    removeInstance: async (id) => {
+      if (!get().instances.some((i) => i.id === id)) return;
+      // 重开会复用实例 ID。旧实例释放后才能把它同步到各端的「最近关闭」。
+      try {
+        await maaService.destroyInstance(id);
+      } catch (err) {
+        loggers.app.warn('销毁实例失败:', id, err);
+        return;
+      }
       get().clearControllerRuntimeState(id);
 
       set((state) => {
@@ -1509,22 +1513,22 @@ export const useAppStore = create<AppState>()(
       })),
     startTabCloseAnimation: (tabId) => {
       const state = get();
-      if (state.instances.length <= 1) return; // 最后一个标签不能关闭
+      if (state.closingTabIds.includes(tabId)) return;
+      // 批量关闭时保留最后一个未在关闭中的标签。
+      if (!state.instances.some((i) => i.id !== tabId && !state.closingTabIds.includes(i.id)))
+        return;
 
       // 添加到关闭动画列表
       set((s) => ({
         closingTabIds: [...s.closingTabIds, tabId],
       }));
 
-      // 动画结束后真正删除
-      setTimeout(() => {
-        const currentState = get();
-        // 从关闭动画列表移除
+      // 动画结束后释放实例，在此期间不重复提交销毁请求。
+      setTimeout(async () => {
+        await get().removeInstance(tabId);
         set((s) => ({
           closingTabIds: s.closingTabIds.filter((id) => id !== tabId),
         }));
-        // 调用原始的 removeInstance
-        currentState.removeInstance(tabId);
       }, 120); // 与 CSS 动画时长一致
     },
 
@@ -1921,6 +1925,8 @@ export const useAppStore = create<AppState>()(
     setInstanceConnectionStatus: (instanceId, status) => {
       const previousStatus = get().instanceConnectionStatus[instanceId];
       if (previousStatus === 'Connected' && status === 'Disconnected') {
+        // 销毁实例时后端已同步清理日志，只有单独断开连接才需另发请求。
+        clearLogsOnBackend(instanceId);
         get().clearControllerRuntimeState(instanceId);
       }
 
@@ -2605,7 +2611,6 @@ export const useAppStore = create<AppState>()(
     },
 
     clearControllerRuntimeState: (instanceId) => {
-      get().clearLogs(instanceId);
       get().clearTaskRunStatus(instanceId);
 
       set((state) => {
@@ -2618,6 +2623,7 @@ export const useAppStore = create<AppState>()(
           delete nextCtrlIdToType[ctrlId];
         }
 
+        const { [instanceId]: _removedLogs, ...instanceLogs } = state.instanceLogs;
         const { [instanceId]: _removedCtrlIds, ...restInstanceCtrlIds } = state.instanceCtrlIds;
         const { [instanceId]: _removedConnectionStatus, ...restConnectionStatus } =
           state.instanceConnectionStatus;
@@ -2628,6 +2634,7 @@ export const useAppStore = create<AppState>()(
         const { [instanceId]: _removedTaskStatus, ...restTaskStatus } = state.instanceTaskStatus;
 
         return {
+          instanceLogs,
           ctrlIdToName: nextCtrlIdToName,
           ctrlIdToType: nextCtrlIdToType,
           instanceCtrlIds: restInstanceCtrlIds,

@@ -176,7 +176,7 @@ export interface AppState {
   activeInstanceId: string | null;
   nextInstanceNumber: number;
   createInstance: (name?: string, exactName?: boolean) => string;
-  removeInstance: (id: string) => void;
+  removeInstance: (id: string) => Promise<void>;
   setActiveInstance: (id: string) => void;
   /** 用户主动打开实例时切回工作区，后台选择实例仍使用 setActiveInstance。 */
   openInstance: (id: string | null) => void;
