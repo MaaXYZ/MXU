@@ -1,10 +1,11 @@
+import { ConnectionPicker } from './connection/ConnectionPicker';
+import { useIsMobile } from '@/hooks/useIsMobile';
 import { InspectorHeader } from './app/InspectorHeader';
 import { PiIcon, PiDescription } from './PiContent';
 import { getControllerDisplayOptions } from '@/utils/controllerDisplay';
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
-  ChevronDown,
   Smartphone,
   Monitor,
   Apple,
@@ -84,6 +85,7 @@ export function ConnectionPanel() {
     setInstanceConnectionStatus,
     setInstanceResourceLoaded,
     setInstanceSavedDevice,
+    sidePanelExpanded,
     connectionPanelExpanded,
     setConnectionPanelExpanded,
     registerCtrlIdName,
@@ -118,7 +120,7 @@ export function ConnectionPanel() {
   const [uinputScreenHeight, setUinputScreenHeight] = useState<string>(
     activeInstance?.savedDevice?.uinputScreenHeight?.toString() ?? '',
   );
-  const [showDeviceDropdown, setShowDeviceDropdown] = useState(false);
+  const [dropdown, setDropdown] = useState<'device' | 'resource' | null>(null);
   // PlayCover 地址从保存的配置初始化
   const [playcoverAddress, setPlaycoverAddress] = useState(
     activeInstance?.savedDevice?.playcoverAddress || '127.0.0.1:1717',
@@ -128,48 +130,9 @@ export function ConnectionPanel() {
   const [isLoadingResource, setIsLoadingResource] = useState(false);
   const [isResourceLoaded, setIsResourceLoaded] = useState(false);
   const [resourceError, setResourceError] = useState<string | null>(null);
-  const [showResourceDropdown, setShowResourceDropdown] = useState(false);
 
   // 记录已加载的资源名称，避免重复加载
   const lastLoadedResourceRef = useRef<string | null>(null);
-
-  // 下拉框触发按钮和菜单的 ref
-  const deviceDropdownRef = useRef<HTMLButtonElement>(null);
-  const deviceMenuRef = useRef<HTMLDivElement>(null);
-  const resourceDropdownRef = useRef<HTMLButtonElement>(null);
-  const resourceMenuRef = useRef<HTMLDivElement>(null);
-  const [deviceDropdownPos, setDeviceDropdownPos] = useState<{
-    top: number;
-    left: number;
-    width: number;
-  } | null>(null);
-  const [resourceDropdownPos, setResourceDropdownPos] = useState<{
-    top: number;
-    left: number;
-    width: number;
-  } | null>(null);
-
-  // 计算下拉框位置（向下展开）
-  const calcDropdownPosition = useCallback((ref: React.RefObject<HTMLButtonElement | null>) => {
-    if (!ref.current) return null;
-    const rect = ref.current.getBoundingClientRect();
-    return {
-      top: rect.bottom + 4,
-      left: rect.left,
-      width: rect.width,
-    };
-  }, []);
-
-  // 计算下拉框位置（向上展开）
-  const calcDropdownPositionUp = useCallback((ref: React.RefObject<HTMLButtonElement | null>) => {
-    if (!ref.current) return null;
-    const rect = ref.current.getBoundingClientRect();
-    return {
-      top: rect.top,
-      left: rect.left,
-      width: rect.width,
-    };
-  }, []);
 
   const langKey = getInterfaceLangKey(language);
   const translations = interfaceTranslations[langKey];
@@ -178,33 +141,6 @@ export function ConnectionPanel() {
   useEffect(() => {
     void startGlobalCallbackListener().catch(() => {});
   }, []);
-
-  // 点击外部关闭下拉框
-  useEffect(() => {
-    if (!showDeviceDropdown && !showResourceDropdown) return;
-
-    const handleClickOutside = (e: MouseEvent) => {
-      const target = e.target as Node;
-      // 检查点击是否在触发按钮或下拉菜单内部
-      if (showDeviceDropdown) {
-        const inButton = deviceDropdownRef.current?.contains(target);
-        const inMenu = deviceMenuRef.current?.contains(target);
-        if (!inButton && !inMenu) {
-          setShowDeviceDropdown(false);
-        }
-      }
-      if (showResourceDropdown) {
-        const inButton = resourceDropdownRef.current?.contains(target);
-        const inMenu = resourceMenuRef.current?.contains(target);
-        if (!inButton && !inMenu) {
-          setShowResourceDropdown(false);
-        }
-      }
-    };
-
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, [showDeviceDropdown, showResourceDropdown]);
 
   // 获取当前实例 ID
   const instanceId = activeInstanceId || '';
@@ -240,6 +176,7 @@ export function ConnectionPanel() {
   const deviceSearchGeneration = useRef(0);
   useEffect(() => {
     setIosDevices([]);
+    setDropdown(null);
     setTargets([]);
     setDesktopWindows([]);
     setSelectedWindow(null);
@@ -305,8 +242,7 @@ export function ConnectionPanel() {
     setIsLoadingResource(false);
     setDeviceError(null);
     setResourceError(null);
-    setShowDeviceDropdown(false);
-    setShowResourceDropdown(false);
+    setDropdown(null);
 
     // 从缓存的设备列表中恢复选中的设备
     const savedDevice = activeInstance?.savedDevice;
@@ -472,10 +408,7 @@ export function ConnectionPanel() {
         const selected = matchControllerTarget(found, savedDevice);
         if (selected) await handleConnect(undefined, selected);
         else if (!found.length) setDeviceError(t('controller.noDevices'));
-        else {
-          setDeviceDropdownPos(calcDropdownPosition(deviceDropdownRef));
-          setShowDeviceDropdown(true);
-        }
+        else setDropdown('device');
       } else if (controllerType === 'IOS') {
         const devices = await maaService.findIosDevices(currentController.ios);
         if (searchGeneration !== deviceSearchGeneration.current) return;
@@ -487,10 +420,7 @@ export function ConnectionPanel() {
             : undefined;
         if (selected) await handleConnect(selected.udid);
         else if (!devices.length) setDeviceError(t('controller.noDevices'));
-        else {
-          setDeviceDropdownPos(calcDropdownPosition(deviceDropdownRef));
-          setShowDeviceDropdown(true);
-        }
+        else setDropdown('device');
       } else if (controllerType === 'Adb') {
         const devices = await maaService.findAdbDevices();
         if (searchGeneration !== deviceSearchGeneration.current) return;
@@ -521,7 +451,7 @@ export function ConnectionPanel() {
           handleSelectAdbDevice(autoSelected);
         } else if (devices.length > 0) {
           // 有保存设备但匹配失败，显示下拉框让用户选择
-          setShowDeviceDropdown(true);
+          setDropdown('device');
         }
       } else if (isDesktopWindowController) {
         const windows = await maaService.findWin32Windows(
@@ -556,7 +486,7 @@ export function ConnectionPanel() {
           handleSelectWindow(autoSelected);
         } else if (windows.length > 0) {
           // 有保存窗口但匹配失败，显示下拉框让用户选择
-          setShowDeviceDropdown(true);
+          setDropdown('device');
         }
       } else if (controllerType === 'Linux' && linuxNeeds) {
         // 发现所需的全部设备（按当前配置的截图/输入方法）
@@ -610,7 +540,7 @@ export function ConnectionPanel() {
         if (isLinuxReadyWith(autoInstance, autoWlr)) {
           void connectLinuxDevice(autoInstance, autoWlr);
         } else {
-          setShowDeviceDropdown(true);
+          setDropdown('device');
         }
       }
     } catch (err) {
@@ -713,14 +643,14 @@ export function ConnectionPanel() {
         config = buildIosControllerConfig(currentController, selectedIosUdid);
         deviceName = selectedIosUdid;
         setInstanceSavedDevice(instanceId, { iosUdid: selectedIosUdid });
-        if (isActiveInstance()) setShowDeviceDropdown(false);
+        if (isActiveInstance()) setDropdown(null);
       } else if (directConnection || findTarget) {
         const connection = buildProjectConnection(currentController, target, savedBrowser);
         if (!connection) throw new Error(t('controller.selectDevice'));
         config = connection.config;
         deviceName = target ? targetName(target) : getControllerDisplayName(currentController);
         connectedDevice = connection.saved;
-        if (isActiveInstance()) setShowDeviceDropdown(false);
+        if (isActiveInstance()) setDropdown(null);
       } else if (controllerType === 'Custom') {
         config = buildCustomControllerConfig(currentController);
         deviceName = getControllerDisplayName(currentController);
@@ -825,7 +755,7 @@ export function ConnectionPanel() {
 
   // 处理资源选择（自动加载）
   const handleResourceSelect = async (resource: ResourceItem) => {
-    setShowResourceDropdown(false);
+    setDropdown(null);
 
     // 检查是否正在运行任务
     const isRunning = activeInstance?.isRunning || false;
@@ -930,7 +860,7 @@ export function ConnectionPanel() {
   // 选择 ADB 设备并自动连接（如已连接会先断开旧连接）
   const handleSelectAdbDevice = async (device: AdbDevice) => {
     setSelectedAdbDevice(device);
-    setShowDeviceDropdown(false);
+    setDropdown(null);
 
     // 保存设备名称和地址到实例配置。
     setInstanceSavedDevice(instanceId, {
@@ -991,7 +921,7 @@ export function ConnectionPanel() {
   // 选择 Win32 窗口并自动连接（如已连接会先断开旧连接）
   const handleSelectWindow = async (win: Win32Window) => {
     setSelectedWindow(win);
-    setShowDeviceDropdown(false);
+    setDropdown(null);
 
     // 保存窗口名称到实例配置
     setInstanceSavedDevice(instanceId, { windowName: win.window_name });
@@ -1115,25 +1045,25 @@ export function ConnectionPanel() {
   const handleSelectLinuxGamescopeInstance = (instance: GamescopeInstance) => {
     setSelectedGamescopeInstance(instance);
     saveLinuxDeviceInfo({ gamescopeDisplayNo: instance.display_no });
-    setShowDeviceDropdown(false);
+    setDropdown(null);
 
     if (isLinuxReadyWith(instance, selectedWlrootsSocket)) {
       void connectLinuxDevice(instance, selectedWlrootsSocket);
     } else {
       // 还有其它设备需要选择，重新打开下拉框
-      setShowDeviceDropdown(true);
+      setDropdown('device');
     }
   };
 
   const handleSelectLinuxWlrSocket = (path: string) => {
     setSelectedWlrootsSocket(path);
     saveLinuxDeviceInfo({ wlrSocketPath: path });
-    setShowDeviceDropdown(false);
+    setDropdown(null);
 
     if (isLinuxReadyWith(selectedGamescopeInstance, path)) {
       void connectLinuxDevice(selectedGamescopeInstance, path);
     } else {
-      setShowDeviceDropdown(true);
+      setDropdown('device');
     }
   };
 
@@ -1144,7 +1074,7 @@ export function ConnectionPanel() {
     const searchGeneration = ++deviceSearchGeneration.current;
     setIsSearching(true);
     setDeviceError(null);
-    setShowDeviceDropdown(false);
+    setDropdown(null);
 
     try {
       const initialized = await ensureMaaInitialized();
@@ -1174,7 +1104,7 @@ export function ConnectionPanel() {
 
         // 显示搜索结果供用户选择
         if (devices.length > 0) {
-          setShowDeviceDropdown(true);
+          setDropdown('device');
         }
       } else if (isDesktopWindowController) {
         const windows = await maaService.findWin32Windows(
@@ -1199,7 +1129,7 @@ export function ConnectionPanel() {
 
         // 显示搜索结果供用户选择
         if (windows.length > 0) {
-          setShowDeviceDropdown(true);
+          setDropdown('device');
         }
       } else if (controllerType === 'Linux' && linuxNeeds) {
         // Linux：复用 handleSearch 的发现+匹配+自动连接逻辑
@@ -1360,8 +1290,21 @@ export function ConnectionPanel() {
     return resolveI18nText(controller.label, translations) || controller.name;
   };
 
-  const deviceList = getDeviceList();
-  const resourceSwitchDisabled = isLoadingResource || isRunning;
+  const deviceList = dropdown === 'device' ? getDeviceList() : [];
+  const resourceSwitchDisabled = isLoadingResource || isRunning || allResources.length === 0;
+  const deviceDisabled = isConnecting || isRunning;
+  const isMobile = useIsMobile();
+  const panelVisible = connectionPanelExpanded && (isMobile || sidePanelExpanded);
+  const selectedWarning = currentResource && getResourceCompatibility(currentResource).reason;
+  const openPicker =
+    panelVisible && (dropdown === 'device' ? !deviceDisabled : !resourceSwitchDisabled)
+      ? dropdown
+      : null;
+
+  // Portal 不在折叠面板的 inert 子树里，收起面板或进入运行状态时同步关闭。
+  useEffect(() => {
+    if (dropdown && !openPicker) setDropdown(null);
+  }, [dropdown, openPicker]);
 
   // 状态指示器
   const StatusIndicator = () => {
@@ -1646,7 +1589,7 @@ export function ConnectionPanel() {
                     deviceSearchGeneration.current++;
                     setTargets([]);
                     setIsSearching(false);
-                    setShowDeviceDropdown(false);
+                    setDropdown(null);
                     setInstanceSavedDevice(instanceId, {
                       browser: { ...savedBrowser, target_id: undefined, [field]: e.target.value },
                     });
@@ -1709,24 +1652,12 @@ export function ConnectionPanel() {
             {/* 设备选择（Adb/Win32/MacOS/Gamepad/Wlroots）- 下拉框和刷新按钮同一行 */}
             {needsDeviceSearch && (
               <div className="flex gap-2">
-                <div className="relative flex-1 min-w-0">
-                  <button
-                    ref={deviceDropdownRef}
-                    onClick={() => {
-                      if (!showDeviceDropdown) {
-                        setDeviceDropdownPos(calcDropdownPosition(deviceDropdownRef));
-                      }
-                      setShowDeviceDropdown(!showDeviceDropdown);
-                    }}
-                    disabled={isConnecting || isRunning}
-                    className={clsx(
-                      'w-full flex items-center justify-between px-2.5 py-1.5 rounded-md border transition-colors text-sm',
-                      'bg-bg-tertiary border-border',
-                      isConnecting || isRunning
-                        ? 'opacity-60 cursor-not-allowed'
-                        : 'hover:border-accent cursor-pointer',
-                    )}
-                  >
+                <ConnectionPicker
+                  field="device"
+                  open={openPicker === 'device'}
+                  setOpen={setDropdown}
+                  disabled={deviceDisabled}
+                  trigger={
                     <span
                       className={clsx(
                         'truncate',
@@ -1735,74 +1666,57 @@ export function ConnectionPanel() {
                     >
                       {getSelectedDeviceText()}
                     </span>
-                    <ChevronDown
-                      className={clsx(
-                        'w-4 h-4 text-text-muted transition-transform flex-shrink-0',
-                        showDeviceDropdown && 'rotate-180',
-                      )}
-                    />
-                  </button>
-
-                  {/* 下拉菜单 - 使用 fixed 定位避免被父容器裁剪 */}
-                  {showDeviceDropdown && deviceDropdownPos && (
-                    <div
-                      ref={deviceMenuRef}
-                      className="mxu-overlay-surface fixed z-[100] bg-bg-secondary border border-border rounded-lg shadow-lg max-h-48 overflow-y-auto"
-                      style={{
-                        top: deviceDropdownPos.top,
-                        left: deviceDropdownPos.left,
-                        width: deviceDropdownPos.width,
-                      }}
-                    >
-                      {deviceList.length > 0 ? (
-                        deviceList.map((item) => (
-                          <button
-                            key={item.id}
-                            onClick={item.onClick}
-                            className={clsx(
-                              'w-full flex items-center justify-between px-2.5 py-1.5 text-left transition-colors',
-                              'hover:bg-bg-hover',
-                              item.selected && !item.isHistorical && 'bg-accent/10',
-                              item.isHistorical && 'bg-amber-500/10',
-                            )}
-                          >
-                            <div className="min-w-0 flex-1 flex items-center gap-2">
-                              {item.isHistorical && (
-                                <History className="w-3.5 h-3.5 text-warning flex-shrink-0" />
-                              )}
-                              <div className="min-w-0 flex-1">
-                                <div className="text-sm text-text-primary truncate">
-                                  {item.name}
-                                </div>
-                                <div
-                                  className={clsx(
-                                    'text-xs truncate',
-                                    item.isHistorical ? 'text-warning' : 'text-text-muted',
-                                  )}
-                                >
-                                  {item.description}
-                                </div>
-                              </div>
+                  }
+                >
+                  {deviceList.length > 0 ? (
+                    deviceList.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        aria-current={item.selected && !item.isHistorical}
+                        onClick={item.onClick}
+                        className={clsx(
+                          'w-full flex items-center justify-between px-2.5 py-1.5 text-left transition-colors',
+                          'hover:bg-bg-hover focus-visible:bg-bg-hover cursor-pointer',
+                          item.selected && !item.isHistorical && 'bg-accent/10',
+                          item.isHistorical && 'bg-warning/10',
+                        )}
+                      >
+                        <div className="min-w-0 flex-1 flex items-center gap-2">
+                          {item.isHistorical && (
+                            <History className="w-3.5 h-3.5 text-warning flex-shrink-0" />
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <div className="text-sm text-text-primary [overflow-wrap:anywhere]">
+                              {item.name}
                             </div>
-                            {item.selected && !item.isHistorical && (
-                              <Check className="w-4 h-4 text-accent flex-shrink-0 ml-2" />
-                            )}
-                          </button>
-                        ))
-                      ) : (
-                        <div className="px-3 py-3 text-center text-text-muted text-xs">
-                          {isSearching
-                            ? t('common.loading')
-                            : isConnected
-                              ? t('controller.connected')
-                              : isDesktopWindowController
-                                ? t('controller.noWindows')
-                                : t('controller.noDevices')}
+                            <div
+                              className={clsx(
+                                'text-xs [overflow-wrap:anywhere]',
+                                item.isHistorical ? 'text-warning' : 'text-text-muted',
+                              )}
+                            >
+                              {item.description}
+                            </div>
+                          </div>
                         </div>
-                      )}
+                        {item.selected && !item.isHistorical && (
+                          <Check className="w-4 h-4 text-accent flex-shrink-0 ml-2" />
+                        )}
+                      </button>
+                    ))
+                  ) : (
+                    <div className="px-3 py-3 text-center text-text-muted text-xs">
+                      {isSearching
+                        ? t('common.loading')
+                        : isConnected
+                          ? t('controller.connected')
+                          : isDesktopWindowController
+                            ? t('controller.noWindows')
+                            : t('controller.noDevices')}
                     </div>
                   )}
-                </div>
+                </ConnectionPicker>
 
                 {/* 刷新按钮 - 与加载资源按钮保持一致的尺寸 */}
                 <button
@@ -1835,7 +1749,7 @@ export function ConnectionPanel() {
             {deviceError && (
               <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-md bg-error/10 text-error text-xs">
                 <AlertCircle className="w-3.5 h-3.5 flex-shrink-0" />
-                <span>{deviceError}</span>
+                <span className="[overflow-wrap:anywhere]">{deviceError}</span>
               </div>
             )}
 
@@ -1843,145 +1757,98 @@ export function ConnectionPanel() {
             <div className="border-t border-border" />
 
             {/* 资源选择 - 选中即自动加载 */}
-            <div className="relative">
-              {/* 资源下拉框 */}
-              {(() => {
-                const selectedResourceCompatibility = currentResource
-                  ? getResourceCompatibility(currentResource)
-                  : { isIncompatible: false, reason: '' };
-                const isSelectedIncompatible = selectedResourceCompatibility.isIncompatible;
-
-                return (
-                  <button
-                    data-inspector-field="resource"
-                    ref={resourceDropdownRef}
-                    onClick={() => {
-                      if (resourceSwitchDisabled) return;
-                      if (!showResourceDropdown) {
-                        setResourceDropdownPos(calcDropdownPositionUp(resourceDropdownRef));
-                      }
-                      setShowResourceDropdown(!showResourceDropdown);
-                    }}
-                    disabled={resourceSwitchDisabled}
+            <ConnectionPicker
+              field="resource"
+              open={openPicker === 'resource'}
+              setOpen={setDropdown}
+              disabled={resourceSwitchDisabled}
+              warning={selectedWarning || undefined}
+              trigger={
+                <span className="flex items-center gap-2 min-w-0">
+                  {selectedWarning && <AlertCircle className="size-3.5 text-warning shrink-0" />}
+                  <span
                     className={clsx(
-                      'w-full flex items-center justify-between px-2.5 py-1.5 rounded-md border transition-colors text-sm',
-                      'bg-bg-tertiary',
-                      isSelectedIncompatible ? 'border-warning/50' : 'border-border',
-                      resourceSwitchDisabled
-                        ? 'opacity-60 cursor-not-allowed'
-                        : 'hover:border-accent cursor-pointer',
+                      'truncate',
+                      currentResource && !selectedWarning ? 'text-text-primary' : 'text-text-muted',
                     )}
-                    title={
-                      isSelectedIncompatible ? selectedResourceCompatibility.reason : undefined
-                    }
                   >
-                    <div className="flex items-center gap-2 min-w-0 flex-1">
-                      {isSelectedIncompatible && (
-                        <AlertCircle className="w-3.5 h-3.5 text-warning flex-shrink-0" />
-                      )}
-                      <span
-                        className={clsx(
-                          'truncate',
-                          currentResource
-                            ? isSelectedIncompatible
-                              ? 'text-text-muted'
-                              : 'text-text-primary'
-                            : 'text-text-muted',
-                        )}
-                      >
-                        {currentResource
-                          ? getResourceDisplayName(currentResource)
-                          : t('resource.selectResource')}
-                      </span>
-                      {isLoadingResource && (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin text-accent flex-shrink-0" />
-                      )}
-                      {!isLoadingResource && isResourceLoaded && !isSelectedIncompatible && (
-                        <CheckCircle className="w-3.5 h-3.5 text-success flex-shrink-0" />
-                      )}
-                    </div>
-                    <ChevronDown
+                    {currentResource
+                      ? getResourceDisplayName(currentResource)
+                      : t('resource.selectResource')}
+                  </span>
+                  {isLoadingResource && (
+                    <Loader2 className="size-3.5 animate-spin text-accent shrink-0" />
+                  )}
+                  {!isLoadingResource && isResourceLoaded && !selectedWarning && (
+                    <CheckCircle className="size-3.5 text-success shrink-0" />
+                  )}
+                </span>
+              }
+            >
+              {openPicker === 'resource' &&
+                allResources.map((resource) => {
+                  const { isIncompatible, reason } = getResourceCompatibility(resource);
+                  const isSelected = currentResourceName === resource.name;
+
+                  return (
+                    <button
+                      key={resource.name}
+                      type="button"
+                      aria-current={isSelected}
+                      onClick={() =>
+                        !isIncompatible && !resourceSwitchDisabled && handleResourceSelect(resource)
+                      }
+                      disabled={isIncompatible || resourceSwitchDisabled}
                       className={clsx(
-                        'w-4 h-4 text-text-muted transition-transform flex-shrink-0',
-                        showResourceDropdown && 'rotate-180',
+                        'w-full flex items-center justify-between px-2.5 py-1.5 text-left transition-colors',
+                        isIncompatible
+                          ? 'cursor-not-allowed'
+                          : 'hover:bg-bg-hover focus-visible:bg-bg-hover cursor-pointer',
+                        isSelected && !isIncompatible && 'bg-accent/10',
                       )}
-                    />
-                  </button>
-                );
-              })()}
-
-              {/* 资源下拉菜单 - 使用 fixed 定位向上展开 */}
-              {showResourceDropdown && resourceDropdownPos && (
-                <div
-                  ref={resourceMenuRef}
-                  className="mxu-overlay-surface fixed z-[100] bg-bg-secondary border border-border rounded-lg shadow-lg max-h-48 overflow-y-auto"
-                  style={{
-                    bottom: window.innerHeight - resourceDropdownPos.top + 4,
-                    left: resourceDropdownPos.left,
-                    width: resourceDropdownPos.width,
-                  }}
-                >
-                  {allResources.map((resource) => {
-                    const { isIncompatible, reason } = getResourceCompatibility(resource);
-                    const isSelected = currentResourceName === resource.name;
-
-                    return (
-                      <button
-                        key={resource.name}
-                        onClick={() =>
-                          !isIncompatible &&
-                          !resourceSwitchDisabled &&
-                          handleResourceSelect(resource)
-                        }
-                        disabled={isIncompatible || resourceSwitchDisabled}
-                        className={clsx(
-                          'w-full flex items-center justify-between px-2.5 py-1.5 text-left transition-colors',
-                          isIncompatible
-                            ? 'opacity-60 cursor-not-allowed'
-                            : 'hover:bg-bg-hover cursor-pointer',
-                          isSelected && !isIncompatible && 'bg-accent/10',
-                        )}
-                        title={isIncompatible ? reason : undefined}
-                      >
-                        <div className="min-w-0 flex-1">
-                          <div
-                            className={clsx(
-                              'text-sm truncate flex items-center gap-1.5',
-                              isIncompatible ? 'text-text-muted' : 'text-text-primary',
-                            )}
-                          >
-                            {isIncompatible && (
-                              <AlertCircle className="w-3.5 h-3.5 text-warning flex-shrink-0" />
-                            )}
-                            <PiIcon icon={resource.icon} />
-                            <span className="truncate">{getResourceDisplayName(resource)}</span>
-                          </div>
-                          {/* 描述或不兼容提示 */}
-                          {isIncompatible ? (
-                            <div className="text-xs text-warning truncate">{reason}</div>
-                          ) : (
-                            resource.description && (
-                              <div className="text-xs text-text-muted truncate">
-                                <PiDescription source={resource.description} />
-                              </div>
-                            )
+                      title={isIncompatible ? reason : undefined}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div
+                          className={clsx(
+                            'text-sm flex items-center gap-1.5',
+                            isIncompatible ? 'text-text-muted' : 'text-text-primary',
                           )}
+                        >
+                          {isIncompatible && (
+                            <AlertCircle className="w-3.5 h-3.5 text-warning flex-shrink-0" />
+                          )}
+                          <PiIcon icon={resource.icon} />
+                          <span className="[overflow-wrap:anywhere]">
+                            {getResourceDisplayName(resource)}
+                          </span>
                         </div>
-                        {isSelected && !isIncompatible && (
-                          <Check className="w-4 h-4 text-accent flex-shrink-0 ml-2" />
+                        {/* 描述或不兼容提示 */}
+                        {isIncompatible ? (
+                          <div className="text-xs text-warning [overflow-wrap:anywhere]">
+                            {reason}
+                          </div>
+                        ) : (
+                          resource.description && (
+                            <div className="text-xs text-text-muted [overflow-wrap:anywhere]">
+                              <PiDescription source={resource.description} />
+                            </div>
+                          )
                         )}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
+                      </div>
+                      {isSelected && !isIncompatible && (
+                        <Check className="w-4 h-4 text-accent flex-shrink-0 ml-2" />
+                      )}
+                    </button>
+                  );
+                })}
+            </ConnectionPicker>
 
             {/* 资源错误提示 */}
             {resourceError && (
               <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-md bg-error/10 text-error text-xs">
                 <AlertCircle className="w-3.5 h-3.5 flex-shrink-0" />
-                <span>{resourceError}</span>
+                <span className="[overflow-wrap:anywhere]">{resourceError}</span>
               </div>
             )}
           </div>

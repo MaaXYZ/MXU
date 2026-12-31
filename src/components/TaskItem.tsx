@@ -1126,14 +1126,12 @@ export function TaskItem({ instanceId, task }: TaskItemProps) {
       >
         <div className="flex items-center gap-2 px-3 py-1.5">
           {/* 复选框 - 紧凑模式下禁用 */}
-          <label className="flex items-center cursor-not-allowed opacity-40">
-            <input
-              type="checkbox"
-              checked={false}
-              disabled
-              className="w-3.5 h-3.5 rounded border-border-strong accent-accent cursor-not-allowed"
-            />
-          </label>
+          <TriStateCheckbox
+            state="off"
+            disabled
+            title={displayName}
+            onClick={handleCheckboxClick}
+          />
 
           {/* 任务名称 - 紧凑显示 */}
           <span className="text-xs text-text-muted/70 truncate">{displayName}</span>

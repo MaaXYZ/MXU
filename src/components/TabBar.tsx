@@ -107,9 +107,9 @@ export function TabBar({
     if (!currentTabId) return;
     const tab = tabRefs.current.get(currentTabId);
     if (!tab?.parentElement) return;
-    const observer = new ResizeObserver(() => {
-      tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-    });
+    const reveal = () => tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    reveal();
+    const observer = new ResizeObserver(reveal);
     observer.observe(tab.parentElement);
     return () => observer.disconnect();
   }, [currentTabId, currentTabEntering, orientation]);

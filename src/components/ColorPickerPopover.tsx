@@ -1,7 +1,8 @@
-import { useEffect, useId, useMemo, useRef, useState, type ChangeEvent } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { HexColorPicker } from 'react-colorful';
 import clsx from 'clsx';
 import { normalizeHex } from '@/utils/color';
+import { useDropdownPosition } from './ui/useDropdownPosition';
 
 function clampChannel(value: number) {
   if (Number.isNaN(value)) return 0;
@@ -39,7 +40,17 @@ export function ColorPickerPopover({
 }) {
   const [open, setOpen] = useState(false);
   const id = useId();
-  const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const close = useCallback(() => setOpen(false), []);
+  const position = useDropdownPosition({
+    open,
+    triggerRef,
+    menuRef,
+    onClose: close,
+    minWidth: 256,
+    maxHeight: 340,
+  });
 
   const color = useMemo(() => normalizeHex(value) ?? '#000000', [value]);
 
@@ -48,11 +59,11 @@ export function ColorPickerPopover({
     return { r: String(r), g: String(g), b: String(b) };
   });
 
-  // sync RGB inputs when external color changes (picker / parent)
+  // 面板关闭时输入框可能直接卸载，不让未完成的空值留到下次打开。
   useEffect(() => {
     const { r, g, b } = hexToRgb(color);
     setRgbInput({ r: String(r), g: String(g), b: String(b) });
-  }, [color]);
+  }, [color, open]);
 
   const handleRgbChange = (channel: 'r' | 'g' | 'b') => (e: ChangeEvent<HTMLInputElement>) => {
     const raw = e.target.value;
@@ -84,25 +95,19 @@ export function ColorPickerPopover({
 
   useEffect(() => {
     if (!open) return;
-    const onDocMouseDown = (e: MouseEvent) => {
-      const el = rootRef.current;
-      if (!el) return;
-      if (!el.contains(e.target as Node)) setOpen(false);
-    };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setOpen(false);
     };
-    document.addEventListener('mousedown', onDocMouseDown);
     document.addEventListener('keydown', onKeyDown);
     return () => {
-      document.removeEventListener('mousedown', onDocMouseDown);
       document.removeEventListener('keydown', onKeyDown);
     };
   }, [open]);
 
   return (
-    <div ref={rootRef} className={clsx('relative', className)}>
+    <div className={className}>
       <button
+        ref={triggerRef}
         type="button"
         aria-expanded={open}
         aria-controls={open ? `color-popover-${id}` : undefined}
@@ -115,15 +120,19 @@ export function ColorPickerPopover({
         title={label}
       />
 
-      {open && (
+      {/* 取色器留在模态框的焦点范围内，按视口定位以避开滚动容器裁切。 */}
+      {open && position && (
         <div
+          ref={menuRef}
           id={`color-popover-${id}`}
-          className="mxu-overlay-surface absolute z-50 mt-2 w-64 rounded-xl border border-border bg-bg-secondary shadow-2xl p-3"
+          style={position}
+          className="mxu-overlay-surface fixed z-50 overflow-y-auto overscroll-contain rounded-xl border border-border bg-bg-secondary shadow-2xl p-3"
         >
           {label && <div className="text-xs font-medium text-text-secondary mb-2">{label}</div>}
           <div className="space-y-3">
             <div className="rounded-lg overflow-hidden border border-border bg-bg-tertiary">
               <HexColorPicker
+                style={{ width: '100%' }}
                 color={color}
                 onChange={(c: string) => {
                   const next = normalizeHex(c);
@@ -137,40 +146,32 @@ export function ColorPickerPopover({
                 className="w-8 h-8 rounded-md border border-border-strong shadow-sm flex-shrink-0"
                 style={{ backgroundColor: color }}
               />
-              <div className="flex items-center gap-1 flex-1">
-                <div className="flex flex-col gap-0.5 flex-1">
-                  <span className="text-[10px] font-medium text-text-muted leading-none">R</span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={255}
-                    value={rgbInput.r}
-                    onChange={handleRgbChange('r')}
-                    className="w-full px-1.5 py-1 rounded-md bg-bg-tertiary border border-border text-[11px] font-mono text-text-primary focus:outline-none focus:ring-1 focus:ring-accent/60 focus:border-accent/60"
-                  />
-                </div>
-                <div className="flex flex-col gap-0.5 flex-1">
-                  <span className="text-[10px] font-medium text-text-muted leading-none">G</span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={255}
-                    value={rgbInput.g}
-                    onChange={handleRgbChange('g')}
-                    className="w-full px-1.5 py-1 rounded-md bg-bg-tertiary border border-border text-[11px] font-mono text-text-primary focus:outline-none focus:ring-1 focus:ring-accent/60 focus:border-accent/60"
-                  />
-                </div>
-                <div className="flex flex-col gap-0.5 flex-1">
-                  <span className="text-[10px] font-medium text-text-muted leading-none">B</span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={255}
-                    value={rgbInput.b}
-                    onChange={handleRgbChange('b')}
-                    className="w-full px-1.5 py-1 rounded-md bg-bg-tertiary border border-border text-[11px] font-mono text-text-primary focus:outline-none focus:ring-1 focus:ring-accent/60 focus:border-accent/60"
-                  />
-                </div>
+              <div className="grid grid-cols-3 gap-1 min-w-0 flex-1">
+                {(['r', 'g', 'b'] as const).map((channel) => (
+                  <label
+                    key={channel}
+                    className="flex flex-col gap-1 text-xs font-medium text-text-secondary"
+                  >
+                    {channel.toUpperCase()}
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      min={0}
+                      max={255}
+                      value={rgbInput[channel]}
+                      onChange={handleRgbChange(channel)}
+                      onBlur={() => {
+                        if (!rgbInput[channel]) {
+                          setRgbInput((prev) => ({
+                            ...prev,
+                            [channel]: String(hexToRgb(color)[channel]),
+                          }));
+                        }
+                      }}
+                      className="no-spinner w-full px-1 py-1 text-center rounded-md bg-bg-tertiary border border-border font-mono text-text-primary focus:border-accent"
+                    />
+                  </label>
+                ))}
               </div>
             </div>
           </div>

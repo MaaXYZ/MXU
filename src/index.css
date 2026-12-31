@@ -14,6 +14,15 @@
 }
 
 /* Base styles */
+html.dark {
+  color-scheme: dark;
+}
+
+input[type='time'] {
+  accent-color: var(--color-accent);
+  font-variant-numeric: tabular-nums;
+}
+
 * {
   box-sizing: border-box;
 }
