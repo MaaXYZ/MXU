@@ -122,11 +122,11 @@ export default defineConfig(async () => ({
       "/api/ws": {
         target: "ws://localhost:12701",
         ws: true,
-        changeOrigin: true,
+        // Keep the public Host for same-origin checks, including LAN development.
+        changeOrigin: false,
       },
       "/api": {
         target: "http://localhost:12701",
-        // Keep the public Host for same-origin checks, including LAN development.
         changeOrigin: false,
       },
     },
