@@ -531,9 +531,8 @@ fn origin_allowed(headers: &HeaderMap, dev: bool) -> bool {
         return true;
     }
     // 局域网 HTTP 页面和 Chrome 的 WebSocket 请求没有 Sec-Fetch-Site，只能与 Host 比较。
-    // 有些反向代理转发的 Host 不含端口，这时不比较端口。
-    let port = source.port_u16().unwrap_or(default_port);
-    site.is_none() && target.port_u16().map_or(true, |p| p == port)
+    site.is_none()
+        && source.port_u16().unwrap_or(default_port) == target.port_u16().unwrap_or(default_port)
 }
 
 // ============================================================================
@@ -1629,7 +1628,6 @@ mod origin_tests {
             ("mxu.example:443", "https://mxu.example"),
             ("mxu.example:80", "http://mxu.example"),
             ("mxu.example:8443", "https://mxu.example:8443"),
-            ("mxu.example", "https://mxu.example:8443"),
             ("MXU.example", "http://mxu.example"),
         ] {
             assert!(allowed(host, Some(origin), None, false), "{host} {origin}");
@@ -1639,6 +1637,7 @@ mod origin_tests {
             ("127.0.0.1:12701", "http://127.0.0.1"),
             ("127.0.0.1:12701", "http://localhost:12701"),
             ("192.0.2.1:12701", "https://other.example"),
+            ("mxu.example", "https://mxu.example:8443"),
             ("mxu.example", "https://mxu.example.other.example"),
             ("mxu.example", "file://mxu.example"),
         ] {
