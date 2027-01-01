@@ -351,7 +351,6 @@ pub async fn download_file(
 
     let transfer = body::receive(
         &client,
-        &url,
         response,
         &write_tx,
         &downloaded_shared,
