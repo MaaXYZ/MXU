@@ -289,7 +289,7 @@ export function DebugSection() {
       <ExportLogsModal
         show={exportModal.show}
         status={exportModal.status === 'idle' ? 'exporting' : exportModal.status}
-        zipPath={exportModal.zipPath}
+        zipPath={exportModal.zipPaths?.[0]}
         error={exportModal.error}
         onClose={closeExportModal}
         onOpen={openExportedFile}

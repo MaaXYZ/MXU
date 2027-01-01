@@ -9,7 +9,7 @@ export type ExportStatus = 'idle' | 'exporting' | 'success' | 'error';
 export interface ExportLogsState {
   show: boolean;
   status: ExportStatus;
-  zipPath?: string;
+  zipPaths?: string[];
   error?: string;
 }
 
@@ -30,17 +30,17 @@ export function useExportLogs() {
     try {
       await maaService.registerLogSecrets();
       const { invoke } = await import('@tauri-apps/api/core');
-      const zipPath = await invoke<string>('export_logs', {
+      const zipPaths = await invoke<string[]>('export_logs', {
         projectName: projectInterface?.name,
         projectVersion: projectInterface?.version,
       });
-      loggers.ui.info('日志已导出:', zipPath);
+      loggers.ui.info('日志已导出:', zipPaths);
 
-      setExportModal({ show: true, status: 'success', zipPath });
+      setExportModal({ show: true, status: 'success', zipPaths });
 
-      // 打开所在目录并选中文件
+      // 打开所在目录并选中全部分卷
       const { revealItemInDir } = await import('@tauri-apps/plugin-opener');
-      await revealItemInDir(zipPath);
+      await revealItemInDir(zipPaths);
     } catch (err) {
       loggers.ui.error('导出日志失败:', err);
       setExportModal({
@@ -56,14 +56,14 @@ export function useExportLogs() {
   }, []);
 
   const openExportedFile = useCallback(async () => {
-    if (!exportModal.zipPath) return;
+    if (!exportModal.zipPaths) return;
     try {
       const { revealItemInDir } = await import('@tauri-apps/plugin-opener');
-      await revealItemInDir(exportModal.zipPath);
+      await revealItemInDir(exportModal.zipPaths);
     } catch (err) {
       loggers.ui.error('打开导出文件失败:', err);
     }
-  }, [exportModal.zipPath]);
+  }, [exportModal.zipPaths]);
 
   return {
     exportModal,
