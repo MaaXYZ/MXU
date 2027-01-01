@@ -9,17 +9,17 @@ use std::sync::{Arc, OnceLock};
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        State,
+        Request, State,
     },
-    http::{header, HeaderMap, Method, StatusCode},
-    response::IntoResponse,
+    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
     routing::get,
     Json, Router,
 };
 #[cfg(not(debug_assertions))]
 use rust_embed::RustEmbed;
-use tower_http::cors::Any;
-use tower_http::cors::CorsLayer;
+use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 
 use crate::commands::{
     app_config::{AppConfigState, ConfigSaveRequest},
@@ -82,8 +82,7 @@ pub fn get_local_ip() -> Option<&'static str> {
 #[folder = "../dist"]
 struct FrontendAssets;
 
-/// dev 构建中，Vite dev server 的地址（与 tauri.conf.json devUrl 保持一致）
-#[cfg(debug_assertions)]
+/// Vite dev server 的地址（与 tauri.conf.json devUrl 保持一致），仅用于 dev 构建
 const VITE_DEV_URL: &str = "http://localhost:1420";
 
 /// dev 模式专用：将前端静态资源请求反向代理到 Vite dev server，
@@ -321,7 +320,7 @@ pub async fn start_web_server(
         .with_state(state);
 
     // 主路由：API + 静态前端页面
-    let mut app: Router = Router::new().nest("/api", api_routes);
+    let mut app: Router = Router::new().nest("/api", restrict_origin(api_routes));
 
     // dev 构建：反向代理到 Vite dev server，实现实时 HMR
     #[cfg(debug_assertions)]
@@ -359,22 +358,6 @@ pub async fn start_web_server(
             app = app.fallback(serve_embedded);
         }
     }
-
-    #[cfg(debug_assertions)]
-    let cors = CorsLayer::new()
-        .allow_origin(Any)
-        .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
-        .allow_headers(Any);
-
-    // 生产模式：前端从 tauri://localhost 加载（嵌入资源），fetch http://127.0.0.1:12701/api/* 是跨域。
-    // 必须允许任意 Origin，否则浏览器拦截所有 API 调用（表现为 "Could not connect to localhost"）。
-    #[cfg(not(debug_assertions))]
-    let cors = CorsLayer::new()
-        .allow_origin(Any)
-        .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
-        .allow_headers(Any);
-
-    let app = app.layer(cors);
 
     let bind_host = if allow_lan_access {
         "0.0.0.0"
@@ -462,6 +445,98 @@ pub async fn start_web_server(
 }
 
 // ============================================================================
+// 请求来源检查
+// ============================================================================
+
+/// 桌面端窗口的 Origin，Windows 与其他平台不同
+const DESKTOP_ORIGINS: [&str; 3] = [
+    "tauri://localhost",
+    "http://tauri.localhost",
+    "https://tauri.localhost",
+];
+
+/// 只允许 WebUI、桌面端窗口和非浏览器客户端调用 API，其他网站的页面不能调用。
+///
+/// CORS 只决定页面能否读取响应，不会阻止简单请求和 WebSocket，所以还要检查请求本身。
+fn restrict_origin(api: Router) -> Router {
+    let cors = CorsLayer::new()
+        .allow_origin(AllowOrigin::predicate(|_: &HeaderValue, request| {
+            origin_allowed(&request.headers, cfg!(debug_assertions))
+        }))
+        .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
+        .allow_headers(Any);
+
+    api.layer(middleware::from_fn(check_origin)).layer(cors)
+}
+
+async fn check_origin(request: Request, next: Next) -> Response {
+    let headers = request.headers();
+    if !origin_allowed(headers, cfg!(debug_assertions)) {
+        log::warn!(
+            "Web API: refused {} {} from origin {:?} to host {:?}; a reverse proxy must forward the original Host",
+            request.method(),
+            request.uri().path(),
+            headers.get(header::ORIGIN),
+            headers.get(header::HOST),
+        );
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    next.run(request).await
+}
+
+fn origin_allowed(headers: &HeaderMap, dev: bool) -> bool {
+    use axum::http::{uri::Authority, Uri};
+
+    let site = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok());
+    let Some(origin) = headers.get(header::ORIGIN) else {
+        // 命令行客户端和浏览器的同源 GET 都不带 Origin
+        return !matches!(site, Some("cross-site" | "same-site"));
+    };
+    let Ok(origin) = origin.to_str() else {
+        return false;
+    };
+    if DESKTOP_ORIGINS.contains(&origin) || (dev && origin == VITE_DEV_URL) {
+        return true;
+    }
+    let Ok(uri) = origin.parse::<Uri>() else {
+        return false;
+    };
+    let Some(source) = uri.authority() else {
+        return false;
+    };
+    let default_port = match uri.scheme_str() {
+        Some("http") => 80,
+        Some("https") => 443,
+        _ => return false,
+    };
+    if source.as_str().contains('@') || uri.path() != "/" || uri.query().is_some() {
+        return false;
+    }
+    // 由浏览器按公开地址判断。有这个请求头时，反向代理改写 Host 也不受影响
+    if site == Some("same-origin") {
+        return true;
+    }
+    let Some(target) = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<Authority>().ok())
+    else {
+        return false;
+    };
+    if !source.host().eq_ignore_ascii_case(target.host()) {
+        return false;
+    }
+    // Vite 代理不可用时，开发中的 WebUI 会直连同一主机上的后端端口
+    if dev && source.port_u16() == Some(1420) {
+        return true;
+    }
+    // 局域网 HTTP 页面和 Chrome 的 WebSocket 请求没有 Sec-Fetch-Site，只能与 Host 比较。
+    // 有些反向代理转发的 Host 不含端口，这时不比较端口。
+    let port = source.port_u16().unwrap_or(default_port);
+    site.is_none() && target.port_u16().map_or(true, |p| p == port)
+}
+
+// ============================================================================
 // WebSocket 处理
 // ============================================================================
 
@@ -470,34 +545,8 @@ pub async fn start_web_server(
 async fn handle_ws_upgrade(
     ws: WebSocketUpgrade,
     State(state): State<WebState>,
-    _headers: HeaderMap,
 ) -> impl IntoResponse {
-    #[cfg(not(debug_assertions))]
-    if !is_same_origin_ws_request(&_headers) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-
     ws.on_upgrade(move |socket| handle_ws_connection(socket, state))
-        .into_response()
-}
-
-#[cfg(not(debug_assertions))]
-fn is_same_origin_ws_request(headers: &HeaderMap) -> bool {
-    let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else {
-        // 非浏览器客户端通常不带 Origin，保守兼容
-        return true;
-    };
-    let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
-        return false;
-    };
-    origin
-        .parse::<axum::http::Uri>()
-        .ok()
-        .and_then(|uri| {
-            uri.authority()
-                .map(|a| a.as_str().eq_ignore_ascii_case(host))
-        })
-        .unwrap_or(false)
 }
 
 /// 每个 WebSocket 连接的处理循环
@@ -724,49 +773,6 @@ async fn handle_get_adb_devices(State(state): State<WebState>) -> impl IntoRespo
     }
 }
 
-// The desktop calls these operations through Tauri IPC. Browser access uses the WebUI
-// origin, including when a reverse proxy rewrites Host. Command-line clients omit Origin.
-fn controller_origin_allowed(headers: &HeaderMap, dev: bool) -> bool {
-    use axum::http::{uri::Authority, Uri};
-
-    let site = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok());
-    let Some(origin) = headers.get(header::ORIGIN) else {
-        return !matches!(site, Some("cross-site" | "same-site"));
-    };
-    let Some(uri) = origin.to_str().ok().and_then(|s| s.parse::<Uri>().ok()) else {
-        return false;
-    };
-    let Some(source) = uri.authority() else {
-        return false;
-    };
-    if !matches!(uri.scheme_str(), Some("http" | "https"))
-        || source.as_str().contains('@')
-        || uri.path() != "/"
-        || uri.query().is_some()
-    {
-        return false;
-    }
-    // Fetch Metadata is set by the browser against the public URL, before proxying.
-    if site == Some("same-origin") {
-        return true;
-    }
-    let Some(target) = headers
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.parse::<Authority>().ok())
-    else {
-        return false;
-    };
-    if uri.scheme_str() != Some("http") {
-        return false;
-    }
-    if source.as_str().eq_ignore_ascii_case(target.as_str()) && site != Some("cross-site") {
-        return true;
-    }
-    // The debug WebUI probes a backend port on its own host if the Vite proxy is unavailable.
-    dev && source.port_u16() == Some(1420) && source.host().eq_ignore_ascii_case(target.host())
-}
-
 #[derive(serde::Deserialize)]
 struct TargetRequest {
     name: String,
@@ -776,12 +782,8 @@ struct TargetRequest {
 
 async fn handle_controller_targets(
     State(state): State<WebState>,
-    headers: HeaderMap,
     Json(request): Json<TargetRequest>,
 ) -> impl IntoResponse {
-    if !controller_origin_allowed(&headers, cfg!(debug_assertions)) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
     match crate::commands::pi_controller::find_targets(
         state.app_config,
         request.name,
@@ -801,12 +803,8 @@ async fn handle_controller_targets(
 }
 
 async fn handle_get_ios_devices(
-    headers: HeaderMap,
     axum::extract::Query(options): axum::extract::Query<crate::commands::ios::DiscoveryOptions>,
 ) -> impl IntoResponse {
-    if !controller_origin_allowed(&headers, cfg!(debug_assertions)) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
     match crate::commands::ios::maa_find_ios_devices(options).await {
         Ok(devices) => Json(devices).into_response(),
         Err(error) => (
@@ -901,7 +899,6 @@ fn ensure_instance_exists(maa_state: &Arc<MaaState>, instance_id: &str) {
 /// 连接控制器；自动创建不存在的实例
 async fn handle_connect_controller(
     State(state): State<WebState>,
-    headers: HeaderMap,
     axum::extract::Path(instance_id): axum::extract::Path<String>,
     Json(config): Json<ControllerConfig>,
 ) -> impl IntoResponse {
@@ -916,17 +913,6 @@ async fn handle_connect_controller(
             ..
         }
     ) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    if matches!(
-        config,
-        ControllerConfig::Custom { .. }
-            | ControllerConfig::Win32ChildSession { .. }
-            | ControllerConfig::Win32Deferred { .. }
-            | ControllerConfig::Browser { .. }
-            | ControllerConfig::HarmonyOS { .. }
-    ) && !controller_origin_allowed(&headers, cfg!(debug_assertions))
-    {
         return StatusCode::FORBIDDEN.into_response();
     }
     ensure_instance_exists(&state.maa_state, &instance_id);
@@ -1545,9 +1531,10 @@ async fn handle_acknowledge_focus(
 }
 
 #[cfg(test)]
-mod controller_origin_tests {
-    use super::controller_origin_allowed;
-    use axum::http::{header, HeaderMap, HeaderValue};
+mod origin_tests {
+    use super::{origin_allowed, restrict_origin};
+    use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
+    use axum::{routing::post, Router};
 
     fn allowed(host: &str, origin: Option<&str>, site: Option<&str>, dev: bool) -> bool {
         let mut headers = HeaderMap::new();
@@ -1558,7 +1545,7 @@ mod controller_origin_tests {
         if let Some(value) = site {
             headers.insert("sec-fetch-site", HeaderValue::from_str(value).unwrap());
         }
-        controller_origin_allowed(&headers, dev)
+        origin_allowed(&headers, dev)
     }
 
     #[test]
@@ -1615,5 +1602,97 @@ mod controller_origin_tests {
         assert!(!allowed(host, Some("null"), None, false));
         assert!(!allowed(host, None, Some("cross-site"), false));
         assert!(!allowed(host, None, Some("same-site"), false));
+    }
+
+    #[test]
+    fn accepts_the_desktop_window_and_limits_the_vite_window_to_dev() {
+        let host = "127.0.0.1:12701";
+        for origin in [
+            "tauri://localhost",
+            "http://tauri.localhost",
+            "https://tauri.localhost",
+        ] {
+            assert!(allowed(host, Some(origin), Some("cross-site"), false));
+            assert!(allowed(host, Some(origin), None, false));
+        }
+        assert!(!allowed(host, Some("tauri://other"), None, false));
+        let vite = Some("http://localhost:1420");
+        assert!(allowed(host, vite, Some("cross-site"), true));
+        assert!(!allowed(host, vite, Some("cross-site"), false));
+    }
+
+    // Chrome omits Sec-Fetch-Site from WebSocket handshakes, and from plain HTTP outside localhost.
+    #[test]
+    fn compares_host_when_the_browser_sends_no_fetch_metadata() {
+        for (host, origin) in [
+            ("mxu.example", "https://mxu.example"),
+            ("mxu.example:443", "https://mxu.example"),
+            ("mxu.example:80", "http://mxu.example"),
+            ("mxu.example:8443", "https://mxu.example:8443"),
+            ("mxu.example", "https://mxu.example:8443"),
+            ("MXU.example", "http://mxu.example"),
+        ] {
+            assert!(allowed(host, Some(origin), None, false), "{host} {origin}");
+        }
+        for (host, origin) in [
+            ("127.0.0.1:12701", "http://127.0.0.1:8080"),
+            ("127.0.0.1:12701", "http://127.0.0.1"),
+            ("127.0.0.1:12701", "http://localhost:12701"),
+            ("192.0.2.1:12701", "https://other.example"),
+            ("mxu.example", "https://mxu.example.other.example"),
+            ("mxu.example", "file://mxu.example"),
+        ] {
+            assert!(!allowed(host, Some(origin), None, false), "{host} {origin}");
+        }
+    }
+
+    #[tokio::test]
+    async fn blocks_other_sites_before_the_handler_runs() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let runs = Arc::new(AtomicUsize::new(0));
+        let counter = runs.clone();
+        let run = post(move || async move {
+            counter.fetch_add(1, Ordering::Relaxed);
+        });
+        let app = Router::new().nest("/api", restrict_origin(Router::new().route("/run", run)));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let send = |method: Method, origin: Option<String>| {
+            let mut request = client
+                .request(method, format!("{base}/api/run"))
+                .header(header::ACCESS_CONTROL_REQUEST_METHOD, "POST");
+            if let Some(origin) = origin {
+                request = request.header(header::ORIGIN, origin);
+            }
+            async { request.send().await.unwrap() }
+        };
+        let cors = header::ACCESS_CONTROL_ALLOW_ORIGIN;
+
+        for origin in ["https://other.example", "null"] {
+            let response = send(Method::POST, Some(origin.into())).await;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            assert!(!response.headers().contains_key(&cors));
+            let preflight = send(Method::OPTIONS, Some(origin.into())).await;
+            assert!(!preflight.headers().contains_key(&cors));
+        }
+        assert_eq!(runs.load(Ordering::Relaxed), 0);
+
+        let desktop = "tauri://localhost";
+        for method in [Method::OPTIONS, Method::POST] {
+            let response = send(method, Some(desktop.into())).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()[&cors], desktop);
+        }
+        assert!(send(Method::POST, Some(base.clone()))
+            .await
+            .status()
+            .is_success());
+        assert!(send(Method::POST, None).await.status().is_success());
+        assert_eq!(runs.load(Ordering::Relaxed), 3);
     }
 }
