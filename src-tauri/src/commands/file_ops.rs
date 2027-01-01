@@ -689,7 +689,7 @@ fn collect_debug_images(dir: &Path, archive_prefix: &str, recursive: bool) -> Ve
 mod trace;
 
 /// 导出日志文件为分卷 zip 压缩包目录
-/// 返回 part01.zip 路径（其同级目录下还有后续分卷）
+/// 按分卷顺序返回全部 zip 路径
 ///
 /// 注：`vision/` 是否有内容由 `maa_set_save_draw` 控制；导出时只要 `vision/`
 /// 下有文件就一并打包，因此本命令不接收 save_draw 参数。
@@ -697,7 +697,7 @@ mod trace;
 pub async fn export_logs(
     project_name: Option<String>,
     project_version: Option<String>,
-) -> Result<String, String> {
+) -> Result<Vec<String>, String> {
     tokio::task::spawn_blocking(move || export_logs_blocking(project_name, project_version))
         .await
         .map_err(|e| format!("导出任务执行失败: {}", e))?
@@ -706,7 +706,7 @@ pub async fn export_logs(
 fn export_logs_blocking(
     project_name: Option<String>,
     project_version: Option<String>,
-) -> Result<String, String> {
+) -> Result<Vec<String>, String> {
     // 日志在数据目录下（macOS: ~/Library/Application Support/MXU/debug）
     let trace_dir = std::env::var_os("MAA_TRACE_DIR")
         .filter(|value| !value.is_empty())
@@ -725,7 +725,7 @@ fn export_logs_from_dir(
     trace_dir: &Path,
     project_name: Option<String>,
     project_version: Option<String>,
-) -> Result<String, String> {
+) -> Result<Vec<String>, String> {
     use std::fs::File;
     use zip::write::SimpleFileOptions;
     use zip::ZipWriter;
@@ -852,15 +852,11 @@ fn export_logs_from_dir(
     let mut volume_idx: usize = 1;
     let mut iter = all_entries.into_iter().peekable();
     let mut total_files_written: usize = 0;
-    let mut first_volume_path: Option<PathBuf> = None;
+    let mut volume_names: Vec<String> = Vec::new();
 
     while iter.peek().is_some() {
-        let volume_path = out_dir.join(format!(
-            "{}-part{:0width$}.zip",
-            dir_name,
-            volume_idx,
-            width = width
-        ));
+        let volume_name = format!("{}-part{:0width$}.zip", dir_name, volume_idx, width = width);
+        let volume_path = out_dir.join(&volume_name);
         let file = File::create(&volume_path)
             .map_err(|e| format!("创建分卷文件失败 [{}]: {}", volume_path.display(), e))?;
         // 64 KB 缓冲：deflate 输出的 chunk 经常几十到几百 KB，默认 8 KB 太小。
@@ -934,9 +930,7 @@ fn export_logs_from_dir(
             );
         }
 
-        if first_volume_path.is_none() {
-            first_volume_path = Some(volume_path);
-        }
+        volume_names.push(volume_name);
         volume_idx += 1;
     }
 
@@ -947,20 +941,21 @@ fn export_logs_from_dir(
         out_dir.display()
     );
 
-    // 只保留最近 MAX_EXPORTS_TO_KEEP 次导出。清理失败仅 warn，不影响本次结果。
-    let reveal_target = first_volume_path.expect("至少应有一个分卷写入成功");
-    let volume_name = reveal_target.file_name().expect("分卷文件名");
     // Publish the entire set at once. The exclusively allocated random name
     // distinguishes concurrent requests; retain the timestamp for pruning.
     let pending_name = out_dir.file_name().unwrap().to_string_lossy();
     let unique = pending_name.trim_start_matches(".mxu-export-");
     let final_dir = exports_root.join(format!("{project}-{unique}-{date_str}"));
     std::fs::rename(out_dir, &final_dir).map_err(|e| format!("发布日志分卷失败: {e}"))?;
+    // 只保留最近 MAX_EXPORTS_TO_KEEP 次导出。清理失败仅 warn，不影响本次结果。
     prune_old_exports(&exports_root, &final_dir);
 
-    // 返回 part01.zip 路径，让前端 revealItemInDir 选中第一个分卷.
-    // total_entries == 0 已早返，所以循环至少跑过一次。
-    Ok(final_dir.join(volume_name).to_string_lossy().to_string())
+    // 返回全部分卷路径，让前端 revealItemInDir 一并选中。
+    // total_entries == 0 已早返，所以至少有一个分卷。
+    Ok(volume_names
+        .iter()
+        .map(|name| final_dir.join(name).to_string_lossy().to_string())
+        .collect())
 }
 
 /// 扫描 `exports_root` 下子目录，按目录名里的时间戳新→旧排序，
@@ -1065,7 +1060,8 @@ mod tests {
                     Some("test".into()),
                     Some("1.0".into()),
                 )
-                .unwrap(),
+                .unwrap()
+                .remove(0),
             )
         }
     }
@@ -1123,8 +1119,9 @@ mod tests {
         root.write(&format!("{trace}/events.jsonl.tmp"), b"in progress");
         root.write("debug/maa-traces/session-two/events.jsonl", b"{}");
         root.write("debug/maa-traces/elsewhere/ignored.jsonl", b"private");
-        let zip =
-            export_logs_from_dir(&root.0, &root.0.join("debug/maa-traces"), None, None).unwrap();
+        let zip = export_logs_from_dir(&root.0, &root.0.join("debug/maa-traces"), None, None)
+            .unwrap()
+            .remove(0);
         let entries = read_export(Path::new(&zip));
         assert_eq!(entries[0].0, "maafw.bak.previous.log.gz");
         let expected = vec![
